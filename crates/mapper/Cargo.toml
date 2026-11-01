@@ -1,0 +1,9 @@
+[package]
+name = "laptoppiano-mapper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turns a MIDI file into a sequence of laptop-keyboard keys to press"
+
+[dependencies]
+midly = "0.5"
