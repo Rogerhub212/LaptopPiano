@@ -1,7 +1,10 @@
 //! The window: song picker on top, the next key(s) to press in the middle, the keyboard below.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key as EKey, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
@@ -11,6 +14,17 @@ use laptoppiano_mapper::{map, notation, parse_midi, songs::SONGS, Key, Mapped, M
 use crate::audio::{Audio, Msg};
 use crate::keymap::Keymap;
 use crate::storage::{now, Entry, Source, State, Storage};
+
+/// Audio files that can be transcribed into a song.
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac"];
+
+/// A transcription running on a background thread.
+struct Job {
+    title: String,
+    /// Progress 0..=1000.
+    progress: Arc<AtomicU32>,
+    result: Receiver<Result<Vec<u8>, String>>,
+}
 
 /// Save at most this often while playing (seconds); always saved on exit.
 const SAVE_INTERVAL: f64 = 1.0;
@@ -53,6 +67,7 @@ pub struct PianoApp {
     capturing: Option<Key>,
     dirty: bool,
     last_save: f64,
+    job: Option<Job>,
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -71,13 +86,13 @@ fn mode_from_name(name: &str) -> Mode {
 }
 
 impl PianoApp {
-    /// `open` is a MIDI file passed on the command line (e.g. "Open with" on Windows).
+    /// `open` is a MIDI or audio file passed on the command line (e.g. "Open with" on Windows).
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<std::path::PathBuf>) -> PianoApp {
         // Chinese IMEs swallow letter keys; we only need raw key presses.
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
         let mut app = PianoApp::with_storage(Storage::user());
         if let Some(path) = open {
-            app.import_midi(&path);
+            app.import_any(&path, &cc.egui_ctx);
         }
         app
     }
@@ -99,6 +114,7 @@ impl PianoApp {
             capturing: None,
             dirty: false,
             last_save: 0.0,
+            job: None,
         };
         // Pick up where you left off, or start with the first built-in song.
         let last = app
@@ -138,6 +154,58 @@ impl PianoApp {
             });
         }
         self.open_entry(&id);
+    }
+
+    /// Open a dropped or chosen file: MIDI goes straight in, audio gets transcribed first.
+    fn import_any(&mut self, path: &Path, ctx: &egui::Context) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+            self.start_transcription(path.to_path_buf(), ctx);
+        } else {
+            self.import_midi(path);
+        }
+    }
+
+    /// Transcribe an audio file on a background thread; the result is added to the library.
+    fn start_transcription(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.job.is_some() {
+            self.error = Some("正在扒另一首，等它完成再来".into());
+            return;
+        }
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let progress = Arc::new(AtomicU32::new(0));
+        let (tx, rx) = channel();
+        let (p, ctx) = (progress.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = laptoppiano_transcribe::transcribe_file(&path, |f| {
+                p.store((f * 1000.0) as u32, Ordering::Relaxed);
+                ctx.request_repaint();
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.error = None;
+        self.job = Some(Job {
+            title,
+            progress,
+            result: rx,
+        });
+    }
+
+    /// Pick up a finished transcription.
+    fn poll_job(&mut self) {
+        let Some(job) = &self.job else { return };
+        let Ok(result) = job.result.try_recv() else { return };
+        let title = format!("{}（扒谱）", job.title);
+        self.job = None;
+        match result {
+            Ok(midi) => self.import_bytes(title, &midi),
+            Err(e) => self.error = Some(e),
+        }
     }
 
     /// Copy a MIDI file into the library and open it.
@@ -322,7 +390,7 @@ impl PianoApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(file) = dropped.into_iter().next() {
             let path = file.path().to_path_buf();
-            self.import_midi(&path);
+            self.import_any(&path, ctx);
         }
     }
 
@@ -338,6 +406,17 @@ impl PianoApp {
             if ui.button("打开 MIDI…").clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() {
                     self.import_midi(&path);
+                }
+            }
+            let busy = self.job.is_some();
+            if ui
+                .add_enabled(!busy, egui::Button::new("🎧 扒谱…"))
+                .on_hover_text("选一首 mp3 / wav 等音频，在本机用 AI 转成可弹的谱")
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new().add_filter("音频", AUDIO_EXTENSIONS).pick_file() {
+                    let ctx = ui.ctx().clone();
+                    self.start_transcription(path, &ctx);
                 }
             }
             if ui.button("⌨ 键位").clicked() {
@@ -459,7 +538,7 @@ impl PianoApp {
             imported.sort_by_key(|e| std::cmp::Reverse(e.last_played));
             if imported.is_empty() {
                 ui.label(
-                    egui::RichText::new("点上面的「打开 MIDI…」\n或把 .mid 拖进窗口")
+                    egui::RichText::new("点上面的「打开 MIDI…」或「扒谱…」\n也可以把 .mid / .mp3 拖进窗口")
                         .small()
                         .color(DIM_TEXT),
                 );
@@ -735,6 +814,7 @@ impl eframe::App for PianoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_input(&ctx);
+        self.poll_job();
         self.sync_entry();
         let time = ctx.input(|i| i.time);
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -750,6 +830,13 @@ impl eframe::App for PianoApp {
             self.top_bar(ui);
             ui.add_space(4.0);
             self.progress_bar(ui);
+            if let Some(job) = &self.job {
+                let p = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
+                ui.horizontal(|ui| {
+                    ui.label(format!("正在扒谱「{}」…", job.title));
+                    ui.add(egui::ProgressBar::new(p).show_percentage().desired_width(240.0));
+                });
+            }
             if let Some(err) = &self.error {
                 ui.colored_label(Color32::from_rgb(0xf8, 0x71, 0x71), err);
             }

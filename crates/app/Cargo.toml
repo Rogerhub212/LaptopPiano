@@ -9,6 +9,7 @@ build = "build.rs"
 
 [dependencies]
 laptoppiano-mapper = { path = "../mapper" }
+laptoppiano-transcribe = { path = "../transcribe" }
 eframe = "0.37"
 cpal = "0.18"
 rustysynth = "1.3"

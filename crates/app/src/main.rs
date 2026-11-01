@@ -16,10 +16,10 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
-    // A .mid path as the only argument opens it straight away.
+    // A file path as the only argument (MIDI or audio) is opened straight away.
     let open = args
         .get(1)
-        .filter(|a| a.to_lowercase().ends_with(".mid") || a.to_lowercase().ends_with(".midi"))
+        .filter(|a| !a.starts_with("--"))
         .map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

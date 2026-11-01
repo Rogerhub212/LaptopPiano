@@ -33,6 +33,12 @@
 
 可以直接把 `.mid` 文件拖进窗口。
 
+## 没有曲谱的歌：扒谱
+
+点「🎧 扒谱…」选一个 mp3 / wav / flac / ogg / m4a，或者直接把音频拖进窗口。程序在本机用 Spotify 的 Basic Pitch 模型把它转成音符（不联网），转好的歌会进曲库，标题后面带「（扒谱）」。一首 3 分钟的歌大约 20–40 秒。
+
+单一乐器或清唱效果最好；整首带伴奏的流行歌也能抓到主旋律，但会有杂音符，可以用「只弹旋律」模式。细节见 `docs/adr/0002-offline-transcription.md`。
+
 ## 音色
 
 程序自带一个钢琴采样音色（从 GeneralUser GS 里裁出的大钢琴，2 MB，见 `assets/README.md`）。想换别的音色，把 SoundFont 命名为 `piano.sf2` 放在程序旁边，或用环境变量 `LAPTOPPIANO_SF2` 指定路径。万一音色加载失败，会退回到内置的合成钢琴。
@@ -46,6 +52,7 @@ cargo run -p laptoppiano -- --render-wav demo.wav   # 用当前音色把《小�
 ```
 
 - `crates/mapper`：纯逻辑（MIDI 解析、映射、跟弹进度），不依赖界面和音频。
-- `crates/app`：界面（egui/eframe）、发声（cpal + RustySynth / 内置合成器）。
+- `crates/transcribe`：音频 → MIDI（symphonia 解码，Basic Pitch 模型 + tract 推理）。`cargo run --release -p laptoppiano-transcribe --example transcribe -- 歌.mp3 out.mid`
+- `crates/app`：界面（egui/eframe）、发声（cpal + RustySynth / 内置合成器）、曲库。
 
-全部依赖都是 MIT / Apache-2.0 / Unlicense 等宽松许可。
+依赖都是 MIT / Apache-2.0 / Unlicense 等宽松许可；音频解码库 symphonia 是 MPL-2.0（未修改，不影响本项目的许可）。
