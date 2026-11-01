@@ -4,7 +4,7 @@
 //! of every buffer, so the delay from key press to sound is about one buffer (~5 ms at 256
 //! frames / 48 kHz) plus the OS output latency.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ impl Audio {
     }
 }
 
-enum Engine {
+pub(crate) enum Engine {
     SoundFont {
         synth: Box<rustysynth::Synthesizer>,
         left: Vec<f32>,
@@ -63,7 +63,7 @@ enum Engine {
 }
 
 impl Engine {
-    fn handle(&mut self, msg: Msg) {
+    pub(crate) fn handle(&mut self, msg: Msg) {
         match (self, msg) {
             (Engine::SoundFont { synth, .. }, Msg::On(p)) => synth.note_on(0, i32::from(p), 96),
             (Engine::SoundFont { synth, .. }, Msg::Off(p)) => synth.note_off(0, i32::from(p)),
@@ -75,7 +75,7 @@ impl Engine {
     }
 
     /// Fill interleaved stereo-or-more output.
-    fn render<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
+    pub(crate) fn render<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
         let frames = out.len() / channels;
         match self {
             Engine::SoundFont { synth, left, right } => {
@@ -84,7 +84,7 @@ impl Engine {
                 synth.render(left, right);
                 for (i, frame) in out.chunks_mut(channels).enumerate() {
                     for (c, s) in frame.iter_mut().enumerate() {
-                        let v = if c % 2 == 0 { left[i] } else { right[i] };
+                        let v = (if c % 2 == 0 { left[i] } else { right[i] }).clamp(-1.0, 1.0);
                         *s = T::from_sample(v);
                     }
                 }
@@ -101,47 +101,59 @@ impl Engine {
     }
 }
 
-/// Where we look for a piano SoundFont, in order.
-fn soundfont_candidates() -> Vec<PathBuf> {
+/// Master volume for SoundFont playback.
+const SOUNDFONT_VOLUME: f32 = 2.5;
+
+/// Grand piano cut from GeneralUser GS (see assets/README.md), built into the program.
+const EMBEDDED_PIANO: &[u8] = include_bytes!("../../../assets/piano.sf2");
+
+/// A SoundFont the user dropped in to replace the built-in one, in search order.
+fn user_soundfont_candidates() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Ok(p) = std::env::var("LAPTOPPIANO_SF2") {
         v.push(PathBuf::from(p));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            v.push(dir.join("assets/piano.sf2"));
             v.push(dir.join("piano.sf2"));
             // macOS app bundle: Contents/MacOS/../Resources
             v.push(dir.join("../Resources/piano.sf2"));
         }
     }
-    v.push(PathBuf::from("assets/piano.sf2"));
     v
 }
 
-fn load_soundfont(path: &Path) -> Option<Arc<rustysynth::SoundFont>> {
-    let mut file = std::fs::File::open(path).ok()?;
-    rustysynth::SoundFont::new(&mut file).ok().map(Arc::new)
+fn soundfont_engine(sf: &Arc<rustysynth::SoundFont>, sample_rate: u32) -> Option<Engine> {
+    let settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
+    let mut synth = rustysynth::Synthesizer::new(sf, &settings).ok()?;
+    // RustySynth defaults to 0.5, which is quiet for a single piano; chords stay under 1.0.
+    synth.set_master_volume(SOUNDFONT_VOLUME);
+    Some(Engine::SoundFont {
+        synth: Box::new(synth),
+        left: Vec::new(),
+        right: Vec::new(),
+    })
 }
 
-fn make_engine(sample_rate: u32) -> (Engine, String) {
-    for path in soundfont_candidates() {
-        if let Some(sf) = load_soundfont(&path) {
-            let settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
-            if let Ok(synth) = rustysynth::Synthesizer::new(&sf, &settings) {
+/// Pick the sound: a user SoundFont, else the built-in piano sample, else the synthesizer.
+pub(crate) fn make_engine(sample_rate: u32) -> (Engine, String) {
+    for path in user_soundfont_candidates() {
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        if let Ok(sf) = rustysynth::SoundFont::new(&mut file) {
+            if let Some(engine) = soundfont_engine(&Arc::new(sf), sample_rate) {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                return (
-                    Engine::SoundFont {
-                        synth: Box::new(synth),
-                        left: Vec::new(),
-                        right: Vec::new(),
-                    },
-                    format!("音色：{name}"),
-                );
+                return (engine, format!("音色：{name}"));
             }
+        }
+    }
+    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_PIANO)) {
+        if let Some(engine) = soundfont_engine(&Arc::new(sf), sample_rate) {
+            return (engine, "音色：钢琴采样".to_string());
         }
     }
     (

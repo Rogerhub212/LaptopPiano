@@ -1,33 +1,39 @@
-//! `laptoppiano --render-wav out.wav`: play the first built-in song through the built-in
-//! piano into a WAV file. Handy for checking the sound without a keyboard or speakers.
+//! `laptoppiano --render-wav out.wav`: play the first built-in song through the same
+//! sound engine the app uses into a WAV file. Handy for checking the sound without a keyboard or speakers.
 
 use laptoppiano_mapper::{map, notation, songs::SONGS, Options};
 
-use crate::piano::Piano;
+use crate::audio::{make_engine, Msg};
 
 pub fn render_demo(path: &str) -> std::io::Result<()> {
     const SR: u32 = 44_100;
     let score = notation::parse(SONGS[0].notes).expect("built-in song parses");
     let mapped = map(&score, &Options::default());
-    let mut piano = Piano::new(SR as f32);
+    let (mut engine, sound) = make_engine(SR);
+    println!("{sound}");
+    let mut one = [0f32; 1];
+    let mut next = |e: &mut crate::audio::Engine| {
+        e.render(&mut one, 1);
+        one[0]
+    };
     let beat = (SR as f32 * 0.42) as usize;
     let mut samples: Vec<f32> = Vec::new();
     for (i, step) in mapped.steps.iter().enumerate() {
         for k in &step.keys {
-            piano.note_on(k.pitch());
+            engine.handle(Msg::On(k.pitch()));
         }
         // Every 7th note is held twice as long, like the song's phrase endings.
         let len = if i % 7 == 6 { beat * 2 } else { beat };
         for n in 0..len {
             if n == len * 9 / 10 {
                 for k in &step.keys {
-                    piano.note_off(k.pitch());
+                    engine.handle(Msg::Off(k.pitch()));
                 }
             }
-            samples.push(piano.next_sample());
+            samples.push(next(&mut engine));
         }
     }
-    samples.extend((0..SR).map(|_| piano.next_sample()));
+    samples.extend((0..SR).map(|_| next(&mut engine)));
     write_wav(path, SR, &samples)
 }
 

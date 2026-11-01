@@ -25,14 +25,14 @@
 
 ## 音色
 
-默认用内置的合成钢琴。想要真实钢琴采样，把一个钢琴 SoundFont 命名为 `piano.sf2`，放在程序旁边（或 `assets/piano.sf2`），也可以用环境变量 `LAPTOPPIANO_SF2` 指定路径。
+程序自带一个钢琴采样音色（从 GeneralUser GS 里裁出的大钢琴，2 MB，见 `assets/README.md`）。想换别的音色，把 SoundFont 命名为 `piano.sf2` 放在程序旁边，或用环境变量 `LAPTOPPIANO_SF2` 指定路径。万一音色加载失败，会退回到内置的合成钢琴。
 
 ## 开发
 
 ```bash
 cargo run -p laptoppiano          # 运行
 cargo test --workspace            # 测试
-cargo run -p laptoppiano -- --render-wav demo.wav   # 用内置钢琴把《小星星》渲染成 wav
+cargo run -p laptoppiano -- --render-wav demo.wav   # 用当前音色把《小星星》渲染成 wav
 ```
 
 - `crates/mapper`：纯逻辑（MIDI 解析、映射、跟弹进度），不依赖界面和音频。
