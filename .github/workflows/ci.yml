@@ -36,7 +36,8 @@ jobs:
             choco install nsis -y --no-progress
             $env:PATH += ";C:\Program Files (x86)\NSIS"
           }
-          makensis -DVERSION=0.1.0 -DEXE=../target/release/laptoppiano.exe installer/laptoppiano.nsi
+          # Quote -D arguments: PowerShell splits unquoted ones at the dots.
+          makensis "-DVERSION=0.1.0" "-DEXE=../target/release/laptoppiano.exe" installer/laptoppiano.nsi
       - uses: actions/upload-artifact@v4
         with:
           name: laptoppiano-windows
