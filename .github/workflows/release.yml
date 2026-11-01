@@ -25,7 +25,7 @@ jobs:
             $env:PATH += ";C:\Program Files (x86)\NSIS"
           }
           # Quote -D arguments: PowerShell splits unquoted ones at the dots.
-          makensis "-DVERSION=$version" "-DEXE=../target/release/laptoppiano.exe" installer/laptoppiano.nsi
+          makensis "-DVERSION=$version" installer/laptoppiano.nsi
           Copy-Item target/release/laptoppiano.exe target/LaptopPiano.exe
           Compress-Archive -Path target/LaptopPiano.exe -DestinationPath "target/LaptopPiano-$version-portable.zip"
       - uses: softprops/action-gh-release@v2

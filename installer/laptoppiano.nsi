@@ -1,5 +1,7 @@
-; Windows installer for LaptopPiano. Build with:
-;   makensis -DVERSION=0.1.0 -DEXE=target/release/laptoppiano.exe installer/laptoppiano.nsi
+﻿; Windows installer for LaptopPiano. Build with:
+;   makensis -DVERSION=0.1.0 installer/laptoppiano.nsi
+; Paths are relative to this file, so it works from any working directory.
+; The file is UTF-8 with a BOM so Windows makensis does not read it as ANSI.
 ; Installs for the current user only (no admin prompt) into %LOCALAPPDATA%\Programs.
 
 Unicode true
@@ -12,10 +14,10 @@ Unicode true
   !define VERSION "0.1.0"
 !endif
 !ifndef EXE
-  !define EXE "../target/release/laptoppiano.exe"
+  !define EXE "${__FILEDIR__}\..\target\release\laptoppiano.exe"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "../target/LaptopPiano-${VERSION}-setup.exe"
+  !define OUTFILE "${__FILEDIR__}\..\target\LaptopPiano-${VERSION}-setup.exe"
 !endif
 
 Name "${DISPLAYNAME}"
@@ -25,8 +27,8 @@ InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-!define MUI_ICON "../assets/icon.ico"
-!define MUI_UNICON "../assets/icon.ico"
+!define MUI_ICON "${__FILEDIR__}\..\assets\icon.ico"
+!define MUI_UNICON "${__FILEDIR__}\..\assets\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\LaptopPiano.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "现在打开 LaptopPiano"
 
