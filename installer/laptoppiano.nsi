@@ -1,5 +1,5 @@
 ﻿; Windows installer for LaptopPiano. Build with:
-;   makensis -DVERSION=0.1.0 installer/laptoppiano.nsi
+;   makensis /NOCD -DVERSION=0.1.0 <absolute path to this file>
 ; Paths are relative to this file, so it works from any working directory.
 ; The file is UTF-8 with a BOM so Windows makensis does not read it as ANSI.
 ; Installs for the current user only (no admin prompt) into %LOCALAPPDATA%\Programs.
