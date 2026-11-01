@@ -3,8 +3,10 @@
 mod app;
 mod audio;
 mod fonts;
+mod keymap;
 mod piano;
 mod render;
+mod storage;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
@@ -14,6 +16,11 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    // A .mid path as the only argument opens it straight away.
+    let open = args
+        .get(1)
+        .filter(|a| a.to_lowercase().ends_with(".mid") || a.to_lowercase().ends_with(".midi"))
+        .map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("LaptopPiano 键盘钢琴")
@@ -27,7 +34,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
-            Ok(Box::new(app::PianoApp::new(cc)))
+            Ok(Box::new(app::PianoApp::new(cc, open)))
         }),
     )
 }

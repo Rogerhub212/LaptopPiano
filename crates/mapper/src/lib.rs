@@ -100,7 +100,8 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
     }
 
     let all: Vec<u8> = groups.iter().flatten().copied().collect();
-    let shift = best_shift(&all);
+    let last = *groups.last().and_then(|g| g.last()).expect("groups is not empty");
+    let shift = best_shift(&all, last);
     let octave = best_octave(&all, shift);
     let transpose = shift + octave * 12;
 
@@ -187,15 +188,24 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
     groups
 }
 
-/// Semitone shift in -6..=5 that leaves the fewest black notes (ties: smallest shift).
-fn best_shift(pitches: &[u8]) -> i32 {
+/// Semitone shift in -6..=5 that leaves the fewest black notes.
+///
+/// Ties (common: a melody that never uses its key's sharp fits two keys equally) go to the
+/// shift that makes the final note `do` (major) or else `la` (minor), since songs usually
+/// end on their home note; after that, the smallest shift.
+fn best_shift(pitches: &[u8], last: u8) -> i32 {
     (-6..=5)
         .min_by_key(|&s: &i32| {
             let black = pitches
                 .iter()
                 .filter(|&&p| is_black((i32::from(p) + s).rem_euclid(128) as u8))
                 .count();
-            (black, s.abs())
+            let home = match (i32::from(last) + s).rem_euclid(12) {
+                0 => 0,
+                9 => 1,
+                _ => 2,
+            };
+            (black, home, s.abs())
         })
         .unwrap_or(0)
 }
@@ -272,6 +282,19 @@ mod tests {
         let m = map(&score(notes), &Options::default());
         assert_eq!(m.snapped, 0);
         assert_eq!(letters(&m), "A S D F G H J Q");
+    }
+
+    #[test]
+    fn ties_prefer_ending_on_do() {
+        // Ode to Joy in G without any F#: both "no shift" and "G -> C" have no black keys.
+        let pitches = [71, 71, 72, 74, 74, 72, 71, 69, 67, 67, 69, 71, 71, 69, 69, 67];
+        let notes = pitches
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| n(i as u64 * 480, i as u64 * 480 + 480, p))
+            .collect();
+        let m = map(&score(notes), &Options::default());
+        assert_eq!(letters(&m), "D D F G G F D S A A S D D S S A");
     }
 
     #[test]

@@ -9,6 +9,11 @@ use eframe::egui::{
 use laptoppiano_mapper::{map, notation, parse_midi, songs::SONGS, Key, Mapped, Mode, Options, Practice, Row, Score};
 
 use crate::audio::{Audio, Msg};
+use crate::keymap::Keymap;
+use crate::storage::{now, Entry, Source, State, Storage};
+
+/// Save at most this often while playing (seconds); always saved on exit.
+const SAVE_INTERVAL: f64 = 1.0;
 
 /// How many upcoming steps to list next to the current one.
 const UPCOMING: usize = 8;
@@ -23,6 +28,8 @@ const HELD: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
 const NEXT_RING: Color32 = Color32::from_rgb(0x8a, 0x6a, 0x2a);
 
 struct Song {
+    /// Library id, e.g. `builtin:小星星` or `midi:<hash>.mid`.
+    id: String,
     title: String,
     score: Score,
     /// `None` = all tracks.
@@ -32,64 +39,189 @@ struct Song {
 
 pub struct PianoApp {
     audio: Audio,
+    storage: Storage,
+    state: State,
+    keymap: Keymap,
     held: BTreeSet<Key>,
     song: Option<Song>,
     mode: Mode,
     practice: Practice,
     error: Option<String>,
+    /// The keymap window is open.
+    keymap_open: bool,
+    /// Waiting for a key press to bind to this note.
+    capturing: Option<Key>,
+    dirty: bool,
+    last_save: f64,
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Melody => "melody",
+        Mode::Chords => "chords",
+    }
+}
+
+fn mode_from_name(name: &str) -> Mode {
+    if name == "chords" {
+        Mode::Chords
+    } else {
+        Mode::Melody
+    }
 }
 
 impl PianoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> PianoApp {
+    /// `open` is a MIDI file passed on the command line (e.g. "Open with" on Windows).
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<std::path::PathBuf>) -> PianoApp {
         // Chinese IMEs swallow letter keys; we only need raw key presses.
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
+        let mut app = PianoApp::with_storage(Storage::user());
+        if let Some(path) = open {
+            app.import_midi(&path);
+        }
+        app
+    }
+
+    fn with_storage(storage: Storage) -> PianoApp {
+        let state = storage.load();
+        let keymap = Keymap::from_names(&state.keymap);
         let mut app = PianoApp {
             audio: Audio::start(),
+            storage,
+            state,
+            keymap,
             held: BTreeSet::new(),
             song: None,
             mode: Mode::Melody,
             practice: Practice::default(),
             error: None,
+            keymap_open: false,
+            capturing: None,
+            dirty: false,
+            last_save: 0.0,
         };
-        app.load_builtin(0);
+        // Pick up where you left off, or start with the first built-in song.
+        let last = app
+            .state
+            .entries
+            .iter()
+            .max_by_key(|e| e.last_played)
+            .map(|e| e.id.clone());
+        match last {
+            Some(id) => app.open_entry(&id),
+            None => app.open_builtin(SONGS[0].title),
+        }
+        if app.song.is_none() {
+            app.open_builtin(SONGS[0].title);
+        }
         app
     }
 
-    fn load_builtin(&mut self, index: usize) {
-        let song = &SONGS[index];
-        match notation::parse(song.notes) {
-            Ok(score) => self.set_song(song.title.to_string(), score),
-            Err(e) => self.error = Some(e),
-        }
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.state.entries.iter().find(|e| e.id == id)
     }
 
-    fn load_midi_bytes(&mut self, title: String, bytes: &[u8]) {
-        match parse_midi(bytes) {
-            Ok(score) => self.set_song(title, score),
-            Err(e) => self.error = Some(e.to_string()),
+    fn open_builtin(&mut self, title: &str) {
+        let id = format!("builtin:{title}");
+        if self.entry(&id).is_none() {
+            self.state.entries.push(Entry {
+                id: id.clone(),
+                title: title.to_string(),
+                source: Source::Builtin {
+                    title: title.to_string(),
+                },
+                mode: "melody".into(),
+                track: None,
+                position: 0,
+                total: 0,
+                last_played: now(),
+            });
         }
+        self.open_entry(&id);
     }
 
-    fn load_midi_path(&mut self, path: &Path) {
+    /// Copy a MIDI file into the library and open it.
+    fn import_midi(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => return self.error = Some(format!("打不开文件：{e}")),
+        };
+        if let Err(e) = parse_midi(&bytes) {
+            return self.error = Some(e.to_string());
+        }
         let title = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match std::fs::read(path) {
-            Ok(bytes) => self.load_midi_bytes(title, &bytes),
-            Err(e) => self.error = Some(format!("打不开文件：{e}")),
-        }
+        self.import_bytes(title, &bytes);
     }
 
-    fn set_song(&mut self, title: String, score: Score) {
+    /// Add MIDI bytes to the library under `title` and open them.
+    pub(crate) fn import_bytes(&mut self, title: String, bytes: &[u8]) {
+        let file = match self.storage.store_midi(bytes) {
+            Ok(f) => f,
+            Err(e) => return self.error = Some(format!("存不进曲库：{e}")),
+        };
+        let id = format!("midi:{file}");
+        if self.entry(&id).is_none() {
+            self.state.entries.push(Entry {
+                id: id.clone(),
+                title,
+                source: Source::Midi { file },
+                mode: "melody".into(),
+                track: None,
+                position: 0,
+                total: 0,
+                last_played: now(),
+            });
+            self.dirty = true;
+        }
+        self.open_entry(&id);
+    }
+
+    /// Load a library song and jump to where you left off.
+    fn open_entry(&mut self, id: &str) {
+        let Some(entry) = self.entry(id).cloned() else { return };
+        let score = match &entry.source {
+            Source::Builtin { title } => match SONGS.iter().find(|s| s.title == title) {
+                Some(song) => notation::parse(song.notes),
+                None => Err(format!("找不到内置曲目「{title}」")),
+            },
+            Source::Midi { file } => match self.storage.read_midi(file) {
+                Ok(bytes) => parse_midi(&bytes).map_err(|e| e.to_string()),
+                Err(e) => Err(format!("曲库里的文件丢了：{e}")),
+            },
+        };
+        let score = match score {
+            Ok(s) => s,
+            Err(e) => return self.error = Some(e),
+        };
         self.error = None;
+        self.mode = mode_from_name(&entry.mode);
+        let track = entry.track.filter(|t| score.tracks.iter().any(|x| x.index == *t));
         self.song = Some(Song {
-            title,
+            id: entry.id.clone(),
+            title: entry.title.clone(),
             score,
-            track: None,
+            track,
             mapped: Mapped::default(),
         });
         self.remap();
+        self.practice.seek(entry.position);
+        self.sync_entry();
+    }
+
+    fn delete_entry(&mut self, id: &str) {
+        if let Some(i) = self.state.entries.iter().position(|e| e.id == id) {
+            let entry = self.state.entries.remove(i);
+            if let Source::Midi { file } = &entry.source {
+                self.storage.delete_midi(file);
+            }
+            self.dirty = true;
+            if self.song.as_ref().is_some_and(|s| s.id == id) {
+                self.open_builtin(SONGS[0].title);
+            }
+        }
     }
 
     /// Re-run the mapper after the song, mode or track changed. Starts from the beginning.
@@ -102,6 +234,39 @@ impl PianoApp {
             song.mapped = map(&song.score, &options);
             self.practice = Practice::new(song.mapped.steps.clone());
         }
+    }
+
+    /// Copy the current song's position, mode and track into its library entry.
+    fn sync_entry(&mut self) {
+        let Some(song) = &self.song else { return };
+        let (mode, track, position, total) = (
+            mode_name(self.mode),
+            song.track,
+            self.practice.position(),
+            self.practice.len(),
+        );
+        if let Some(entry) = self.state.entries.iter_mut().find(|e| e.id == song.id) {
+            if entry.mode != mode || entry.track != track || entry.position != position || entry.total != total {
+                entry.mode = mode.to_string();
+                entry.track = track;
+                entry.position = position;
+                entry.total = total;
+                entry.last_played = now();
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        self.state.keymap = if self.keymap.is_default() {
+            Vec::new()
+        } else {
+            self.keymap.names()
+        };
+        if let Err(e) = self.storage.save(&self.state) {
+            self.error = Some(format!("保存进度失败：{e}"));
+        }
+        self.dirty = false;
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -119,7 +284,17 @@ impl PianoApp {
                         continue; // leave shortcuts alone
                     }
                     let key = physical_key.unwrap_or(key);
-                    if let Some(note) = note_key(key) {
+                    if let Some(note) = self.capturing {
+                        if pressed && !repeat {
+                            if key != EKey::Escape {
+                                self.keymap.assign(note, key);
+                                self.dirty = true;
+                            }
+                            self.capturing = None;
+                        }
+                        continue;
+                    }
+                    if let Some(note) = self.keymap.note(key) {
                         if pressed && !repeat {
                             self.audio.send(Msg::On(note.pitch()));
                             self.held.insert(note);
@@ -147,7 +322,7 @@ impl PianoApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(file) = dropped.into_iter().next() {
             let path = file.path().to_path_buf();
-            self.load_midi_path(&path);
+            self.import_midi(&path);
         }
     }
 
@@ -156,29 +331,17 @@ impl PianoApp {
             ui.heading("LaptopPiano");
             ui.separator();
 
-            let current = self
-                .song
-                .as_ref()
-                .map(|s| s.title.clone())
-                .unwrap_or_else(|| "选一首歌".into());
-            let mut pick: Option<usize> = None;
-            egui::ComboBox::from_id_salt("song")
-                .selected_text(current)
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    for (i, s) in SONGS.iter().enumerate() {
-                        if ui.selectable_label(false, s.title).clicked() {
-                            pick = Some(i);
-                        }
-                    }
-                });
-            if let Some(i) = pick {
-                self.load_builtin(i);
+            if let Some(song) = &self.song {
+                ui.label(egui::RichText::new(&song.title).strong().size(18.0));
+                ui.separator();
             }
             if ui.button("打开 MIDI…").clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() {
-                    self.load_midi_path(&path);
+                    self.import_midi(&path);
                 }
+            }
+            if ui.button("⌨ 键位").clicked() {
+                self.keymap_open = !self.keymap_open;
             }
             ui.separator();
 
@@ -255,6 +418,125 @@ impl PianoApp {
         }
     }
 
+    /// Left side: built-in songs and imported MIDI files, with how far you got.
+    fn library(&mut self, ui: &mut egui::Ui) {
+        let current = self.song.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        let mut open: Option<String> = None;
+        let mut open_builtin: Option<&'static str> = None;
+        let mut delete: Option<String> = None;
+
+        let progress = |entry: Option<&Entry>| -> String {
+            match entry {
+                Some(e) if e.total > 0 && e.position >= e.total => "弹完".into(),
+                Some(e) if e.total > 0 && e.position > 0 => format!("{}%", e.position * 100 / e.total),
+                _ => String::new(),
+            }
+        };
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.label(egui::RichText::new("内置曲目").color(DIM_TEXT));
+            for song in SONGS {
+                let id = format!("builtin:{}", song.title);
+                let row = ui.horizontal(|ui| {
+                    let r = ui.selectable_label(current == id, song.title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(progress(self.entry(&id))).small().color(DIM_TEXT));
+                    });
+                    r
+                });
+                if row.inner.clicked() {
+                    open_builtin = Some(song.title);
+                }
+            }
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("我导入的").color(DIM_TEXT));
+            let mut imported: Vec<&Entry> = self
+                .state
+                .entries
+                .iter()
+                .filter(|e| matches!(e.source, Source::Midi { .. }))
+                .collect();
+            imported.sort_by_key(|e| std::cmp::Reverse(e.last_played));
+            if imported.is_empty() {
+                ui.label(
+                    egui::RichText::new("点上面的「打开 MIDI…」\n或把 .mid 拖进窗口")
+                        .small()
+                        .color(DIM_TEXT),
+                );
+            }
+            for e in imported {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(current == e.id, &e.title).clicked() {
+                        open = Some(e.id.clone());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").on_hover_text("从曲库删除").clicked() {
+                            delete = Some(e.id.clone());
+                        }
+                        ui.label(egui::RichText::new(progress(Some(e))).small().color(DIM_TEXT));
+                    });
+                });
+            }
+        });
+
+        if let Some(title) = open_builtin {
+            self.open_builtin(title);
+        }
+        if let Some(id) = open {
+            self.open_entry(&id);
+        }
+        if let Some(id) = delete {
+            self.delete_entry(&id);
+        }
+    }
+
+    /// Window for rebinding the 21 note keys.
+    fn keymap_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.keymap_open;
+        egui::Window::new("自定义键位")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("点一个音下面的按钮，再按你想用的键。Esc 取消。");
+                ui.add_space(6.0);
+                egui::Grid::new("keymap").spacing([6.0, 6.0]).show(ui, |ui| {
+                    for row in [Row::High, Row::Middle, Row::Low] {
+                        ui.label(match row {
+                            Row::High => "高音",
+                            Row::Middle => "中音",
+                            Row::Low => "低音",
+                        });
+                        for key in Key::all().filter(|k| k.row() == row) {
+                            let text = if self.capturing == Some(key) {
+                                "按一个键…".to_string()
+                            } else {
+                                format!("{} {}", key.solfege(), self.keymap.label(key))
+                            };
+                            if ui
+                                .add(egui::Button::new(text).min_size(Vec2::new(70.0, 28.0)))
+                                .clicked()
+                            {
+                                self.capturing = Some(key);
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(6.0);
+                if ui.button("恢复默认（Q–U / A–J / Z–M）").clicked() {
+                    self.keymap = Keymap::default();
+                    self.capturing = None;
+                    self.dirty = true;
+                }
+            });
+        if !open {
+            self.capturing = None;
+        }
+        self.keymap_open = open;
+    }
+
     /// The big prompt: current step in large keys, then the next few.
     fn prompt(&self, ui: &mut egui::Ui, rect: Rect) {
         let painter = ui.painter_at(rect);
@@ -263,7 +545,7 @@ impl PianoApp {
             painter.text(
                 center,
                 Align2::CENTER_CENTER,
-                "随便按 Q–U、A–J、Z–M 试试，或者在上面选一首歌",
+                "随便按 Q–U、A–J、Z–M 试试，或者在左边选一首歌",
                 FontId::proportional(22.0),
                 DIM_TEXT,
             );
@@ -303,15 +585,15 @@ impl PianoApp {
                 if done { TARGET_DONE } else { TARGET },
             );
             painter.text(
-                r.center() - Vec2::new(0.0, big * 0.1),
+                r.center() - Vec2::new(0.0, big * 0.15),
                 Align2::CENTER_CENTER,
-                key.letter(),
-                FontId::proportional(big * 0.55),
+                self.keymap.label(*key),
+                FontId::proportional(big * 0.5),
                 Color32::BLACK,
             );
             draw_degree(
                 &painter,
-                r.center() + Vec2::new(0.0, big * 0.32),
+                r.center() + Vec2::new(0.0, big * 0.33),
                 big * 0.16,
                 *key,
                 Color32::from_black_alpha(200),
@@ -354,15 +636,15 @@ impl PianoApp {
                 let r = Rect::from_min_size(Pos2::new(kx, y), Vec2::splat(small));
                 painter.rect_filled(r, CornerRadius::same(8), KEY_IDLE.gamma_multiply(fade.max(0.5)));
                 painter.text(
-                    r.center() - Vec2::new(0.0, small * 0.1),
+                    r.center() - Vec2::new(0.0, small * 0.15),
                     Align2::CENTER_CENTER,
-                    key.letter(),
-                    FontId::proportional(small * 0.5),
+                    self.keymap.label(*key),
+                    FontId::proportional(small * 0.42),
                     KEY_TEXT.gamma_multiply(fade),
                 );
                 draw_degree(
                     &painter,
-                    r.center() + Vec2::new(0.0, small * 0.3),
+                    r.center() + Vec2::new(0.0, small * 0.33),
                     small * 0.16,
                     *key,
                     DIM_TEXT.gamma_multiply(fade),
@@ -429,7 +711,7 @@ impl PianoApp {
                 painter.text(
                     kr.left_top() + Vec2::new(size * 0.12, size * 0.08),
                     Align2::LEFT_TOP,
-                    key.letter(),
+                    self.keymap.label(key),
                     FontId::proportional(size * 0.34),
                     text,
                 );
@@ -453,6 +735,15 @@ impl eframe::App for PianoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_input(&ctx);
+        self.sync_entry();
+        let time = ctx.input(|i| i.time);
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if self.dirty && (closing || time - self.last_save >= SAVE_INTERVAL) {
+            self.save();
+            self.last_save = time;
+        } else if self.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SAVE_INTERVAL));
+        }
 
         let frame = egui::Frame::new().fill(BG).inner_margin(12.0);
         egui::Panel::top("top").frame(frame).show(ui, |ui| {
@@ -466,13 +757,20 @@ impl eframe::App for PianoApp {
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| {
             ui.label(
                 egui::RichText::new(format!(
-                    "{} · 切到英文输入法效果最好 · Backspace 退一步 · F5 重新开始",
+                    "{} · 切到英文输入法效果最好 · Backspace 退一步 · F5 重新开始 · 进度自动保存",
                     self.audio.status
                 ))
                 .small()
                 .color(DIM_TEXT),
             );
         });
+        egui::Panel::left("library")
+            .frame(frame)
+            .default_size(200.0)
+            .show(ui, |ui| {
+                self.library(ui);
+            });
+        self.keymap_window(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| {
@@ -485,17 +783,6 @@ impl eframe::App for PianoApp {
                 self.keyboard(ui, keys_rect);
             });
     }
-}
-
-/// Map a physical key to one of the 21 note keys.
-fn note_key(key: EKey) -> Option<Key> {
-    let name = key.name();
-    let mut chars = name.chars();
-    let c = chars.next()?;
-    if chars.next().is_some() {
-        return None;
-    }
-    Key::from_letter(c)
 }
 
 /// Jianpu number with octave dots: dot above = high row, dot below = low row.
