@@ -26,7 +26,11 @@ fn main() -> eframe::Result {
             .with_title("LaptopPiano 键盘钢琴")
             .with_inner_size([1000.0, 680.0])
             .with_min_inner_size([760.0, 520.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png"))
+                    .expect("bundled icon is a valid PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

@@ -10,7 +10,17 @@
 | 中行 | A S D F G H J | 中音 do re mi fa sol la si |
 | 下行 | Z X C V B N M | 低音 do re mi fa sol la si |
 
-按的是物理键位，不受输入法影响（建议切到英文输入法）。`Backspace` 退一步，`F5` 重新开始。
+按的是物理键位，不受输入法影响（建议切到英文输入法）。`Backspace` 退一步，`F5` 重新开始。点顶部的「⌨ 键位」可以把任何一个音改到别的键上。
+
+## 曲库
+
+左边是曲库：内置 10 首公版曲（小星星、两只老虎、欢乐颂、致爱丽丝、新年好、生日快乐、铃儿响叮当、茉莉花、送别、卡农），下面是你导入的 MIDI。每首歌都会自动记住弹到了哪一步，下次打开接着弹。
+
+曲库和设置保存在 `%APPDATA%\LaptopPiano\`（Mac 是 `~/Library/Application Support/LaptopPiano/`），导入的 MIDI 会复制一份进去。
+
+## 安装
+
+在 GitHub Release 下载 `LaptopPiano-x.y.z-setup.exe`，双击安装（只装给当前用户，不需要管理员权限），也可以下载 portable.zip 解压直接运行。安装后可以在 .mid 文件上右键「打开方式」选 LaptopPiano。打 `v*` tag 会自动构建 Release。
 
 ## 导入 MIDI 时发生了什么
 
