@@ -1974,6 +1974,7 @@ name = "laptoppiano-transcribe"
 version = "0.2.0"
 dependencies = [
  "laptoppiano-mapper",
+ "rustysynth",
  "symphonia",
  "tract-onnx",
 ]
