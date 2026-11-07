@@ -9,3 +9,6 @@ description = "Audio (mp3/wav/...) to MIDI notes with Spotify's Basic Pitch mode
 laptoppiano-mapper = { path = "../mapper" }
 tract-onnx = "0.23"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "pcm", "flac", "ogg", "vorbis", "aac", "isomp4", "adpcm"] }
+
+[dev-dependencies]
+rustysynth = "1.3"

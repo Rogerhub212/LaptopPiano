@@ -64,6 +64,7 @@ pub fn parse(text: &str) -> Result<Score, String> {
                     end: tick + len,
                     pitch,
                     track: 0,
+                    velocity: 80,
                 });
             }
         }

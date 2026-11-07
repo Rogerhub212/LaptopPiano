@@ -28,6 +28,8 @@ pub struct Note {
     pub end: u64,
     pub pitch: u8,
     pub track: usize,
+    /// 1..=127. Transcribed notes carry how loud they were heard.
+    pub velocity: u8,
 }
 
 /// Information about one track of a MIDI file, for the track picker.
@@ -178,6 +180,20 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
     mapped
 }
 
+/// The notes the player would be asked to play, before transposing: (onset tick, pitches).
+pub fn picked(score: &Score, options: &Options) -> Vec<(u64, Vec<u8>)> {
+    let notes: Vec<Note> = score
+        .notes
+        .iter()
+        .filter(|n| options.tracks.as_ref().is_none_or(|t| t.contains(&n.track)))
+        .copied()
+        .collect();
+    pick(&notes, options.mode, u64::from(score.ticks_per_beat.max(1)))
+        .into_iter()
+        .map(|g| (g.start, g.pitches))
+        .collect()
+}
+
 /// Pitches chosen at one onset, highest first, with when they sound.
 struct Group {
     pitches: Vec<u8>,
@@ -189,12 +205,17 @@ struct Group {
 fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Group> {
     let mut notes = notes.to_vec();
     notes.sort_by_key(|n| (n.start, std::cmp::Reverse(n.pitch)));
+    let ghost = overtones(&notes, tpb);
+    if mode == Mode::Chords {
+        // An overtone adds nothing to a chord on three keys.
+        let mut keep = ghost.iter().map(|g| !g);
+        notes.retain(|_| keep.next().unwrap_or(true));
+    }
     // Onsets this close together are one chord (a 1/96 note at most).
     let same_time = (tpb / 24).max(1);
-    // A higher note still held this long past an onset means the onset is accompaniment.
-    let held = (tpb / 8).max(1);
 
-    let mut groups: Vec<Group> = Vec::new();
+    // Split into onset groups: notes[i..j] start together.
+    let mut spans = Vec::new();
     let mut i = 0;
     while i < notes.len() {
         let onset = notes[i].start;
@@ -202,46 +223,202 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Group> {
         while j < notes.len() && notes[j].start <= onset + same_time {
             j += 1;
         }
-        let mut pitches: Vec<u8> = notes[i..j].iter().map(|n| n.pitch).collect();
-        pitches.sort_unstable_by(|a, b| b.cmp(a));
-        pitches.dedup();
-        let end_of = |kept: &[u8]| {
-            notes[i..j]
-                .iter()
-                .filter(|n| kept.contains(&n.pitch))
-                .map(|n| n.end)
-                .max()
-                .unwrap_or(onset + 1)
-        };
-        match mode {
-            Mode::Melody => {
-                let top = pitches[0];
-                let covered = notes[..i].iter().any(|n| n.end > onset + held && n.pitch > top);
-                if !covered {
-                    groups.push(Group {
-                        end: end_of(&[top]),
-                        pitches: vec![top],
-                        start: onset,
-                    });
-                }
-            }
-            Mode::Chords => {
+        spans.push((i, j));
+        i = j;
+    }
+
+    match mode {
+        // A single line (a melody track, a built-in song) is played as written.
+        Mode::Melody if is_monophonic(&notes, &spans, tpb) => spans
+            .iter()
+            .map(|&(i, _)| Group {
+                pitches: vec![notes[i].pitch],
+                start: notes[i].start,
+                end: notes[i].end,
+            })
+            .collect(),
+        Mode::Melody => melody_line(&notes, &ghost, &spans, tpb),
+        Mode::Chords => spans
+            .iter()
+            .map(|&(i, j)| {
+                let mut pitches: Vec<u8> = notes[i..j].iter().map(|n| n.pitch).collect();
+                pitches.sort_unstable_by(|a, b| b.cmp(a));
+                pitches.dedup();
                 if pitches.len() > MAX_CHORD {
                     // Keep the top (melody), the bottom (bass) and the next one down from the top.
                     let low = *pitches.last().unwrap();
                     pitches.truncate(MAX_CHORD - 1);
                     pitches.push(low);
                 }
-                groups.push(Group {
-                    end: end_of(&pitches),
+                let end = notes[i..j]
+                    .iter()
+                    .filter(|n| pitches.contains(&n.pitch))
+                    .map(|n| n.end)
+                    .max()
+                    .unwrap_or(notes[i].start + 1);
+                Group {
                     pitches,
-                    start: onset,
-                });
+                    start: notes[i].start,
+                    end,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// True when almost every onset is a single note that has stopped before the next one starts.
+fn is_monophonic(notes: &[Note], spans: &[(usize, usize)], tpb: u64) -> bool {
+    let legato = tpb / 8;
+    let mut busy = 0;
+    for (k, &(i, j)) in spans.iter().enumerate() {
+        let chord = notes[i..j].iter().any(|n| n.pitch != notes[i].pitch);
+        let overlaps = spans
+            .get(k + 1)
+            .is_some_and(|&(next, _)| notes[i..j].iter().any(|n| n.end > notes[next].start + legato));
+        if chord || overlaps {
+            busy += 1;
+        }
+    }
+    busy * 20 <= spans.len()
+}
+
+/// Flag notes that are probably overtones of a louder lower note struck at the same time
+/// (an octave, an octave and a fifth, two octaves above, and clearly quieter). Transcription
+/// hears these a lot. A real doubled note looks the same, so they are only flagged: the
+/// melody prefers the lower note, which is the same tune.
+fn overtones(notes: &[Note], tpb: u64) -> Vec<bool> {
+    const OVERTONES: [u8; 3] = [12, 19, 24];
+    let window = (tpb / 8).max(1);
+    notes
+        .iter()
+        .map(|n| {
+            notes.iter().any(|m| {
+                n.pitch > m.pitch
+                    && OVERTONES.contains(&(n.pitch - m.pitch))
+                    && m.start <= n.start + window / 2
+                    && n.start <= m.start + window
+                    && u32::from(n.velocity) * 4 < u32::from(m.velocity) * 3
+            })
+        })
+        .collect()
+}
+
+/// Pick one melody note per onset group, or none, as a single connected line.
+///
+/// Highest-note-wins goes wrong on real recordings: a loud accompaniment note between melody
+/// notes, or a stray transcription error, becomes "the melody". Instead score every possible
+/// line (dynamic programming over "last melody pitch") and keep the best: notes score for being
+/// loud and near the top of the texture, and lose for big leaps away from the line and for starting
+/// under a higher note that is still ringing. Onsets with no good candidate are skipped.
+fn melody_line(notes: &[Note], ghost: &[bool], spans: &[(usize, usize)], tpb: u64) -> Vec<Group> {
+    // Weights, in "notes" (picking a note is worth 1). Tuned with `examples/melody_eval.rs`
+    // in the transcribe crate: known melodies with accompaniment, rendered and transcribed.
+    const LOUD: f32 = 0.7; // per doubling of loudness relative to typical
+    const BELOW_TOP: f32 = 1.6; // per octave under the highest note within a beat
+    const LEAP: f32 = 0.5; // per octave of leap beyond a whole tone
+    const COVERED: f32 = 1.2; // starts under a higher note still sounding
+    const GHOST: f32 = 0.6; // probably an overtone of a lower note
+    const SHORT: f32 = 0.4; // shorter than a 32nd note: likely a glitch
+
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    let mut velocities: Vec<u8> = notes.iter().map(|n| n.velocity).collect();
+    velocities.sort_unstable();
+    let typical = f32::from(velocities[velocities.len() / 2].max(1));
+    let held = (tpb / 8).max(1);
+    // Look a beat either side for the top of the texture.
+    let (back, window) = (tpb, tpb);
+
+    // Candidates per group: (pitch, end, score before leaps).
+    let candidates: Vec<Vec<(u8, u64, f32)>> = spans
+        .iter()
+        .map(|&(i, j)| {
+            let onset = notes[i].start;
+            // The top of the texture around this onset: melody usually sits there.
+            let top = notes
+                .iter()
+                .zip(ghost)
+                .filter(|(n, g)| !**g && n.start + back >= onset && n.start <= onset + window)
+                .map(|(n, _)| n.pitch)
+                .max()
+                .unwrap_or(0);
+            let mut out: Vec<(u8, u64, f32)> = Vec::new();
+            for (n, &g) in notes[i..j].iter().zip(&ghost[i..j]) {
+                if out.iter().any(|c| c.0 == n.pitch) {
+                    continue;
+                }
+                let mut score = 1.0 + LOUD * (f32::from(n.velocity.max(1)) / typical).log2();
+                score -= BELOW_TOP * f32::from(top.saturating_sub(n.pitch)) / 12.0;
+                if notes[..i].iter().any(|m| m.end > onset + held && m.pitch > n.pitch) {
+                    score -= COVERED;
+                }
+                if n.end - n.start < tpb / 8 {
+                    score -= SHORT;
+                }
+                if g {
+                    score -= GHOST;
+                }
+                out.push((n.pitch, n.end, score));
+            }
+            out
+        })
+        .collect();
+
+    let leap = |from: usize, to: u8| -> f32 {
+        if from == NONE {
+            return 0.0;
+        }
+        let d = (i32::from(to) - from as i32).unsigned_abs();
+        LEAP * d.saturating_sub(2) as f32 / 12.0
+    };
+
+    // best[s] = best total score of a line whose last melody pitch is s (NONE = nothing yet).
+    const NONE: usize = 128;
+    let mut best = vec![f32::NEG_INFINITY; 129];
+    best[NONE] = 0.0;
+    // For each group and end state: (previous state, picked candidate index or none).
+    let mut back: Vec<Vec<(usize, Option<usize>)>> = Vec::with_capacity(spans.len());
+    for cands in &candidates {
+        let mut next = best.clone(); // skipping the group keeps the state
+        let mut from: Vec<(usize, Option<usize>)> = (0..129).map(|s| (s, None)).collect();
+        for (k, &(pitch, _, score)) in cands.iter().enumerate() {
+            let to = usize::from(pitch);
+            for (s, &b) in best.iter().enumerate() {
+                if b == f32::NEG_INFINITY {
+                    continue;
+                }
+                let total = b + score - leap(s, pitch);
+                if total > next[to] {
+                    next[to] = total;
+                    from[to] = (s, Some(k));
+                }
             }
         }
-        i = j;
+        best = next;
+        back.push(from);
     }
-    groups
+
+    // Walk back from the best final state.
+    let mut state = (0..129).max_by(|&a, &b| best[a].total_cmp(&best[b])).unwrap_or(NONE);
+    let mut picks = vec![None; spans.len()];
+    for g in (0..spans.len()).rev() {
+        let (prev, pick) = back[g][state];
+        picks[g] = pick;
+        state = prev;
+    }
+    picks
+        .iter()
+        .zip(&candidates)
+        .zip(spans)
+        .filter_map(|((pick, cands), &(i, _))| {
+            pick.map(|k| Group {
+                pitches: vec![cands[k].0],
+                start: notes[i].start,
+                end: cands[k].1,
+            })
+        })
+        .collect()
 }
 
 /// Semitone shift in -6..=5 that leaves the fewest black notes.
@@ -294,6 +471,7 @@ mod tests {
             end,
             pitch,
             track: 0,
+            velocity: 80,
         }
     }
 
@@ -366,6 +544,51 @@ mod tests {
         assert_eq!(m.steps.len(), 2);
     }
 
+    fn v(start: u64, end: u64, pitch: u8, velocity: u8) -> Note {
+        Note {
+            velocity,
+            ..n(start, end, pitch)
+        }
+    }
+
+    fn melody(notes: Vec<Note>) -> Vec<u8> {
+        picked(&score(notes), &Options::default())
+            .into_iter()
+            .map(|(_, p)| p[0])
+            .collect()
+    }
+
+    #[test]
+    fn quiet_overtones_are_not_the_melody() {
+        // Each melody note comes with a quiet ghost an octave up, as transcription hears it.
+        let mut notes = Vec::new();
+        for (i, p) in [64u8, 65, 67, 65, 64].iter().enumerate() {
+            let t = i as u64 * 480;
+            notes.push(v(t, t + 480, *p, 90));
+            notes.push(v(t, t + 480, p + 12, 40));
+            notes.push(v(t, t + 960, 48, 70));
+        }
+        assert_eq!(melody(notes), [64, 65, 67, 65, 64]);
+    }
+
+    #[test]
+    fn accompaniment_between_melody_notes_is_skipped() {
+        // Melody on the beat, short left-hand notes on the off-beats.
+        let mut notes = Vec::new();
+        for (i, p) in [76u8, 74, 72, 74, 76, 76, 76].iter().enumerate() {
+            let t = i as u64 * 480;
+            notes.push(v(t, t + 300, *p, 90));
+            notes.push(v(t + 240, t + 700, 55, 85));
+        }
+        assert_eq!(melody(notes), [76, 74, 72, 74, 76, 76, 76]);
+    }
+
+    #[test]
+    fn a_single_line_is_kept_whole_even_with_big_leaps() {
+        let notes = vec![n(0, 480, 76), n(480, 960, 60), n(960, 1440, 84), n(1440, 1920, 48)];
+        assert_eq!(melody(notes), [76, 60, 84, 48]);
+    }
+
     #[test]
     fn chords_keep_at_most_three_keys() {
         let notes = vec![
@@ -420,12 +643,14 @@ mod tests {
                 end: 1,
                 pitch: 60,
                 track: 0,
+                velocity: 80,
             },
             Note {
                 start: 480,
                 end: 960,
                 pitch: 62,
                 track: 1,
+                velocity: 80,
             },
         ];
         let m = map(

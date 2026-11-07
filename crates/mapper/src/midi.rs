@@ -40,7 +40,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
     for (index, track) in smf.tracks.iter().enumerate() {
         let mut tick: u64 = 0;
         let mut name = String::new();
-        let mut open: HashMap<(u8, u8), Vec<u64>> = HashMap::new();
+        let mut open: HashMap<(u8, u8), Vec<(u64, u8)>> = HashMap::new();
         let before = notes.len();
         for event in track {
             tick += u64::from(event.delta.as_int());
@@ -56,10 +56,10 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
                     }
                     match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            open.entry((ch, key.as_int())).or_default().push(tick);
+                            open.entry((ch, key.as_int())).or_default().push((tick, vel.as_int()));
                         }
                         MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
-                            if let Some(start) = open.get_mut(&(ch, key.as_int())).and_then(|v| {
+                            if let Some((start, velocity)) = open.get_mut(&(ch, key.as_int())).and_then(|v| {
                                 if v.is_empty() {
                                     None
                                 } else {
@@ -71,6 +71,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
                                     end: tick.max(start + 1),
                                     pitch: key.as_int(),
                                     track: index,
+                                    velocity,
                                 });
                             }
                         }
@@ -82,12 +83,13 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
         }
         // Notes never switched off end at the end of the track.
         for ((_, pitch), starts) in open {
-            for start in starts {
+            for (start, velocity) in starts {
                 notes.push(Note {
                     start,
                     end: tick.max(start + 1),
                     pitch,
                     track: index,
+                    velocity,
                 });
             }
         }
@@ -120,13 +122,13 @@ pub fn write_midi(notes: &[Note], ticks_per_beat: u16, tempo: Option<u32>) -> Ve
     use midly::num::{u15, u24, u28, u4, u7};
     use midly::{Format, Header, TrackEvent};
 
-    let mut events: Vec<(u64, bool, u8)> = Vec::new();
+    let mut events: Vec<(u64, bool, u8, u8)> = Vec::new();
     for n in notes {
-        events.push((n.start, true, n.pitch));
-        events.push((n.end, false, n.pitch));
+        events.push((n.start, true, n.pitch, n.velocity.clamp(1, 127)));
+        events.push((n.end, false, n.pitch, 0));
     }
     // Note-offs before note-ons at the same tick.
-    events.sort_by_key(|&(t, on, p)| (t, on, p));
+    events.sort_by_key(|&(t, on, p, _)| (t, on, p));
     let mut track = Vec::new();
     if let Some(us) = tempo {
         track.push(TrackEvent {
@@ -135,11 +137,11 @@ pub fn write_midi(notes: &[Note], ticks_per_beat: u16, tempo: Option<u32>) -> Ve
         });
     }
     let mut last = 0;
-    for (t, on, p) in events {
+    for (t, on, p, v) in events {
         let message = if on {
             MidiMessage::NoteOn {
                 key: u7::new(p),
-                vel: u7::new(80),
+                vel: u7::new(v),
             }
         } else {
             MidiMessage::NoteOff {
@@ -181,12 +183,14 @@ mod tests {
                 end: 480,
                 pitch: 60,
                 track: 0,
+                velocity: 80,
             },
             Note {
                 start: 480,
                 end: 960,
                 pitch: 64,
                 track: 0,
+                velocity: 80,
             },
         ];
         let bytes = write_midi(&notes, 480, Some(600_000));

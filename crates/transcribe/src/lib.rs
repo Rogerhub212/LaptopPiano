@@ -17,7 +17,7 @@ use laptoppiano_mapper::{midi::write_midi, Note};
 use tract_onnx::prelude::*;
 
 pub use audio::{decode_file, resample};
-pub use notes::{decode_notes, NoteEvent};
+pub use notes::{decode_notes, decode_notes_with, NoteEvent, Thresholds};
 
 /// Basic Pitch works on 22.05 kHz mono audio.
 pub const SAMPLE_RATE: u32 = 22_050;
@@ -180,6 +180,7 @@ pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
             end: e.end as u64 * TICKS_PER_FRAME,
             pitch: e.pitch,
             track: 0,
+            velocity: (e.amplitude * 127.0).round().clamp(1.0, 127.0) as u8,
         })
         .collect();
     write_midi(&notes, 480, Some(TEMPO))

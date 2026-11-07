@@ -7,9 +7,25 @@
 
 use crate::{Activations, PITCHES};
 
-const ONSET_THRESH: f32 = 0.5;
-const FRAME_THRESH: f32 = 0.3;
-const MIN_NOTE_LEN: usize = 11;
+/// Decoding thresholds. `Default` is Basic Pitch's own defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct Thresholds {
+    pub onset: f32,
+    pub frame: f32,
+    /// Shorter notes (in frames) are dropped.
+    pub min_len: usize,
+}
+
+impl Default for Thresholds {
+    fn default() -> Thresholds {
+        Thresholds {
+            onset: 0.5,
+            frame: 0.3,
+            min_len: 11,
+        }
+    }
+}
+
 const ENERGY_TOL: usize = 11;
 /// Model bin 0 is MIDI 21 (A0).
 const MIDI_OFFSET: u8 = 21;
@@ -64,8 +80,15 @@ fn mean(frames: &[[f32; PITCHES]], start: usize, end: usize, p: usize) -> f32 {
     frames[start..end].iter().map(|f| f[p]).sum::<f32>() / (end - start) as f32
 }
 
-/// Decode model activations into notes, sorted by start time.
+/// Decode model activations into notes with the thresholds we ship, sorted by start time.
 pub fn decode_notes(act: &Activations) -> Vec<NoteEvent> {
+    decode_notes_with(act, Thresholds::default())
+}
+
+/// Decode model activations into notes, sorted by start time.
+pub fn decode_notes_with(act: &Activations, th: Thresholds) -> Vec<NoteEvent> {
+    #[allow(non_snake_case)]
+    let (ONSET_THRESH, FRAME_THRESH, MIN_NOTE_LEN) = (th.onset, th.frame, th.min_len);
     let n = act.note.len();
     if n < 3 {
         return Vec::new();
