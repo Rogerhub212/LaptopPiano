@@ -11,7 +11,7 @@ Unicode true
 !define DISPLAYNAME "LaptopPiano 键盘钢琴"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 !ifndef EXE
   !define EXE "${__FILEDIR__}\..\target\release\laptoppiano.exe"
