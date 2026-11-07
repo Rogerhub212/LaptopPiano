@@ -167,8 +167,10 @@ pub fn transcribe_file(path: &Path, mut progress: impl FnMut(f32)) -> Result<Vec
     Ok(events_to_midi(&events))
 }
 
-/// Ticks per output frame in the MIDI we write; with 480 ticks per beat that's ~120 bpm.
+/// Ticks per output frame in the MIDI we write (480 ticks per beat).
 const TICKS_PER_FRAME: u64 = 10;
+/// Tempo that makes those ticks real time: 48 frames per beat.
+const TEMPO: u32 = ((480 / TICKS_PER_FRAME) as f64 * FFT_HOP as f64 / SAMPLE_RATE as f64 * 1e6) as u32;
 
 pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
     let notes: Vec<Note> = events
@@ -180,5 +182,5 @@ pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
             track: 0,
         })
         .collect();
-    write_midi(&notes, 480)
+    write_midi(&notes, 480, Some(TEMPO))
 }

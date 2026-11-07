@@ -40,13 +40,30 @@ pub struct Entry {
     pub last_played: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
     pub entries: Vec<Entry>,
     /// egui key names for the 21 note keys, lowest note first. Empty = default layout.
     #[serde(default)]
     pub keymap: Vec<String>,
+    /// The song list on the left is shown.
+    #[serde(default = "yes")]
+    pub library_open: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            entries: Vec::new(),
+            keymap: Vec::new(),
+            library_open: true,
+        }
+    }
 }
 
 pub struct Storage {

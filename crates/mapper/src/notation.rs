@@ -1,5 +1,8 @@
 //! A tiny text notation for built-in songs: space-separated notes such as
 //! `C4 D#4 Bb3`, chords joined with `+` (`C3+E4`), and `|` as an ignored bar line.
+//!
+//! Each token lasts one beat unless it ends in `:beats` (`G4:2`, `E4:.5`, `C4+E4:1.5`).
+//! `R` is a rest (`R:2`). A token `bpm=90` sets the tempo (default 120).
 
 use crate::{Note, Score, TrackInfo};
 
@@ -31,24 +34,40 @@ pub fn parse_pitch(name: &str) -> Option<u8> {
     u8::try_from(pitch).ok().filter(|p| *p < 128)
 }
 
-/// Parse a whole song. Each token is one step.
+/// Parse a whole song. Each token (other than bar lines and rests) is one step.
 pub fn parse(text: &str) -> Result<Score, String> {
     let mut notes = Vec::new();
-    let mut step = 0u64;
+    let mut tick = 0u64;
+    let mut tempo = Vec::new();
     for token in text.split_whitespace() {
         if token == "|" {
             continue;
         }
-        for name in token.split('+') {
-            let pitch = parse_pitch(name).ok_or_else(|| format!("看不懂的音名：{name}"))?;
-            notes.push(Note {
-                start: step * TICKS,
-                end: step * TICKS + TICKS,
-                pitch,
-                track: 0,
-            });
+        if let Some(bpm) = token.strip_prefix("bpm=") {
+            let bpm: f64 = bpm.parse().map_err(|_| format!("看不懂的速度：{token}"))?;
+            tempo.push((tick, (60e6 / bpm) as u32));
+            continue;
         }
-        step += 1;
+        let (body, beats) = match token.split_once(':') {
+            Some((body, beats)) => {
+                let beats: f64 = beats.parse().map_err(|_| format!("看不懂的时值：{token}"))?;
+                (body, beats)
+            }
+            None => (token, 1.0),
+        };
+        let len = ((beats * TICKS as f64).round() as u64).max(1);
+        if body != "R" {
+            for name in body.split('+') {
+                let pitch = parse_pitch(name).ok_or_else(|| format!("看不懂的音名：{name}"))?;
+                notes.push(Note {
+                    start: tick,
+                    end: tick + len,
+                    pitch,
+                    track: 0,
+                });
+            }
+        }
+        tick += len;
     }
     let tracks = vec![TrackInfo {
         index: 0,
@@ -59,6 +78,7 @@ pub fn parse(text: &str) -> Result<Score, String> {
         notes,
         tracks,
         ticks_per_beat: TICKS as u32,
+        tempo,
     })
 }
 
@@ -73,6 +93,15 @@ mod tests {
         assert_eq!(parse_pitch("D#5"), Some(75));
         assert_eq!(parse_pitch("Bb3"), Some(58));
         assert_eq!(parse_pitch("H4"), None);
+    }
+
+    #[test]
+    fn durations_rests_and_tempo() {
+        let s = parse("bpm=60 C4:2 R:.5 E4:.5 G4").unwrap();
+        let starts: Vec<u64> = s.notes.iter().map(|n| n.start).collect();
+        assert_eq!(starts, [0, 1200, 1440]);
+        assert_eq!(s.notes[0].end, 960);
+        assert_eq!(s.seconds(960), 2.0);
     }
 
     #[test]

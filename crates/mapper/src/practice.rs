@@ -99,11 +99,18 @@ mod tests {
 
     fn practice() -> Practice {
         Practice::new(vec![
-            Step { keys: vec![k('A')] },
+            Step {
+                keys: vec![k('A')],
+                ..Step::default()
+            },
             Step {
                 keys: vec![k('Z'), k('D')],
+                ..Step::default()
             },
-            Step { keys: vec![k('G')] },
+            Step {
+                keys: vec![k('G')],
+                ..Step::default()
+            },
         ])
     }
 

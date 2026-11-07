@@ -7,6 +7,7 @@ mod keymap;
 mod piano;
 mod render;
 mod storage;
+mod theme;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
@@ -38,6 +39,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(app::PianoApp::new(cc, open)))
         }),
     )

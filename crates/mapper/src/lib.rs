@@ -45,6 +45,28 @@ pub struct Score {
     pub tracks: Vec<TrackInfo>,
     /// Ticks per quarter note. Used to decide what counts as "at the same time".
     pub ticks_per_beat: u32,
+    /// Tempo changes as (tick, microseconds per beat), sorted by tick. Empty = 120 bpm.
+    pub tempo: Vec<(u64, u32)>,
+}
+
+/// MIDI's default tempo: 120 beats per minute.
+pub const DEFAULT_TEMPO: u32 = 500_000;
+
+impl Score {
+    /// Seconds from the start of the score to `tick`, following tempo changes.
+    pub fn seconds(&self, tick: u64) -> f64 {
+        let tpb = f64::from(self.ticks_per_beat.max(1));
+        let mut seconds = 0.0;
+        let (mut at, mut tempo) = (0u64, DEFAULT_TEMPO);
+        for &(t, us) in &self.tempo {
+            if t >= tick {
+                break;
+            }
+            seconds += (t - at) as f64 / tpb * f64::from(tempo) / 1e6;
+            (at, tempo) = (t, us);
+        }
+        seconds + (tick - at) as f64 / tpb * f64::from(tempo) / 1e6
+    }
 }
 
 /// How much of the score the player plays.
@@ -65,9 +87,13 @@ pub struct Options {
 }
 
 /// One prompt: the keys to press together. Never empty; sorted low to high.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Step {
     pub keys: Vec<Key>,
+    /// When the step's notes start and stop in the original score, in ticks. Only used to
+    /// play the song back and to show rhythm; practising ignores time.
+    pub start: u64,
+    pub end: u64,
 }
 
 /// The result of mapping a score.
@@ -99,8 +125,11 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
         return Mapped::default();
     }
 
-    let all: Vec<u8> = groups.iter().flatten().copied().collect();
-    let last = *groups.last().and_then(|g| g.last()).expect("groups is not empty");
+    let all: Vec<u8> = groups.iter().flat_map(|g| g.pitches.iter()).copied().collect();
+    let last = *groups
+        .last()
+        .and_then(|g| g.pitches.last())
+        .expect("groups is not empty");
     let shift = best_shift(&all, last);
     let octave = best_octave(&all, shift);
     let transpose = shift + octave * 12;
@@ -111,8 +140,8 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
     };
     let mut prev_top: Option<u8> = None;
     for group in groups {
-        let mut keys: Vec<Key> = Vec::with_capacity(group.len());
-        for &pitch in &group {
+        let mut keys: Vec<Key> = Vec::with_capacity(group.pitches.len());
+        for &pitch in &group.pitches {
             let mut p = i32::from(pitch) + transpose;
             if !(i32::from(LOWEST)..=i32::from(HIGHEST)).contains(&p) {
                 mapped.folded += 1;
@@ -140,13 +169,24 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
         }
         keys.sort();
         prev_top = keys.last().map(|k| k.pitch());
-        mapped.steps.push(Step { keys });
+        mapped.steps.push(Step {
+            keys,
+            start: group.start,
+            end: group.end,
+        });
     }
     mapped
 }
 
+/// Pitches chosen at one onset, highest first, with when they sound.
+struct Group {
+    pitches: Vec<u8>,
+    start: u64,
+    end: u64,
+}
+
 /// Group notes by onset and choose which pitches to play at each onset.
-fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
+fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Group> {
     let mut notes = notes.to_vec();
     notes.sort_by_key(|n| (n.start, std::cmp::Reverse(n.pitch)));
     // Onsets this close together are one chord (a 1/96 note at most).
@@ -154,7 +194,7 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
     // A higher note still held this long past an onset means the onset is accompaniment.
     let held = (tpb / 8).max(1);
 
-    let mut groups: Vec<Vec<u8>> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let mut i = 0;
     while i < notes.len() {
         let onset = notes[i].start;
@@ -165,12 +205,24 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
         let mut pitches: Vec<u8> = notes[i..j].iter().map(|n| n.pitch).collect();
         pitches.sort_unstable_by(|a, b| b.cmp(a));
         pitches.dedup();
+        let end_of = |kept: &[u8]| {
+            notes[i..j]
+                .iter()
+                .filter(|n| kept.contains(&n.pitch))
+                .map(|n| n.end)
+                .max()
+                .unwrap_or(onset + 1)
+        };
         match mode {
             Mode::Melody => {
                 let top = pitches[0];
                 let covered = notes[..i].iter().any(|n| n.end > onset + held && n.pitch > top);
                 if !covered {
-                    groups.push(vec![top]);
+                    groups.push(Group {
+                        end: end_of(&[top]),
+                        pitches: vec![top],
+                        start: onset,
+                    });
                 }
             }
             Mode::Chords => {
@@ -180,7 +232,11 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
                     pitches.truncate(MAX_CHORD - 1);
                     pitches.push(low);
                 }
-                groups.push(pitches);
+                groups.push(Group {
+                    end: end_of(&pitches),
+                    pitches,
+                    start: onset,
+                });
             }
         }
         i = j;
@@ -254,6 +310,7 @@ mod tests {
             notes,
             tracks: vec![],
             ticks_per_beat: 480,
+            tempo: vec![],
         }
     }
 
@@ -338,6 +395,21 @@ mod tests {
             .steps
             .iter()
             .all(|s| s.keys.iter().all(|k| (48..=83).contains(&k.pitch()))));
+    }
+
+    #[test]
+    fn steps_keep_their_timing() {
+        let notes = vec![n(0, 480, 60), n(480, 1440, 62)];
+        let m = map(&score(notes), &Options::default());
+        assert_eq!((m.steps[1].start, m.steps[1].end), (480, 1440));
+    }
+
+    #[test]
+    fn seconds_follow_tempo_changes() {
+        let mut s = score(vec![]);
+        assert_eq!(s.seconds(960), 1.0);
+        s.tempo = vec![(480, 1_000_000)];
+        assert_eq!(s.seconds(960), 1.5);
     }
 
     #[test]

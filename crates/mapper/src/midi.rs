@@ -36,6 +36,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
 
     let mut notes = Vec::new();
     let mut tracks = Vec::new();
+    let mut tempo: Vec<(u64, u32)> = Vec::new();
     for (index, track) in smf.tracks.iter().enumerate() {
         let mut tick: u64 = 0;
         let mut name = String::new();
@@ -47,6 +48,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
                 TrackEventKind::Meta(MetaMessage::TrackName(raw)) if name.is_empty() => {
                     name = String::from_utf8_lossy(raw).trim().to_string();
                 }
+                TrackEventKind::Meta(MetaMessage::Tempo(us)) => tempo.push((tick, us.as_int())),
                 TrackEventKind::Midi { channel, message } => {
                     let ch = channel.as_int();
                     if ch == DRUM_CHANNEL {
@@ -104,16 +106,18 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
         return Err(MidiError::NoNotes);
     }
     notes.sort_by_key(|n| (n.start, n.pitch));
+    tempo.sort_by_key(|&(t, _)| t);
     Ok(Score {
         notes,
         tracks,
         ticks_per_beat,
+        tempo,
     })
 }
 
-/// Write notes as a format-1 MIDI file (one track). Used by tests and to export built-in songs.
-pub fn write_midi(notes: &[Note], ticks_per_beat: u16) -> Vec<u8> {
-    use midly::num::{u15, u28, u4, u7};
+/// Write notes as a single-track MIDI file, with an optional tempo (microseconds per beat).
+pub fn write_midi(notes: &[Note], ticks_per_beat: u16, tempo: Option<u32>) -> Vec<u8> {
+    use midly::num::{u15, u24, u28, u4, u7};
     use midly::{Format, Header, TrackEvent};
 
     let mut events: Vec<(u64, bool, u8)> = Vec::new();
@@ -124,6 +128,12 @@ pub fn write_midi(notes: &[Note], ticks_per_beat: u16) -> Vec<u8> {
     // Note-offs before note-ons at the same tick.
     events.sort_by_key(|&(t, on, p)| (t, on, p));
     let mut track = Vec::new();
+    if let Some(us) = tempo {
+        track.push(TrackEvent {
+            delta: u28::new(0),
+            kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us))),
+        });
+    }
     let mut last = 0;
     for (t, on, p) in events {
         let message = if on {
@@ -179,10 +189,11 @@ mod tests {
                 track: 0,
             },
         ];
-        let bytes = write_midi(&notes, 480);
+        let bytes = write_midi(&notes, 480, Some(600_000));
         let score = parse_midi(&bytes).unwrap();
         assert_eq!(score.notes, notes);
         assert_eq!(score.ticks_per_beat, 480);
+        assert_eq!(score.tempo, vec![(0, 600_000)]);
         assert_eq!(score.tracks[0].note_count, 2);
     }
 
