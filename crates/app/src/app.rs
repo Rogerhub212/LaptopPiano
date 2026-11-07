@@ -921,16 +921,16 @@ impl PianoApp {
                 theme::keycap(&painter, r, Cap::Idle, fade);
                 let face = theme::cap_face(r, Cap::Idle);
                 painter.text(
-                    face.center() - Vec2::new(0.0, small * 0.13),
+                    face.center() - Vec2::new(0.0, small * 0.17),
                     Align2::CENTER_CENTER,
                     self.keymap.label(*key),
-                    FontId::proportional(small * 0.42),
+                    FontId::proportional(small * 0.40),
                     TEXT.gamma_multiply(fade),
                 );
                 draw_degree(
                     &painter,
-                    face.center() + Vec2::new(0.0, small * 0.27),
-                    small * 0.13,
+                    face.center() + Vec2::new(0.0, small * 0.24),
+                    small * 0.15,
                     *key,
                     DIM.gamma_multiply(fade),
                 );
