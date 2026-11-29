@@ -13,7 +13,8 @@ use crate::theme::{size, space, Palette};
 const UPCOMING: usize = 8;
 
 /// The big prompt: current step in large keys, then the next few.
-pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keymap, p: &Palette) {
+/// `shake_x` shifts the current step sideways (wrong-key feedback).
+pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keymap, p: &Palette, shake_x: f32) {
     let center = rect.center();
     if practice.is_empty() {
         painter.text(
@@ -49,7 +50,7 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
     let n = step.keys.len() as f32;
     let total_w = n * big + (n - 1.0) * gap;
     let top = rect.top() + rect.height() * size::PROMPT_TOP;
-    let mut x = center.x - total_w / 2.0;
+    let mut x = center.x - total_w / 2.0 + shake_x;
     for key in &step.keys {
         let r = Rect::from_min_size(Pos2::new(x, top), Vec2::splat(big));
         let done = practice.pressed().contains(key);
@@ -134,12 +135,14 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
 }
 
 /// Picture of the three keyboard rows, staggered like a real keyboard.
+/// `scales` sizes each key (indexed by `Key::index()`), so held keys can sink.
 pub fn keyboard(
     painter: &Painter,
     rect: Rect,
     practice: &Practice,
     keymap: &Keymap,
     held: &BTreeSet<Key>,
+    scales: &[f32; 21],
     p: &Palette,
 ) {
     let targets: Vec<Key> = practice.current().map(|s| s.keys.clone()).unwrap_or_default();
@@ -164,7 +167,8 @@ pub fn keyboard(
         );
         for (i, key) in Key::all().filter(|k| k.row() == *row).enumerate() {
             let x = left + offset * side + i as f32 * (side + gap);
-            let kr = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
+            let k = side * scales[key.index() as usize];
+            let kr = Rect::from_center_size(Pos2::new(x + side / 2.0, y + side / 2.0), Vec2::splat(k));
             let is_held = held.contains(&key);
             let target = targets.contains(&key) && !practice.pressed().contains(&key);
             let (fill, text, degree) = if is_held {
@@ -174,22 +178,22 @@ pub fn keyboard(
             } else {
                 (p.key_idle, p.key_text, p.dim_text)
             };
-            let radius = CornerRadius::same((side * size::KEY_RADIUS) as u8);
+            let radius = CornerRadius::same((k * size::KEY_RADIUS) as u8);
             painter.rect_filled(kr, radius, fill);
             if next.contains(&key) && !target {
                 painter.rect_stroke(kr, radius, Stroke::new(2.0, p.next_ring), StrokeKind::Inside);
             }
             painter.text(
-                kr.left_top() + Vec2::new(side * size::KEY_INSET.0, side * size::KEY_INSET.1),
+                kr.left_top() + Vec2::new(k * size::KEY_INSET.0, k * size::KEY_INSET.1),
                 Align2::LEFT_TOP,
                 keymap.label(key),
-                FontId::proportional(side * size::KEYBOARD_LABEL),
+                FontId::proportional(k * size::KEYBOARD_LABEL),
                 text,
             );
             draw_degree(
                 painter,
-                kr.center() + Vec2::new(side * size::KEYBOARD_DEGREE_AT.0, side * size::KEYBOARD_DEGREE_AT.1),
-                side * size::KEYBOARD_DEGREE,
+                kr.center() + Vec2::new(k * size::KEYBOARD_DEGREE_AT.0, k * size::KEYBOARD_DEGREE_AT.1),
+                k * size::KEYBOARD_DEGREE,
                 key,
                 degree,
             );

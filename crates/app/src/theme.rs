@@ -147,6 +147,26 @@ pub mod size {
     pub const KEYBOARD_DEGREE_AT: (f32, f32) = (0.12, 0.14);
 }
 
+/// Motion timings. All of it is skipped when the system turns animations off.
+pub mod motion {
+    /// A held key shrinks to this scale.
+    pub const PRESS_SCALE: f32 = 0.97;
+    /// Seconds to shrink on press / to spring back on release.
+    pub const PRESS_DOWN: f32 = 0.12;
+    pub const PRESS_UP: f32 = 0.24;
+    /// Wrong-key shake: total seconds, and (fraction of time, x offset in px) keyframes.
+    pub const SHAKE: f32 = 0.45;
+    pub const SHAKE_KEYFRAMES: [(f32, f32); 7] = [
+        (0.0, 0.0),
+        (0.15, -3.0),
+        (0.25, 3.0),
+        (0.45, -2.0),
+        (0.65, 3.0),
+        (0.85, -2.0),
+        (1.0, 0.0),
+    ];
+}
+
 /// Follow the system theme, with both themes set up from the palettes.
 pub fn install(ctx: &Context) {
     ctx.set_theme(ThemePreference::System);
@@ -287,5 +307,13 @@ mod tests {
         // Light theme: dark tools on a light page. Dark theme: tools one step lighter.
         assert!(luminance(LIGHT.tool_bg) < luminance(LIGHT.bg));
         assert!(luminance(DARK.tool_bg) > luminance(DARK.bg));
+    }
+
+    #[test]
+    fn shake_keyframes_start_and_end_at_rest() {
+        let k = motion::SHAKE_KEYFRAMES;
+        assert_eq!(k[0], (0.0, 0.0));
+        assert_eq!(k[k.len() - 1], (1.0, 0.0));
+        assert!(k.windows(2).all(|w| w[0].0 < w[1].0));
     }
 }

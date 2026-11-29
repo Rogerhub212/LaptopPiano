@@ -9,6 +9,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Key as EKey, Pos2, Rect, Sense, Vec2};
 use laptoppiano_mapper::{map, notation, parse_midi, songs::SONGS, Key, Mapped, Mode, Options, Practice, Row, Score};
 
+use crate::anim;
 use crate::audio::{Audio, Msg};
 use crate::keymap::Keymap;
 use crate::storage::{now, Entry, Source, State, Storage};
@@ -56,6 +57,8 @@ pub struct PianoApp {
     dirty: bool,
     last_save: f64,
     job: Option<Job>,
+    /// When the last wrong note key was pressed (drives the prompt shake).
+    shake_start: Option<f64>,
 }
 
 /// Song title from a file name: `C:\x\小星星.mid` → `小星星`.
@@ -95,6 +98,7 @@ impl PianoApp {
             dirty: false,
             last_save: 0.0,
             job: None,
+            shake_start: None,
         };
         // Pick up where you left off, or start with the first built-in song.
         let last = app
@@ -326,7 +330,11 @@ impl PianoApp {
                         if pressed && !repeat {
                             self.audio.send(Msg::On(note.pitch()));
                             self.held.insert(note);
+                            let wrong = self.practice.current().is_some_and(|s| !s.keys.contains(&note));
                             self.practice.press(note);
+                            if wrong {
+                                self.shake_start = Some(ctx.input(|i| i.time));
+                            }
                         } else if !pressed {
                             self.audio.send(Msg::Off(note.pitch()));
                             self.held.remove(&note);
@@ -628,6 +636,18 @@ impl eframe::App for PianoApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg))
             .show(ui, |ui| {
+                let animate = anim::enabled();
+                let scales = anim::key_scales(ui.ctx(), |k| self.held.contains(&k), animate);
+                let shake_x = match self.shake_start {
+                    Some(start) if animate && time - start < f64::from(theme::motion::SHAKE) => {
+                        ui.ctx().request_repaint();
+                        anim::shake_offset((time - start) as f32)
+                    }
+                    _ => {
+                        self.shake_start = None;
+                        0.0
+                    }
+                };
                 let full = ui.available_rect_before_wrap();
                 let split = full.top() + full.height() * 0.5;
                 let prompt_rect = Rect::from_min_max(full.min, Pos2::new(full.right(), split));
@@ -639,6 +659,7 @@ impl eframe::App for PianoApp {
                     &self.practice,
                     &self.keymap,
                     palette,
+                    shake_x,
                 );
                 view::keyboard(
                     &ui.painter_at(keys_rect),
@@ -646,6 +667,7 @@ impl eframe::App for PianoApp {
                     &self.practice,
                     &self.keymap,
                     &self.held,
+                    &scales,
                     palette,
                 );
             });
