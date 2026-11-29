@@ -1,6 +1,6 @@
 //! Reading .mid files into a [`Score`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
@@ -39,7 +39,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
     for (index, track) in smf.tracks.iter().enumerate() {
         let mut tick: u64 = 0;
         let mut name = String::new();
-        let mut open: HashMap<(u8, u8), Vec<u64>> = HashMap::new();
+        let mut open: HashMap<(u8, u8), VecDeque<u64>> = HashMap::new();
         let before = notes.len();
         for event in track {
             tick += u64::from(event.delta.as_int());
@@ -54,16 +54,11 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
                     }
                     match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            open.entry((ch, key.as_int())).or_default().push(tick);
+                            open.entry((ch, key.as_int())).or_default().push_back(tick);
                         }
                         MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
-                            if let Some(start) = open.get_mut(&(ch, key.as_int())).and_then(|v| {
-                                if v.is_empty() {
-                                    None
-                                } else {
-                                    Some(v.remove(0))
-                                }
-                            }) {
+                            // Overlapping presses of one key pair up first-in, first-out.
+                            if let Some(start) = open.get_mut(&(ch, key.as_int())).and_then(VecDeque::pop_front) {
                                 notes.push(Note {
                                     start,
                                     end: tick.max(start + 1),
@@ -184,6 +179,27 @@ mod tests {
         assert_eq!(score.notes, notes);
         assert_eq!(score.ticks_per_beat, 480);
         assert_eq!(score.tracks[0].note_count, 2);
+    }
+
+    #[test]
+    fn overlapping_presses_of_one_key_pair_first_in_first_out() {
+        // on@0, on@100, off@200, off@400 on the same key: the first off closes the first on.
+        let notes = vec![
+            Note {
+                start: 0,
+                end: 200,
+                pitch: 60,
+                track: 0,
+            },
+            Note {
+                start: 100,
+                end: 400,
+                pitch: 60,
+                track: 0,
+            },
+        ];
+        let score = parse_midi(&write_midi(&notes, 480)).unwrap();
+        assert_eq!(score.notes, notes);
     }
 
     #[test]

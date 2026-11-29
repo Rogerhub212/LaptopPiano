@@ -57,6 +57,24 @@ pub enum Mode {
     Chords,
 }
 
+impl Mode {
+    /// Name used in the saved library: `"melody"` or `"chords"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Melody => "melody",
+            Mode::Chords => "chords",
+        }
+    }
+
+    /// Inverse of [`Mode::as_str`]; unknown names fall back to [`Mode::Melody`].
+    pub fn from_name(name: &str) -> Mode {
+        match name {
+            "chords" => Mode::Chords,
+            _ => Mode::Melody,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub mode: Mode,
@@ -255,6 +273,18 @@ mod tests {
             tracks: vec![],
             ticks_per_beat: 480,
         }
+    }
+
+    #[test]
+    fn mode_names_round_trip() {
+        for mode in [Mode::Melody, Mode::Chords] {
+            assert_eq!(Mode::from_name(mode.as_str()), mode);
+        }
+        assert_eq!(Mode::Melody.as_str(), "melody");
+        assert_eq!(Mode::Chords.as_str(), "chords");
+        assert_eq!(Mode::from_name(""), Mode::Melody);
+        assert_eq!(Mode::from_name("Chords"), Mode::Melody);
+        assert_eq!(Mode::from_name("whatever"), Mode::Melody);
     }
 
     #[test]
