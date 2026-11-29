@@ -25,3 +25,24 @@
 - 有拿不准的写进 `docs/PENDING.md`，继续做，不提问。
 - 不推送、不 merge、不派子会话、不做对外动作。命令一次只跑一条，不用分号串。
 - 做完在最后一条输出写 5 行内摘要。
+
+## 结果（2026-11-29）
+
+| commit | 内容 |
+|---|---|
+| `0710bae` | mapper：`Mode::as_str`/`Mode::from_name`、`Row::name`；未关闭音符队列改 `VecDeque::pop_front`（+3 测试：模式名往返/回落、行名、同键重叠按先进先出配对） |
+| `fafc7df` | app：`Entry::new`、删 `mode_name`/`mode_from_name`、两处 Row match、两处 Entry 手写构造，`file_stem→title` 合成 `title_from_path`；+2 测试（固定旧版 state.json 读入→写出逐字节相同、`Entry::new` 默认值） |
+| `61345c0` | app：`prompt`/`keyboard`/`draw_degree` 挪到 `view.rs`（显式传 `Practice`/`Keymap`/`held`），颜色常量原样挪到 `theme.rs`（含原内联的错误红 `ERROR`、目标键上的黑字 `ON_TARGET`），值不变；`app.rs` 894→642 行 |
+| `b2643e4` | 扫尾：`fnv1a` 改私有；修两处过时注释（`write_midi` 实为单轨 format 0、由扒谱使用；`Entry.mode` 指向 `Mode::as_str`） |
+
+验收（msvc 工具链，`CARGO_TARGET_DIR` 指共用 target，逐条单独跑）：
+
+1. `fmt --all --check`：通过（exit 0）。
+2. `clippy --workspace --all-targets -- -D warnings`：通过（exit 0）。
+3. `test --workspace`：32 个全过（app 9 / mapper 20 / transcribe 2 / end_to_end 1），基线 27。
+4. `build --workspace`：通过。
+5. `target/debug/laptoppiano.exe --render-wav <临时目录>/lp-task1.wav`：1,866,356 字节，与基线相同。
+6. `storage::tests::legacy_state_file_reads_and_writes_back_unchanged`：固定 0.1 版 state.json（builtin + midi 两条、chords、track=1、keymap）读入再写出逐字节相同。
+10. 4 个 commit，说明不含人名、客户名、密钥。
+
+未做：GUI 实跑（7–9 属 task-2）；全仓扫过 pub 函数，除 `fnv1a` 外都有调用方（`Practice::finished` 只被测试用，属库 API，保留）。
