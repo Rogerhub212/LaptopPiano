@@ -106,7 +106,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
     })
 }
 
-/// Write notes as a format-1 MIDI file (one track). Used by tests and to export built-in songs.
+/// Write notes as a single-track MIDI file. Used by the transcriber and by tests.
 pub fn write_midi(notes: &[Note], ticks_per_beat: u16) -> Vec<u8> {
     use midly::num::{u15, u28, u4, u7};
     use midly::{Format, Header, TrackEvent};

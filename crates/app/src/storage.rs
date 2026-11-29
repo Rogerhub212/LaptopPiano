@@ -30,7 +30,7 @@ pub struct Entry {
     pub id: String,
     pub title: String,
     pub source: Source,
-    /// "melody" or "chords".
+    /// [`Mode::as_str`]: "melody" or "chords".
     pub mode: String,
     pub track: Option<usize>,
     /// Step you were on last time.
@@ -145,7 +145,7 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 /// Stable 64-bit FNV-1a hash, so the same file always gets the same name.
-pub fn fnv1a(bytes: &[u8]) -> u64 {
+fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
         h ^= u64::from(*b);
