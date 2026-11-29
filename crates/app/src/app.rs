@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Key as EKey, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
-};
+use eframe::egui::{self, Align2, Key as EKey, Pos2, Rect, Sense, Vec2};
 use laptoppiano_mapper::{map, notation, parse_midi, songs::SONGS, Key, Mapped, Mode, Options, Practice, Row, Score};
 
 use crate::audio::{Audio, Msg};
 use crate::keymap::Keymap;
 use crate::storage::{now, Entry, Source, State, Storage};
+use crate::theme::{self, BG, DIM_TEXT};
+use crate::view;
 
 /// Audio files that can be transcribed into a song.
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac"];
@@ -28,18 +28,6 @@ struct Job {
 
 /// Save at most this often while playing (seconds); always saved on exit.
 const SAVE_INTERVAL: f64 = 1.0;
-
-/// How many upcoming steps to list next to the current one.
-const UPCOMING: usize = 8;
-
-const BG: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x23);
-const KEY_IDLE: Color32 = Color32::from_rgb(0x2c, 0x2f, 0x38);
-const KEY_TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xec);
-const DIM_TEXT: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x9c);
-const TARGET: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
-const TARGET_DONE: Color32 = Color32::from_rgb(0x7c, 0x55, 0x10);
-const HELD: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
-const NEXT_RING: Color32 = Color32::from_rgb(0x8a, 0x6a, 0x2a);
 
 struct Song {
     /// Library id, e.g. `builtin:小星星` or `midi:<hash>.mid`.
@@ -70,19 +58,11 @@ pub struct PianoApp {
     job: Option<Job>,
 }
 
-fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Melody => "melody",
-        Mode::Chords => "chords",
-    }
-}
-
-fn mode_from_name(name: &str) -> Mode {
-    if name == "chords" {
-        Mode::Chords
-    } else {
-        Mode::Melody
-    }
+/// Song title from a file name: `C:\x\小星星.mid` → `小星星`.
+fn title_from_path(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 impl PianoApp {
@@ -140,18 +120,12 @@ impl PianoApp {
     fn open_builtin(&mut self, title: &str) {
         let id = format!("builtin:{title}");
         if self.entry(&id).is_none() {
-            self.state.entries.push(Entry {
-                id: id.clone(),
+            let source = Source::Builtin {
                 title: title.to_string(),
-                source: Source::Builtin {
-                    title: title.to_string(),
-                },
-                mode: "melody".into(),
-                track: None,
-                position: 0,
-                total: 0,
-                last_played: now(),
-            });
+            };
+            self.state
+                .entries
+                .push(Entry::new(id.clone(), title.to_string(), source));
         }
         self.open_entry(&id);
     }
@@ -172,10 +146,7 @@ impl PianoApp {
             self.error = Some("正在扒另一首，等它完成再来".into());
             return;
         }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let title = title_from_path(&path);
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = channel();
         let (p, ctx) = (progress.clone(), ctx.clone());
@@ -217,11 +188,7 @@ impl PianoApp {
         if let Err(e) = parse_midi(&bytes) {
             return self.error = Some(e.to_string());
         }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.import_bytes(title, &bytes);
+        self.import_bytes(title_from_path(path), &bytes);
     }
 
     /// Add MIDI bytes to the library under `title` and open them.
@@ -232,16 +199,9 @@ impl PianoApp {
         };
         let id = format!("midi:{file}");
         if self.entry(&id).is_none() {
-            self.state.entries.push(Entry {
-                id: id.clone(),
-                title,
-                source: Source::Midi { file },
-                mode: "melody".into(),
-                track: None,
-                position: 0,
-                total: 0,
-                last_played: now(),
-            });
+            self.state
+                .entries
+                .push(Entry::new(id.clone(), title, Source::Midi { file }));
             self.dirty = true;
         }
         self.open_entry(&id);
@@ -265,7 +225,7 @@ impl PianoApp {
             Err(e) => return self.error = Some(e),
         };
         self.error = None;
-        self.mode = mode_from_name(&entry.mode);
+        self.mode = Mode::from_name(&entry.mode);
         let track = entry.track.filter(|t| score.tracks.iter().any(|x| x.index == *t));
         self.song = Some(Song {
             id: entry.id.clone(),
@@ -308,7 +268,7 @@ impl PianoApp {
     fn sync_entry(&mut self) {
         let Some(song) = &self.song else { return };
         let (mode, track, position, total) = (
-            mode_name(self.mode),
+            self.mode.as_str(),
             song.track,
             self.practice.position(),
             self.practice.len(),
@@ -582,11 +542,7 @@ impl PianoApp {
                 ui.add_space(6.0);
                 egui::Grid::new("keymap").spacing([6.0, 6.0]).show(ui, |ui| {
                     for row in [Row::High, Row::Middle, Row::Low] {
-                        ui.label(match row {
-                            Row::High => "高音",
-                            Row::Middle => "中音",
-                            Row::Low => "低音",
-                        });
+                        ui.label(row.name());
                         for key in Key::all().filter(|k| k.row() == row) {
                             let text = if self.capturing == Some(key) {
                                 "按一个键…".to_string()
@@ -614,199 +570,6 @@ impl PianoApp {
             self.capturing = None;
         }
         self.keymap_open = open;
-    }
-
-    /// The big prompt: current step in large keys, then the next few.
-    fn prompt(&self, ui: &mut egui::Ui, rect: Rect) {
-        let painter = ui.painter_at(rect);
-        let center = rect.center();
-        if self.practice.is_empty() {
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                "随便按 Q–U、A–J、Z–M 试试，或者在左边选一首歌",
-                FontId::proportional(22.0),
-                DIM_TEXT,
-            );
-            return;
-        }
-        let Some(step) = self.practice.current() else {
-            painter.text(
-                center - Vec2::new(0.0, 20.0),
-                Align2::CENTER_CENTER,
-                "弹完啦！",
-                FontId::proportional(56.0),
-                TARGET,
-            );
-            painter.text(
-                center + Vec2::new(0.0, 40.0),
-                Align2::CENTER_CENTER,
-                "按 F5 或点「重新开始」再来一遍",
-                FontId::proportional(20.0),
-                DIM_TEXT,
-            );
-            return;
-        };
-
-        // Current step.
-        let big = (rect.height() * 0.42).clamp(70.0, 150.0);
-        let gap = big * 0.15;
-        let n = step.keys.len() as f32;
-        let total_w = n * big + (n - 1.0) * gap;
-        let top = rect.top() + rect.height() * 0.08;
-        let mut x = center.x - total_w / 2.0;
-        for key in &step.keys {
-            let r = Rect::from_min_size(Pos2::new(x, top), Vec2::splat(big));
-            let done = self.practice.pressed().contains(key);
-            painter.rect_filled(
-                r,
-                CornerRadius::same((big * 0.14) as u8),
-                if done { TARGET_DONE } else { TARGET },
-            );
-            painter.text(
-                r.center() - Vec2::new(0.0, big * 0.15),
-                Align2::CENTER_CENTER,
-                self.keymap.label(*key),
-                FontId::proportional(big * 0.5),
-                Color32::BLACK,
-            );
-            draw_degree(
-                &painter,
-                r.center() + Vec2::new(0.0, big * 0.33),
-                big * 0.16,
-                *key,
-                Color32::from_black_alpha(200),
-            );
-            x += big + gap;
-        }
-
-        // Upcoming steps.
-        let upcoming = self.practice.upcoming(UPCOMING);
-        if upcoming.is_empty() {
-            painter.text(
-                Pos2::new(center.x, top + big + 40.0),
-                Align2::CENTER_CENTER,
-                "最后一个！",
-                FontId::proportional(18.0),
-                DIM_TEXT,
-            );
-            return;
-        }
-        let small = (big * 0.42).clamp(36.0, 60.0);
-        let sgap = small * 0.25;
-        let widths: Vec<f32> = upcoming
-            .iter()
-            .map(|s| s.keys.len() as f32 * small + (s.keys.len() as f32 - 1.0) * 4.0)
-            .collect();
-        let row_w: f32 = widths.iter().sum::<f32>() + sgap * (widths.len() as f32 - 1.0);
-        let y = top + big + small * 0.9;
-        painter.text(
-            Pos2::new(center.x - row_w / 2.0, y - 10.0),
-            Align2::LEFT_BOTTOM,
-            "接下来",
-            FontId::proportional(14.0),
-            DIM_TEXT,
-        );
-        let mut x = center.x - row_w / 2.0;
-        for (i, (s, w)) in upcoming.iter().zip(&widths).enumerate() {
-            let fade = 1.0 - i as f32 / (UPCOMING as f32 + 2.0);
-            let mut kx = x;
-            for key in &s.keys {
-                let r = Rect::from_min_size(Pos2::new(kx, y), Vec2::splat(small));
-                painter.rect_filled(r, CornerRadius::same(8), KEY_IDLE.gamma_multiply(fade.max(0.5)));
-                painter.text(
-                    r.center() - Vec2::new(0.0, small * 0.15),
-                    Align2::CENTER_CENTER,
-                    self.keymap.label(*key),
-                    FontId::proportional(small * 0.42),
-                    KEY_TEXT.gamma_multiply(fade),
-                );
-                draw_degree(
-                    &painter,
-                    r.center() + Vec2::new(0.0, small * 0.33),
-                    small * 0.16,
-                    *key,
-                    DIM_TEXT.gamma_multiply(fade),
-                );
-                kx += small + 4.0;
-            }
-            x += w + sgap;
-        }
-    }
-
-    /// Picture of the three keyboard rows, staggered like a real keyboard.
-    fn keyboard(&self, ui: &mut egui::Ui, rect: Rect) {
-        let painter = ui.painter_at(rect);
-        let targets: Vec<Key> = self.practice.current().map(|s| s.keys.clone()).unwrap_or_default();
-        let next: Vec<Key> = self
-            .practice
-            .upcoming(1)
-            .first()
-            .map(|s| s.keys.clone())
-            .unwrap_or_default();
-
-        let size = (rect.width() / 8.6).min(rect.height() / 3.4).min(86.0);
-        let gap = size * 0.1;
-        let rows = [(Row::High, 0.0), (Row::Middle, 0.3), (Row::Low, 0.8)];
-        let block_w = 7.0 * size + 6.0 * gap + 0.8 * size;
-        let left = rect.center().x - block_w / 2.0;
-        let top = rect.center().y - (3.0 * size + 2.0 * gap) / 2.0;
-        for (r, (row, offset)) in rows.iter().enumerate() {
-            let label = match row {
-                Row::High => "高音",
-                Row::Middle => "中音",
-                Row::Low => "低音",
-            };
-            let y = top + r as f32 * (size + gap);
-            painter.text(
-                Pos2::new(left + offset * size - 12.0, y + size / 2.0),
-                Align2::RIGHT_CENTER,
-                label,
-                FontId::proportional(14.0),
-                DIM_TEXT,
-            );
-            for (i, key) in Key::all().filter(|k| k.row() == *row).enumerate() {
-                let x = left + offset * size + i as f32 * (size + gap);
-                let kr = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
-                let held = self.held.contains(&key);
-                let target = targets.contains(&key) && !self.practice.pressed().contains(&key);
-                let fill = if held {
-                    HELD
-                } else if target {
-                    TARGET
-                } else {
-                    KEY_IDLE
-                };
-                let text = if target && !held { Color32::BLACK } else { KEY_TEXT };
-                painter.rect_filled(kr, CornerRadius::same((size * 0.12) as u8), fill);
-                if next.contains(&key) && !target {
-                    painter.rect_stroke(
-                        kr,
-                        CornerRadius::same((size * 0.12) as u8),
-                        Stroke::new(2.0, NEXT_RING),
-                        StrokeKind::Inside,
-                    );
-                }
-                painter.text(
-                    kr.left_top() + Vec2::new(size * 0.12, size * 0.08),
-                    Align2::LEFT_TOP,
-                    self.keymap.label(key),
-                    FontId::proportional(size * 0.34),
-                    text,
-                );
-                draw_degree(
-                    &painter,
-                    kr.center() + Vec2::new(size * 0.12, size * 0.14),
-                    size * 0.17,
-                    key,
-                    if target && !held {
-                        Color32::from_black_alpha(190)
-                    } else {
-                        DIM_TEXT
-                    },
-                );
-            }
-        }
     }
 }
 
@@ -838,7 +601,7 @@ impl eframe::App for PianoApp {
                 });
             }
             if let Some(err) = &self.error {
-                ui.colored_label(Color32::from_rgb(0xf8, 0x71, 0x71), err);
+                ui.colored_label(theme::ERROR, err);
             }
         });
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| {
@@ -866,29 +629,14 @@ impl eframe::App for PianoApp {
                 let prompt_rect = Rect::from_min_max(full.min, Pos2::new(full.right(), split));
                 let keys_rect = Rect::from_min_max(Pos2::new(full.left(), split), full.max);
                 ui.allocate_rect(full, Sense::hover());
-                self.prompt(ui, prompt_rect);
-                self.keyboard(ui, keys_rect);
+                view::prompt(&ui.painter_at(prompt_rect), prompt_rect, &self.practice, &self.keymap);
+                view::keyboard(
+                    &ui.painter_at(keys_rect),
+                    keys_rect,
+                    &self.practice,
+                    &self.keymap,
+                    &self.held,
+                );
             });
-    }
-}
-
-/// Jianpu number with octave dots: dot above = high row, dot below = low row.
-fn draw_degree(painter: &egui::Painter, center: Pos2, size: f32, key: Key, color: Color32) {
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        key.degree().to_string(),
-        FontId::proportional(size * 1.6),
-        color,
-    );
-    let dot = size * 0.16;
-    match key.row() {
-        Row::High => {
-            painter.circle_filled(center - Vec2::new(0.0, size * 1.05), dot, color);
-        }
-        Row::Low => {
-            painter.circle_filled(center + Vec2::new(0.0, size * 1.05), dot, color);
-        }
-        Row::Middle => {}
     }
 }

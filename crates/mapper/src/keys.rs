@@ -28,6 +28,17 @@ pub enum Row {
     High = 2,
 }
 
+impl Row {
+    /// Chinese label shown next to the row: 高音 / 中音 / 低音.
+    pub fn name(self) -> &'static str {
+        match self {
+            Row::High => "高音",
+            Row::Middle => "中音",
+            Row::Low => "低音",
+        }
+    }
+}
+
 /// One of the 21 note keys. Ordered from lowest to highest pitch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(u8);
@@ -109,5 +120,14 @@ mod tests {
         assert_eq!(Key::from_letter('Z').unwrap().pitch(), 48);
         assert_eq!(Key::from_letter('U').unwrap().pitch(), 83);
         assert_eq!(Key::from_pitch(61), None);
+    }
+
+    #[test]
+    fn row_names() {
+        assert_eq!(Row::High.name(), "高音");
+        assert_eq!(Row::Middle.name(), "中音");
+        assert_eq!(Row::Low.name(), "低音");
+        assert_eq!(Key::from_letter('Q').unwrap().row().name(), "高音");
+        assert_eq!(Key::from_letter('Z').unwrap().row().name(), "低音");
     }
 }
