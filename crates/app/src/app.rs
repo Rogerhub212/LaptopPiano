@@ -70,19 +70,11 @@ pub struct PianoApp {
     job: Option<Job>,
 }
 
-fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Melody => "melody",
-        Mode::Chords => "chords",
-    }
-}
-
-fn mode_from_name(name: &str) -> Mode {
-    if name == "chords" {
-        Mode::Chords
-    } else {
-        Mode::Melody
-    }
+/// Song title from a file name: `C:\x\小星星.mid` → `小星星`.
+fn title_from_path(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 impl PianoApp {
@@ -140,18 +132,12 @@ impl PianoApp {
     fn open_builtin(&mut self, title: &str) {
         let id = format!("builtin:{title}");
         if self.entry(&id).is_none() {
-            self.state.entries.push(Entry {
-                id: id.clone(),
+            let source = Source::Builtin {
                 title: title.to_string(),
-                source: Source::Builtin {
-                    title: title.to_string(),
-                },
-                mode: "melody".into(),
-                track: None,
-                position: 0,
-                total: 0,
-                last_played: now(),
-            });
+            };
+            self.state
+                .entries
+                .push(Entry::new(id.clone(), title.to_string(), source));
         }
         self.open_entry(&id);
     }
@@ -172,10 +158,7 @@ impl PianoApp {
             self.error = Some("正在扒另一首，等它完成再来".into());
             return;
         }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let title = title_from_path(&path);
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = channel();
         let (p, ctx) = (progress.clone(), ctx.clone());
@@ -217,11 +200,7 @@ impl PianoApp {
         if let Err(e) = parse_midi(&bytes) {
             return self.error = Some(e.to_string());
         }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.import_bytes(title, &bytes);
+        self.import_bytes(title_from_path(path), &bytes);
     }
 
     /// Add MIDI bytes to the library under `title` and open them.
@@ -232,16 +211,9 @@ impl PianoApp {
         };
         let id = format!("midi:{file}");
         if self.entry(&id).is_none() {
-            self.state.entries.push(Entry {
-                id: id.clone(),
-                title,
-                source: Source::Midi { file },
-                mode: "melody".into(),
-                track: None,
-                position: 0,
-                total: 0,
-                last_played: now(),
-            });
+            self.state
+                .entries
+                .push(Entry::new(id.clone(), title, Source::Midi { file }));
             self.dirty = true;
         }
         self.open_entry(&id);
@@ -265,7 +237,7 @@ impl PianoApp {
             Err(e) => return self.error = Some(e),
         };
         self.error = None;
-        self.mode = mode_from_name(&entry.mode);
+        self.mode = Mode::from_name(&entry.mode);
         let track = entry.track.filter(|t| score.tracks.iter().any(|x| x.index == *t));
         self.song = Some(Song {
             id: entry.id.clone(),
@@ -308,7 +280,7 @@ impl PianoApp {
     fn sync_entry(&mut self) {
         let Some(song) = &self.song else { return };
         let (mode, track, position, total) = (
-            mode_name(self.mode),
+            self.mode.as_str(),
             song.track,
             self.practice.position(),
             self.practice.len(),
@@ -582,11 +554,7 @@ impl PianoApp {
                 ui.add_space(6.0);
                 egui::Grid::new("keymap").spacing([6.0, 6.0]).show(ui, |ui| {
                     for row in [Row::High, Row::Middle, Row::Low] {
-                        ui.label(match row {
-                            Row::High => "高音",
-                            Row::Middle => "中音",
-                            Row::Low => "低音",
-                        });
+                        ui.label(row.name());
                         for key in Key::all().filter(|k| k.row() == row) {
                             let text = if self.capturing == Some(key) {
                                 "按一个键…".to_string()
@@ -752,16 +720,11 @@ impl PianoApp {
         let left = rect.center().x - block_w / 2.0;
         let top = rect.center().y - (3.0 * size + 2.0 * gap) / 2.0;
         for (r, (row, offset)) in rows.iter().enumerate() {
-            let label = match row {
-                Row::High => "高音",
-                Row::Middle => "中音",
-                Row::Low => "低音",
-            };
             let y = top + r as f32 * (size + gap);
             painter.text(
                 Pos2::new(left + offset * size - 12.0, y + size / 2.0),
                 Align2::RIGHT_CENTER,
-                label,
+                row.name(),
                 FontId::proportional(14.0),
                 DIM_TEXT,
             );

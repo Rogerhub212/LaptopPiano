@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use laptoppiano_mapper::Mode;
 use serde::{Deserialize, Serialize};
 
 const STATE_FILE: &str = "state.json";
@@ -38,6 +39,22 @@ pub struct Entry {
     pub total: usize,
     /// Seconds since the Unix epoch.
     pub last_played: u64,
+}
+
+impl Entry {
+    /// A fresh library entry: melody mode, all tracks, not started, played just now.
+    pub fn new(id: String, title: String, source: Source) -> Entry {
+        Entry {
+            id,
+            title,
+            source,
+            mode: Mode::Melody.as_str().to_string(),
+            track: None,
+            position: 0,
+            total: 0,
+            last_played: now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -178,6 +195,67 @@ mod tests {
         assert_eq!(back.entries, state.entries);
         assert_eq!(back.keymap, state.keymap);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `state.json` as written by LaptopPiano 0.1. The format must not drift.
+    const LEGACY_STATE: &str = r#"{
+  "entries": [
+    {
+      "id": "builtin:小星星",
+      "title": "小星星",
+      "source": {
+        "kind": "builtin",
+        "title": "小星星"
+      },
+      "mode": "melody",
+      "track": null,
+      "position": 12,
+      "total": 42,
+      "last_played": 1764000000
+    },
+    {
+      "id": "midi:00112233445566ff.mid",
+      "title": "某曲（扒谱）",
+      "source": {
+        "kind": "midi",
+        "file": "00112233445566ff.mid"
+      },
+      "mode": "chords",
+      "track": 1,
+      "position": 0,
+      "total": 0,
+      "last_played": 1764000001
+    }
+  ],
+  "keymap": [
+    "Z",
+    "X"
+  ]
+}"#;
+
+    #[test]
+    fn legacy_state_file_reads_and_writes_back_unchanged() {
+        // A CRLF checkout must not change what we compare against.
+        let legacy = LEGACY_STATE.replace("\r\n", "\n");
+        let dir = temp_dir("legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(STATE_FILE), &legacy).unwrap();
+        let storage = Storage::at(&dir);
+        let state = storage.load();
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(Mode::from_name(&state.entries[1].mode), Mode::Chords);
+        storage.save(&state).unwrap();
+        let written = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+        assert_eq!(written, legacy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_entry_defaults() {
+        let e = Entry::new("midi:a.mid".into(), "a".into(), Source::Midi { file: "a.mid".into() });
+        assert_eq!(e.mode, "melody");
+        assert_eq!((e.track, e.position, e.total), (None, 0, 0));
+        assert!(e.last_played > 0);
     }
 
     #[test]
