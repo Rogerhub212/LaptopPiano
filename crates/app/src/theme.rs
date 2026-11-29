@@ -25,6 +25,10 @@ pub struct Palette {
     pub target_done: Color32,
     /// Text on a target key.
     pub on_target: Color32,
+    /// Text on a chord key that is already pressed (`target_done`).
+    pub on_target_done: Color32,
+    /// The "finished!" headline on the page background (accent, darkened where needed).
+    pub finished_text: Color32,
     /// Jianpu numbers on a target key (a softer `on_target`).
     pub on_target_soft: Color32,
     /// A key the player is holding down (neutral, so amber stays the only accent).
@@ -58,6 +62,8 @@ pub const LIGHT: Palette = Palette {
     target: AMBER,
     target_done: Color32::from_rgb(0xfd, 0xe6, 0x8a),
     on_target: Color32::BLACK,
+    on_target_done: Color32::from_rgb(0x18, 0x18, 0x1b),
+    finished_text: Color32::from_rgb(0x92, 0x40, 0x0e),
     on_target_soft: Color32::from_black_alpha(200),
     held: Color32::from_rgb(0x3f, 0x3f, 0x46),
     on_held: Color32::from_rgb(0xfa, 0xfa, 0xfa),
@@ -80,6 +86,8 @@ pub const DARK: Palette = Palette {
     target: AMBER,
     target_done: Color32::from_rgb(0x7c, 0x55, 0x10),
     on_target: Color32::BLACK,
+    on_target_done: Color32::from_rgb(0xfe, 0xf3, 0xc7),
+    finished_text: AMBER,
     on_target_soft: Color32::from_black_alpha(200),
     held: Color32::from_rgb(0xd4, 0xd4, 0xd8),
     on_held: Color32::from_rgb(0x18, 0x18, 0x1b),
@@ -103,13 +111,30 @@ pub fn palette(dark_mode: bool) -> &'static Palette {
     }
 }
 
-/// Spacing (multiples of 4) and corner radii.
+/// Spacing (px) and corner radii.
 pub mod space {
     pub const XS: f32 = 4.0;
     pub const S: f32 = 8.0;
     pub const M: f32 = 12.0;
+    /// "Finished!" headline above the prompt centre, and its hint below it.
+    pub const FINISHED_TITLE_LIFT: f32 = 20.0;
+    pub const FINISHED_HINT_DROP: f32 = 40.0;
+    /// "Last one!" below the big key.
+    pub const LAST_STEP_HINT_DROP: f32 = 40.0;
+    /// "Coming up" label above the row of upcoming keys.
+    pub const UPCOMING_LABEL_GAP: f32 = 10.0;
     /// Corner radius of the small "coming up" keys.
     pub const UPCOMING_RADIUS: u8 = 8;
+}
+
+/// Fixed text sizes (px) on the practice page.
+pub mod font {
+    /// Empty-song hint, "finished!" headline and hint, "last one!", small labels.
+    pub const EMPTY_HINT: f32 = 22.0;
+    pub const FINISHED_TITLE: f32 = 56.0;
+    pub const FINISHED_HINT: f32 = 20.0;
+    pub const LAST_STEP_HINT: f32 = 18.0;
+    pub const LABEL: f32 = 14.0;
 }
 
 /// Drawing proportions for the prompt and the keyboard picture, as fractions of a key's size.
@@ -283,6 +308,8 @@ mod tests {
                 ("text on idle key", p.key_text, p.key_idle),
                 ("dim text on idle key", p.dim_text, p.key_idle),
                 ("text on target", p.on_target, p.target),
+                ("text on pressed chord key", p.on_target_done, p.target_done),
+                ("finished headline on bg", p.finished_text, p.bg),
                 ("text on held", p.on_held, p.held),
                 ("selected text", p.on_selection, p.selection),
                 ("tool text", p.tool_text, p.tool_bg),

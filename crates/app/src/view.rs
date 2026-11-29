@@ -7,7 +7,7 @@ use eframe::egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, S
 use laptoppiano_mapper::{Key, Practice, Row};
 
 use crate::keymap::Keymap;
-use crate::theme::{size, space, Palette};
+use crate::theme::{font, size, space, Palette};
 
 /// How many upcoming steps to list next to the current one.
 const UPCOMING: usize = 8;
@@ -21,24 +21,24 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
             center,
             Align2::CENTER_CENTER,
             "随便按 Q–U、A–J、Z–M 试试，或者在左边选一首歌",
-            FontId::proportional(22.0),
+            FontId::proportional(font::EMPTY_HINT),
             p.dim_text,
         );
         return;
     }
     let Some(step) = practice.current() else {
         painter.text(
-            center - Vec2::new(0.0, 20.0),
+            center - Vec2::new(0.0, space::FINISHED_TITLE_LIFT),
             Align2::CENTER_CENTER,
             "弹完啦！",
-            FontId::proportional(56.0),
-            p.target,
+            FontId::proportional(font::FINISHED_TITLE),
+            p.finished_text,
         );
         painter.text(
-            center + Vec2::new(0.0, 40.0),
+            center + Vec2::new(0.0, space::FINISHED_HINT_DROP),
             Align2::CENTER_CENTER,
             "按 F5 或点「重新开始」再来一遍",
-            FontId::proportional(20.0),
+            FontId::proportional(font::FINISHED_HINT),
             p.dim_text,
         );
         return;
@@ -54,24 +54,25 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
     for key in &step.keys {
         let r = Rect::from_min_size(Pos2::new(x, top), Vec2::splat(big));
         let done = practice.pressed().contains(key);
-        painter.rect_filled(
-            r,
-            CornerRadius::same((big * size::PROMPT_RADIUS) as u8),
-            if done { p.target_done } else { p.target },
-        );
+        let (fill, text, degree) = if done {
+            (p.target_done, p.on_target_done, p.on_target_done)
+        } else {
+            (p.target, p.on_target, p.on_target_soft)
+        };
+        painter.rect_filled(r, CornerRadius::same((big * size::PROMPT_RADIUS) as u8), fill);
         painter.text(
             r.center() - Vec2::new(0.0, big * size::LABEL_LIFT),
             Align2::CENTER_CENTER,
             keymap.label(*key),
             FontId::proportional(big * 0.5),
-            p.on_target,
+            text,
         );
         draw_degree(
             painter,
             r.center() + Vec2::new(0.0, big * size::DEGREE_DROP),
             big * size::DEGREE,
             *key,
-            p.on_target_soft,
+            degree,
         );
         x += big + gap;
     }
@@ -80,10 +81,10 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
     let upcoming = practice.upcoming(UPCOMING);
     if upcoming.is_empty() {
         painter.text(
-            Pos2::new(center.x, top + big + 40.0),
+            Pos2::new(center.x, top + big + space::LAST_STEP_HINT_DROP),
             Align2::CENTER_CENTER,
             "最后一个！",
-            FontId::proportional(18.0),
+            FontId::proportional(font::LAST_STEP_HINT),
             p.dim_text,
         );
         return;
@@ -97,10 +98,10 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
     let row_w: f32 = widths.iter().sum::<f32>() + sgap * (widths.len() as f32 - 1.0);
     let y = top + big + small * 0.9;
     painter.text(
-        Pos2::new(center.x - row_w / 2.0, y - 10.0),
+        Pos2::new(center.x - row_w / 2.0, y - space::UPCOMING_LABEL_GAP),
         Align2::LEFT_BOTTOM,
         "接下来",
-        FontId::proportional(14.0),
+        FontId::proportional(font::LABEL),
         p.dim_text,
     );
     let mut x = center.x - row_w / 2.0;
@@ -162,7 +163,7 @@ pub fn keyboard(
             Pos2::new(left + offset * side - space::M, y + side / 2.0),
             Align2::RIGHT_CENTER,
             row.name(),
-            FontId::proportional(14.0),
+            FontId::proportional(font::LABEL),
             p.dim_text,
         );
         for (i, key) in Key::all().filter(|k| k.row() == *row).enumerate() {
