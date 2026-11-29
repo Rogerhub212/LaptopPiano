@@ -7,6 +7,8 @@ mod keymap;
 mod piano;
 mod render;
 mod storage;
+mod theme;
+mod view;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
