@@ -72,3 +72,10 @@
 - **减少动态不用 windows-sys**：直接声明 user32 的一个函数，不动 `Cargo.lock`。
 - **浮动工具深色靠临时换 style**：egui 窗口和提示气泡只认全局 style，见 PENDING 第 6 条。
 - 截图脚本用 `PrintWindow` 截窗口（被遮也能截），失败再退回按屏幕区域截；支持 `-Keys`（按键 / `+X` 按住 / `@x:y` 点击）、`-Open`（启动时打开文件）、`-AppData`（复用同一临时目录做“关掉再打开”）。
+
+## 审查修复（codex-review 第 1 轮 CHANGES_REQUESTED → 修复）
+
+- d5f1eda `tools/screenshot.ps1`：`-AppData` 只认脚本自建的 `%TEMP%\laptoppiano-shot-*`，真实 APPDATA 及其父/子目录一律拒绝；APPDATA 只传给子进程；PrintWindow 失败直接报错，不再退回屏幕区域截图。`-SelfTest` 14/14 PASS。
+- bb90c99 `anim.rs`：按压缩放自己保存当前值，改目标时从当前比例接续（不再从 0.97 跳到 0.9825）；补连续性单测。
+- a759551 `theme.rs`/`view.rs`：「弹完啦」与已按和弦键文字各有令牌，对比度测试 ≥4.5；`view.rs` 硬编码间距/字号收进 `theme.rs`。
+- Lead 复验（修复工人途中撞 Claude Pro 5h 限额，余下验证由 Lead 跑）：`fmt --check` OK；`clippy -D warnings` OK；`test` 40 全过；`--render-wav` 1,866,356 字节（同基线）；重截 `docs/ui-shots/after-dark.png`（临时 APPDATA，A,S 后按住 D）已看图。
