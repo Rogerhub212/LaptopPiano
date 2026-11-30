@@ -7,70 +7,72 @@ use eframe::egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, S
 use laptoppiano_mapper::{Key, Practice, Row};
 
 use crate::keymap::Keymap;
-use crate::theme::{DIM_TEXT, HELD, KEY_IDLE, KEY_TEXT, NEXT_RING, ON_TARGET, TARGET, TARGET_DONE};
+use crate::theme::{font, size, space, Palette};
 
 /// How many upcoming steps to list next to the current one.
 const UPCOMING: usize = 8;
 
 /// The big prompt: current step in large keys, then the next few.
-pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keymap) {
+/// `shake_x` shifts the current step sideways (wrong-key feedback).
+pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keymap, p: &Palette, shake_x: f32) {
     let center = rect.center();
     if practice.is_empty() {
         painter.text(
             center,
             Align2::CENTER_CENTER,
             "随便按 Q–U、A–J、Z–M 试试，或者在左边选一首歌",
-            FontId::proportional(22.0),
-            DIM_TEXT,
+            FontId::proportional(font::EMPTY_HINT),
+            p.dim_text,
         );
         return;
     }
     let Some(step) = practice.current() else {
         painter.text(
-            center - Vec2::new(0.0, 20.0),
+            center - Vec2::new(0.0, space::FINISHED_TITLE_LIFT),
             Align2::CENTER_CENTER,
             "弹完啦！",
-            FontId::proportional(56.0),
-            TARGET,
+            FontId::proportional(font::FINISHED_TITLE),
+            p.finished_text,
         );
         painter.text(
-            center + Vec2::new(0.0, 40.0),
+            center + Vec2::new(0.0, space::FINISHED_HINT_DROP),
             Align2::CENTER_CENTER,
             "按 F5 或点「重新开始」再来一遍",
-            FontId::proportional(20.0),
-            DIM_TEXT,
+            FontId::proportional(font::FINISHED_HINT),
+            p.dim_text,
         );
         return;
     };
 
     // Current step.
-    let big = (rect.height() * 0.42).clamp(70.0, 150.0);
-    let gap = big * 0.15;
+    let big = (rect.height() * size::PROMPT_KEY).clamp(size::PROMPT_KEY_MIN, size::PROMPT_KEY_MAX);
+    let gap = big * size::PROMPT_GAP;
     let n = step.keys.len() as f32;
     let total_w = n * big + (n - 1.0) * gap;
-    let top = rect.top() + rect.height() * 0.08;
-    let mut x = center.x - total_w / 2.0;
+    let top = rect.top() + rect.height() * size::PROMPT_TOP;
+    let mut x = center.x - total_w / 2.0 + shake_x;
     for key in &step.keys {
         let r = Rect::from_min_size(Pos2::new(x, top), Vec2::splat(big));
         let done = practice.pressed().contains(key);
-        painter.rect_filled(
-            r,
-            CornerRadius::same((big * 0.14) as u8),
-            if done { TARGET_DONE } else { TARGET },
-        );
+        let (fill, text, degree) = if done {
+            (p.target_done, p.on_target_done, p.on_target_done)
+        } else {
+            (p.target, p.on_target, p.on_target_soft)
+        };
+        painter.rect_filled(r, CornerRadius::same((big * size::PROMPT_RADIUS) as u8), fill);
         painter.text(
-            r.center() - Vec2::new(0.0, big * 0.15),
+            r.center() - Vec2::new(0.0, big * size::LABEL_LIFT),
             Align2::CENTER_CENTER,
             keymap.label(*key),
             FontId::proportional(big * 0.5),
-            ON_TARGET,
+            text,
         );
         draw_degree(
             painter,
-            r.center() + Vec2::new(0.0, big * 0.33),
-            big * 0.16,
+            r.center() + Vec2::new(0.0, big * size::DEGREE_DROP),
+            big * size::DEGREE,
             *key,
-            Color32::from_black_alpha(200),
+            degree,
         );
         x += big + gap;
     }
@@ -79,28 +81,28 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
     let upcoming = practice.upcoming(UPCOMING);
     if upcoming.is_empty() {
         painter.text(
-            Pos2::new(center.x, top + big + 40.0),
+            Pos2::new(center.x, top + big + space::LAST_STEP_HINT_DROP),
             Align2::CENTER_CENTER,
             "最后一个！",
-            FontId::proportional(18.0),
-            DIM_TEXT,
+            FontId::proportional(font::LAST_STEP_HINT),
+            p.dim_text,
         );
         return;
     }
-    let small = (big * 0.42).clamp(36.0, 60.0);
-    let sgap = small * 0.25;
+    let small = (big * size::UPCOMING_KEY).clamp(size::UPCOMING_KEY_MIN, size::UPCOMING_KEY_MAX);
+    let sgap = small * size::UPCOMING_GAP;
     let widths: Vec<f32> = upcoming
         .iter()
-        .map(|s| s.keys.len() as f32 * small + (s.keys.len() as f32 - 1.0) * 4.0)
+        .map(|s| s.keys.len() as f32 * small + (s.keys.len() as f32 - 1.0) * space::XS)
         .collect();
     let row_w: f32 = widths.iter().sum::<f32>() + sgap * (widths.len() as f32 - 1.0);
     let y = top + big + small * 0.9;
     painter.text(
-        Pos2::new(center.x - row_w / 2.0, y - 10.0),
+        Pos2::new(center.x - row_w / 2.0, y - space::UPCOMING_LABEL_GAP),
         Align2::LEFT_BOTTOM,
         "接下来",
-        FontId::proportional(14.0),
-        DIM_TEXT,
+        FontId::proportional(font::LABEL),
+        p.dim_text,
     );
     let mut x = center.x - row_w / 2.0;
     for (i, (s, w)) in upcoming.iter().zip(&widths).enumerate() {
@@ -108,86 +110,93 @@ pub fn prompt(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keyma
         let mut kx = x;
         for key in &s.keys {
             let r = Rect::from_min_size(Pos2::new(kx, y), Vec2::splat(small));
-            painter.rect_filled(r, CornerRadius::same(8), KEY_IDLE.gamma_multiply(fade.max(0.5)));
+            painter.rect_filled(
+                r,
+                CornerRadius::same(space::UPCOMING_RADIUS),
+                p.key_idle.gamma_multiply(fade.max(0.5)),
+            );
             painter.text(
-                r.center() - Vec2::new(0.0, small * 0.15),
+                r.center() - Vec2::new(0.0, small * size::LABEL_LIFT),
                 Align2::CENTER_CENTER,
                 keymap.label(*key),
                 FontId::proportional(small * 0.42),
-                KEY_TEXT.gamma_multiply(fade),
+                p.key_text.gamma_multiply(fade),
             );
             draw_degree(
                 painter,
-                r.center() + Vec2::new(0.0, small * 0.33),
-                small * 0.16,
+                r.center() + Vec2::new(0.0, small * size::DEGREE_DROP),
+                small * size::DEGREE,
                 *key,
-                DIM_TEXT.gamma_multiply(fade),
+                p.dim_text.gamma_multiply(fade),
             );
-            kx += small + 4.0;
+            kx += small + space::XS;
         }
         x += w + sgap;
     }
 }
 
 /// Picture of the three keyboard rows, staggered like a real keyboard.
-pub fn keyboard(painter: &Painter, rect: Rect, practice: &Practice, keymap: &Keymap, held: &BTreeSet<Key>) {
+/// `scales` sizes each key (indexed by `Key::index()`), so held keys can sink.
+pub fn keyboard(
+    painter: &Painter,
+    rect: Rect,
+    practice: &Practice,
+    keymap: &Keymap,
+    held: &BTreeSet<Key>,
+    scales: &[f32; 21],
+    p: &Palette,
+) {
     let targets: Vec<Key> = practice.current().map(|s| s.keys.clone()).unwrap_or_default();
     let next: Vec<Key> = practice.upcoming(1).first().map(|s| s.keys.clone()).unwrap_or_default();
 
-    let size = (rect.width() / 8.6).min(rect.height() / 3.4).min(86.0);
-    let gap = size * 0.1;
+    let side = (rect.width() / size::KEYBOARD_COLS)
+        .min(rect.height() / size::KEYBOARD_ROWS)
+        .min(size::KEYBOARD_KEY_MAX);
+    let gap = side * size::KEYBOARD_GAP;
     let rows = [(Row::High, 0.0), (Row::Middle, 0.3), (Row::Low, 0.8)];
-    let block_w = 7.0 * size + 6.0 * gap + 0.8 * size;
+    let block_w = 7.0 * side + 6.0 * gap + 0.8 * side;
     let left = rect.center().x - block_w / 2.0;
-    let top = rect.center().y - (3.0 * size + 2.0 * gap) / 2.0;
+    let top = rect.center().y - (3.0 * side + 2.0 * gap) / 2.0;
     for (r, (row, offset)) in rows.iter().enumerate() {
-        let y = top + r as f32 * (size + gap);
+        let y = top + r as f32 * (side + gap);
         painter.text(
-            Pos2::new(left + offset * size - 12.0, y + size / 2.0),
+            Pos2::new(left + offset * side - space::M, y + side / 2.0),
             Align2::RIGHT_CENTER,
             row.name(),
-            FontId::proportional(14.0),
-            DIM_TEXT,
+            FontId::proportional(font::LABEL),
+            p.dim_text,
         );
         for (i, key) in Key::all().filter(|k| k.row() == *row).enumerate() {
-            let x = left + offset * size + i as f32 * (size + gap);
-            let kr = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
+            let x = left + offset * side + i as f32 * (side + gap);
+            let k = side * scales[key.index() as usize];
+            let kr = Rect::from_center_size(Pos2::new(x + side / 2.0, y + side / 2.0), Vec2::splat(k));
             let is_held = held.contains(&key);
             let target = targets.contains(&key) && !practice.pressed().contains(&key);
-            let fill = if is_held {
-                HELD
+            let (fill, text, degree) = if is_held {
+                (p.held, p.on_held, p.on_held)
             } else if target {
-                TARGET
+                (p.target, p.on_target, p.on_target_soft)
             } else {
-                KEY_IDLE
+                (p.key_idle, p.key_text, p.dim_text)
             };
-            let text = if target && !is_held { ON_TARGET } else { KEY_TEXT };
-            painter.rect_filled(kr, CornerRadius::same((size * 0.12) as u8), fill);
+            let radius = CornerRadius::same((k * size::KEY_RADIUS) as u8);
+            painter.rect_filled(kr, radius, fill);
             if next.contains(&key) && !target {
-                painter.rect_stroke(
-                    kr,
-                    CornerRadius::same((size * 0.12) as u8),
-                    Stroke::new(2.0, NEXT_RING),
-                    StrokeKind::Inside,
-                );
+                painter.rect_stroke(kr, radius, Stroke::new(2.0, p.next_ring), StrokeKind::Inside);
             }
             painter.text(
-                kr.left_top() + Vec2::new(size * 0.12, size * 0.08),
+                kr.left_top() + Vec2::new(k * size::KEY_INSET.0, k * size::KEY_INSET.1),
                 Align2::LEFT_TOP,
                 keymap.label(key),
-                FontId::proportional(size * 0.34),
+                FontId::proportional(k * size::KEYBOARD_LABEL),
                 text,
             );
             draw_degree(
                 painter,
-                kr.center() + Vec2::new(size * 0.12, size * 0.14),
-                size * 0.17,
+                kr.center() + Vec2::new(k * size::KEYBOARD_DEGREE_AT.0, k * size::KEYBOARD_DEGREE_AT.1),
+                k * size::KEYBOARD_DEGREE,
                 key,
-                if target && !is_held {
-                    Color32::from_black_alpha(190)
-                } else {
-                    DIM_TEXT
-                },
+                degree,
             );
         }
     }

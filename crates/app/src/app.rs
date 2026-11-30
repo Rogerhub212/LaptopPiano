@@ -9,10 +9,11 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Key as EKey, Pos2, Rect, Sense, Vec2};
 use laptoppiano_mapper::{map, notation, parse_midi, songs::SONGS, Key, Mapped, Mode, Options, Practice, Row, Score};
 
+use crate::anim;
 use crate::audio::{Audio, Msg};
 use crate::keymap::Keymap;
 use crate::storage::{now, Entry, Source, State, Storage};
-use crate::theme::{self, BG, DIM_TEXT};
+use crate::theme::{self, space};
 use crate::view;
 
 /// Audio files that can be transcribed into a song.
@@ -56,6 +57,8 @@ pub struct PianoApp {
     dirty: bool,
     last_save: f64,
     job: Option<Job>,
+    /// When the last wrong note key was pressed (drives the prompt shake).
+    shake_start: Option<f64>,
 }
 
 /// Song title from a file name: `C:\x\小星星.mid` → `小星星`.
@@ -95,6 +98,7 @@ impl PianoApp {
             dirty: false,
             last_save: 0.0,
             job: None,
+            shake_start: None,
         };
         // Pick up where you left off, or start with the first built-in song.
         let last = app
@@ -326,7 +330,11 @@ impl PianoApp {
                         if pressed && !repeat {
                             self.audio.send(Msg::On(note.pitch()));
                             self.held.insert(note);
+                            let wrong = self.practice.current().is_some_and(|s| !s.keys.contains(&note));
                             self.practice.press(note);
+                            if wrong {
+                                self.shake_start = Some(ctx.input(|i| i.time));
+                            }
                         } else if !pressed {
                             self.audio.send(Msg::Off(note.pitch()));
                             self.held.remove(&note);
@@ -369,10 +377,8 @@ impl PianoApp {
                 }
             }
             let busy = self.job.is_some();
-            if ui
-                .add_enabled(!busy, egui::Button::new("🎧 扒谱…"))
-                .on_hover_text("选一首 mp3 / wav 等音频，在本机用 AI 转成可弹的谱")
-                .clicked()
+            let transcribe = ui.add_enabled(!busy, egui::Button::new("🎧 扒谱…"));
+            if theme::tooltip(transcribe, "选一首 mp3 / wav 等音频，在本机用 AI 转成可弹的谱").clicked()
             {
                 if let Some(path) = rfd::FileDialog::new().add_filter("音频", AUDIO_EXTENSIONS).pick_file() {
                     let ctx = ui.ctx().clone();
@@ -403,6 +409,7 @@ impl PianoApp {
                     let before = song.track;
                     egui::ComboBox::from_id_salt("track")
                         .selected_text(label(song.track))
+                        .popup_style(theme::popup_style(ui.ctx()))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut song.track, None, label(None));
                             for t in &playable {
@@ -417,10 +424,10 @@ impl PianoApp {
             }
 
             ui.separator();
-            if ui.button("⟲ 重新开始").on_hover_text("F5").clicked() {
+            if theme::tooltip(ui.button("⟲ 重新开始"), "F5").clicked() {
                 self.practice.restart();
             }
-            if ui.button("← 退一步").on_hover_text("Backspace").clicked() {
+            if theme::tooltip(ui.button("← 退一步"), "Backspace").clicked() {
                 self.practice.back();
             }
         });
@@ -435,7 +442,7 @@ impl PianoApp {
             let mut pos = self.practice.position();
             ui.label(format!("第 {} / {} 步", (pos + 1).min(total), total));
             let slider = egui::Slider::new(&mut pos, 0..=total.saturating_sub(1)).show_value(false);
-            if ui.add_sized([ui.available_width() - 8.0, 18.0], slider).changed() {
+            if ui.add_sized([ui.available_width() - space::S, 18.0], slider).changed() {
                 self.practice.seek(pos);
             }
         });
@@ -452,7 +459,7 @@ impl PianoApp {
                 notes.push(format!("{} 个音挪了八度", m.folded));
             }
             if !notes.is_empty() {
-                ui.label(egui::RichText::new(notes.join(" · ")).small().color(DIM_TEXT));
+                ui.label(egui::RichText::new(notes.join(" · ")).small().weak());
             }
         }
     }
@@ -473,13 +480,13 @@ impl PianoApp {
         };
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.label(egui::RichText::new("内置曲目").color(DIM_TEXT));
+            ui.label(egui::RichText::new("内置曲目").weak());
             for song in SONGS {
                 let id = format!("builtin:{}", song.title);
                 let row = ui.horizontal(|ui| {
                     let r = ui.selectable_label(current == id, song.title);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(progress(self.entry(&id))).small().color(DIM_TEXT));
+                        ui.label(egui::RichText::new(progress(self.entry(&id))).small().weak());
                     });
                     r
                 });
@@ -487,8 +494,8 @@ impl PianoApp {
                     open_builtin = Some(song.title);
                 }
             }
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("我导入的").color(DIM_TEXT));
+            ui.add_space(space::M);
+            ui.label(egui::RichText::new("我导入的").weak());
             let mut imported: Vec<&Entry> = self
                 .state
                 .entries
@@ -500,7 +507,7 @@ impl PianoApp {
                 ui.label(
                     egui::RichText::new("点上面的「打开 MIDI…」或「扒谱…」\n也可以把 .mid / .mp3 拖进窗口")
                         .small()
-                        .color(DIM_TEXT),
+                        .weak(),
                 );
             }
             for e in imported {
@@ -509,10 +516,10 @@ impl PianoApp {
                         open = Some(e.id.clone());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").on_hover_text("从曲库删除").clicked() {
+                        if theme::tooltip(ui.small_button("✕"), "从曲库删除").clicked() {
                             delete = Some(e.id.clone());
                         }
-                        ui.label(egui::RichText::new(progress(Some(e))).small().color(DIM_TEXT));
+                        ui.label(egui::RichText::new(progress(Some(e))).small().weak());
                     });
                 });
             }
@@ -529,18 +536,26 @@ impl PianoApp {
         }
     }
 
-    /// Window for rebinding the 21 note keys.
+    /// Window for rebinding the 21 note keys. Drawn as a floating tool.
     fn keymap_window(&mut self, ctx: &egui::Context) {
         let mut open = self.keymap_open;
+        theme::with_tool_style(ctx, || self.keymap_window_contents(ctx, &mut open));
+        if !open {
+            self.capturing = None;
+        }
+        self.keymap_open = open;
+    }
+
+    fn keymap_window_contents(&mut self, ctx: &egui::Context, open: &mut bool) {
         egui::Window::new("自定义键位")
-            .open(&mut open)
+            .open(open)
             .resizable(false)
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label("点一个音下面的按钮，再按你想用的键。Esc 取消。");
-                ui.add_space(6.0);
-                egui::Grid::new("keymap").spacing([6.0, 6.0]).show(ui, |ui| {
+                ui.add_space(space::S);
+                egui::Grid::new("keymap").spacing([space::S, space::S]).show(ui, |ui| {
                     for row in [Row::High, Row::Middle, Row::Low] {
                         ui.label(row.name());
                         for key in Key::all().filter(|k| k.row() == row) {
@@ -559,17 +574,13 @@ impl PianoApp {
                         ui.end_row();
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(space::S);
                 if ui.button("恢复默认（Q–U / A–J / Z–M）").clicked() {
                     self.keymap = Keymap::default();
                     self.capturing = None;
                     self.dirty = true;
                 }
             });
-        if !open {
-            self.capturing = None;
-        }
-        self.keymap_open = open;
     }
 }
 
@@ -588,10 +599,11 @@ impl eframe::App for PianoApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(SAVE_INTERVAL));
         }
 
-        let frame = egui::Frame::new().fill(BG).inner_margin(12.0);
+        let palette = theme::palette(ui.visuals().dark_mode);
+        let frame = egui::Frame::new().fill(palette.bg).inner_margin(space::M);
         egui::Panel::top("top").frame(frame).show(ui, |ui| {
             self.top_bar(ui);
-            ui.add_space(4.0);
+            ui.add_space(space::XS);
             self.progress_bar(ui);
             if let Some(job) = &self.job {
                 let p = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
@@ -601,7 +613,7 @@ impl eframe::App for PianoApp {
                 });
             }
             if let Some(err) = &self.error {
-                ui.colored_label(theme::ERROR, err);
+                ui.colored_label(palette.error, err);
             }
         });
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| {
@@ -611,7 +623,7 @@ impl eframe::App for PianoApp {
                     self.audio.status
                 ))
                 .small()
-                .color(DIM_TEXT),
+                .weak(),
             );
         });
         egui::Panel::left("library")
@@ -622,20 +634,41 @@ impl eframe::App for PianoApp {
             });
         self.keymap_window(&ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG))
+            .frame(egui::Frame::new().fill(palette.bg))
             .show(ui, |ui| {
+                let animate = anim::enabled();
+                let scales = anim::key_scales(ui.ctx(), |k| self.held.contains(&k), animate);
+                let shake_x = match self.shake_start {
+                    Some(start) if animate && time - start < f64::from(theme::motion::SHAKE) => {
+                        ui.ctx().request_repaint();
+                        anim::shake_offset((time - start) as f32)
+                    }
+                    _ => {
+                        self.shake_start = None;
+                        0.0
+                    }
+                };
                 let full = ui.available_rect_before_wrap();
                 let split = full.top() + full.height() * 0.5;
                 let prompt_rect = Rect::from_min_max(full.min, Pos2::new(full.right(), split));
                 let keys_rect = Rect::from_min_max(Pos2::new(full.left(), split), full.max);
                 ui.allocate_rect(full, Sense::hover());
-                view::prompt(&ui.painter_at(prompt_rect), prompt_rect, &self.practice, &self.keymap);
+                view::prompt(
+                    &ui.painter_at(prompt_rect),
+                    prompt_rect,
+                    &self.practice,
+                    &self.keymap,
+                    palette,
+                    shake_x,
+                );
                 view::keyboard(
                     &ui.painter_at(keys_rect),
                     keys_rect,
                     &self.practice,
                     &self.keymap,
                     &self.held,
+                    &scales,
+                    palette,
                 );
             });
     }

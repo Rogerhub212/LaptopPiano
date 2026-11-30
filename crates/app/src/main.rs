@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anim;
 mod app;
 mod audio;
 mod fonts;
@@ -40,6 +41,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(app::PianoApp::new(cc, open)))
         }),
     )

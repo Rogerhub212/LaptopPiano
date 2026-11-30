@@ -98,4 +98,48 @@ mod tests {
         assert_eq!(Keymap::from_names(&map.names()), map);
         assert_eq!(Keymap::from_names(&[]), Keymap::default());
     }
+
+    /// The `keymap` array of a 0.1 `state.json` after rebinding: 21 egui key names,
+    /// lowest note first. Do 1 and Re 1 swapped (A/S), low Si moved to `;`, high Do to `1`.
+    const LEGACY_CUSTOM_KEYMAP: [&str; 21] = [
+        "Z",
+        "X",
+        "C",
+        "V",
+        "B",
+        "N",
+        "Semicolon", // low row
+        "S",
+        "A",
+        "D",
+        "F",
+        "G",
+        "H",
+        "J", // middle row
+        "1",
+        "W",
+        "E",
+        "R",
+        "T",
+        "Y",
+        "U", // high row
+    ];
+
+    #[test]
+    fn legacy_custom_keymap_is_restored() {
+        let names: Vec<String> = LEGACY_CUSTOM_KEYMAP.iter().map(|s| s.to_string()).collect();
+        let map = Keymap::from_names(&names);
+        let key = |c| Key::from_letter(c).unwrap();
+        assert!(!map.is_default());
+        assert_eq!(map.note(EKey::S), Some(key('A')));
+        assert_eq!(map.note(EKey::A), Some(key('S')));
+        assert_eq!(map.note(EKey::Semicolon), Some(key('M')));
+        assert_eq!(map.note(EKey::M), None);
+        assert_eq!(map.note(EKey::Num1), Some(key('Q')));
+        assert_eq!(map.note(EKey::Q), None);
+        assert_eq!(map.note(EKey::J), Some(key('J')));
+        assert_eq!(map.label(key('M')), ";");
+        // Written back exactly as read.
+        assert_eq!(map.names(), names);
+    }
 }
