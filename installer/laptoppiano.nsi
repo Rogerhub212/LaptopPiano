@@ -1,5 +1,5 @@
 ﻿; Windows installer for LaptopPiano. Build with:
-;   makensis /NOCD -DVERSION=0.1.0 <absolute path to this file>
+;   makensis /NOCD -DVERSION=0.2.0 <absolute path to this file>
 ; Paths are relative to this file, so it works from any working directory.
 ; The file is UTF-8 with a BOM so Windows makensis does not read it as ANSI.
 ; Installs for the current user only (no admin prompt) into %LOCALAPPDATA%\Programs.
@@ -11,7 +11,7 @@ Unicode true
 !define DISPLAYNAME "LaptopPiano 键盘钢琴"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 !ifndef EXE
   !define EXE "${__FILEDIR__}\..\target\release\laptoppiano.exe"
