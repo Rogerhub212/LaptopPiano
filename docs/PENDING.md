@@ -7,3 +7,4 @@
 4. **task-2：亮主题没截图**：本机系统是暗主题（`AppsUseLightTheme=0`），按要求不为截图加隐藏开关，`docs/ui-shots/after-light.png` 未截。亮主题的颜色对比度由 `theme.rs` 测试 `text_contrast_is_at_least_aa` 覆盖（错误字、提示字、工具文字都 ≥ 4.5:1）。Roger 切到亮主题后跑一次 `tools/screenshot.ps1` 即可补图。
 5. **task-2：减少动态没用 windows-sys**：直接从 user32 声明 `SystemParametersInfoW`（`crates/app/src/anim.rs`，十来行），不加依赖、`Cargo.lock` 不变。只在 Windows 编译；其他系统默认开动画。没法在本机关掉「显示动画」实测（是全局系统设置），关掉后的“直接跳到终态”只靠代码路径保证（动画时长传 0、抖动不触发）。
 6. **task-2：浮动工具的深色样式靠临时换 style**：egui 的窗口和提示气泡只认全局 style，所以「自定义键位」窗口和提示气泡在绘制时临时换成深色工具 style、画完换回（`theme::with_tool_style` / `theme::tooltip`），下拉菜单用 egui 自带的 `popup_style`。以后升级 egui 若出了按窗口设 style 的接口，可以换掉这层。
+7. **task-2：低帧率下按压动画会变慢**（codex 第 2 轮建议，未改）：`anim.rs` 每帧步长有帧间隔上限，20 FPS 时完整按下 / 回弹约 200 / 400ms（60 FPS 时 133 / 250ms）。只影响低帧率时的手感，不影响行为；要改就按真实经过时间推进并单独处理空闲后的第一帧。

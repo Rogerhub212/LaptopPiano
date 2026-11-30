@@ -105,7 +105,27 @@ function Resolve-ShotAppData([string]$Requested, [string]$RealAppData) {
         $leaf -notmatch '^laptoppiano-shot-[0-9A-Za-z-]+$') {
         throw "-AppData '$Requested' must be a folder this script made ($tempRoot\laptoppiano-shot-*); refused."
     }
+    # The text of the path is not enough: a junction or symlink (the folder itself or
+    # anything inside it) could point the app's writes at the real library.
+    $link = Find-Link $path
+    if ($link) { throw "-AppData '$Requested' is or contains a link ('$link'); refused." }
     return $path
+}
+
+# The first junction / symlink at $Path or below it (links are not followed), or $null.
+function Find-Link([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    $queue.Enqueue($Path)
+    while ($queue.Count -gt 0) {
+        $p = $queue.Dequeue()
+        $attr = [System.IO.File]::GetAttributes($p)
+        if ($attr -band [System.IO.FileAttributes]::ReparsePoint) { return $p }
+        if ($attr -band [System.IO.FileAttributes]::Directory) {
+            foreach ($c in [System.IO.Directory]::GetFileSystemEntries($p)) { $queue.Enqueue($c) }
+        }
+    }
+    return $null
 }
 
 if ($SelfTest) {
@@ -139,8 +159,33 @@ if ($SelfTest) {
         $verdict = if ($got) { "accepted" } else { "refused" }
         Write-Host ("{0}  {1,-30} {2}: {3}" -f $mark, $c.Why, $verdict, $msg)
     }
+    # Links: a shot folder that is a junction, and one holding a junction. Both point at
+    # a throwaway target, never at the real APPDATA. Junctions are removed with
+    # Directory.Delete (non-recursive), which drops the link and leaves its target alone.
+    $linkTarget = Join-Path $temp ("laptoppiano-linktarget-" + [guid]::NewGuid().ToString("N"))
+    $asLink = Join-Path $temp ("laptoppiano-shot-link" + [guid]::NewGuid().ToString("N"))
+    $holder = Join-Path $temp ("laptoppiano-shot-holder" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory $linkTarget | Out-Null
+    New-Item -ItemType Directory $holder | Out-Null
+    try {
+        New-Item -ItemType Junction -Path $asLink -Target $linkTarget | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $holder "LaptopPiano") -Target $linkTarget | Out-Null
+        foreach ($c in @(@{ In = $asLink; Why = "shot folder is a junction" }, @{ In = $holder; Why = "shot folder holds a junction" })) {
+            $got = $true
+            try { $msg = Resolve-ShotAppData $c.In $real } catch { $got = $false; $msg = $_.Exception.Message }
+            $mark = if (-not $got) { "PASS" } else { $failed++; "FAIL" }
+            $verdict = if ($got) { "accepted" } else { "refused" }
+            Write-Host ("{0}  {1,-30} {2}: {3}" -f $mark, $c.Why, $verdict, $msg)
+        }
+    }
+    finally {
+        [System.IO.Directory]::Delete($asLink)
+        [System.IO.Directory]::Delete((Join-Path $holder "LaptopPiano"))
+        [System.IO.Directory]::Delete($holder)
+        [System.IO.Directory]::Delete($linkTarget)
+    }
     if ($env:APPDATA -ne $sessionBefore) { Write-Host "FAIL  session APPDATA changed"; $failed++ }
-    Write-Host ("self-test: {0} of {1} cases failed" -f $failed, $cases.Count)
+    Write-Host ("self-test: {0} of {1} cases failed" -f $failed, ($cases.Count + 2))
     exit ([int]($failed -ne 0))
 }
 

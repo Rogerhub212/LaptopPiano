@@ -54,14 +54,14 @@
 | 5 | `laptoppiano.exe --render-wav out.wav`（临时 APPDATA） | 1,866,356 字节，与基线相同 |
 | 6 | 旧版 state.json 往返（原有测试） | 通过；另加 `legacy_custom_keymap_is_restored`（21 个键名、改过键） |
 | 7 | 临时 APPDATA 实跑：点「两只老虎」→ A S D → Backspace → F5 → A S，截图；关掉再用同一 APPDATA 打开 | 停在第 3/32 步；重开后仍是第 3/32 步，state.json `position: 2`（`after-dark-walk.png`） |
-| 8 | 错误字对比度：测试 `text_contrast_is_at_least_aa` + 打开坏 MIDI 截图 | 亮 `#b91c1c` / 暗 `#f87171` 都 ≥ 4.5:1；暗主题截图可读（`after-dark.png`） |
+| 8 | 错误字对比度：测试 `text_contrast_is_at_least_aa` + 打开坏 MIDI 截图 | 亮 `#b91c1c` / 暗 `#f87171` 都 ≥ 4.5:1；暗主题截图可读（`after-dark-error.png`） |
 | 9 | 实跑：键位窗口把 do A 改成 K → state.json 存了 K；再点「恢复默认」→ keymap 变回 `[]`；同一 MIDI 打开两次 → 曲库只有一条 | 都对 |
 | 10 | 每批单独 commit，无人名、无密钥 | 是 |
 
 ### 截图
 
 - 改前：`docs/ui-shots/before.png`（BEFORE_EXE）
-- 改后暗主题：`docs/ui-shots/after-dark.png`（坏 MIDI 的错误提示 + 按住 S）、`after-dark-walk.png`（主流程）、`after-dark-keymap.png`（浮动键位窗口）
+- 改后暗主题：`docs/ui-shots/after-dark.png`（A,S 后按住 D）、`after-dark-error.png`（坏 MIDI 的错误提示）、`after-dark-walk.png`（主流程）、`after-dark-keymap.png`（浮动键位窗口）
 - 改后亮主题：**未截**（系统是暗主题，不加隐藏开关；见 PENDING 第 4 条）
 - 每张都看过：中文正常，没有重叠。
 
@@ -71,7 +71,7 @@
 - **两处半透明黑合成一个令牌**（`on_target_soft`，200）：190 和 200 肉眼分不出，少一个令牌。
 - **减少动态不用 windows-sys**：直接声明 user32 的一个函数，不动 `Cargo.lock`。
 - **浮动工具深色靠临时换 style**：egui 窗口和提示气泡只认全局 style，见 PENDING 第 6 条。
-- 截图脚本用 `PrintWindow` 截窗口（被遮也能截），失败再退回按屏幕区域截；支持 `-Keys`（按键 / `+X` 按住 / `@x:y` 点击）、`-Open`（启动时打开文件）、`-AppData`（复用同一临时目录做“关掉再打开”）。
+- 截图脚本用 `PrintWindow` 截窗口（被遮也能截），失败直接报错（审查后去掉了屏幕区域回退）；支持 `-Keys`（按键 / `+X` 按住 / `@x:y` 点击）、`-Open`（启动时打开文件）、`-AppData`（复用同一临时目录做“关掉再打开”）。
 
 ## 审查修复（codex-review 第 1 轮 CHANGES_REQUESTED → 修复）
 
@@ -79,3 +79,9 @@
 - bb90c99 `anim.rs`：按压缩放自己保存当前值，改目标时从当前比例接续（不再从 0.97 跳到 0.9825）；补连续性单测。
 - a759551 `theme.rs`/`view.rs`：「弹完啦」与已按和弦键文字各有令牌，对比度测试 ≥4.5；`view.rs` 硬编码间距/字号收进 `theme.rs`。
 - Lead 复验（修复工人途中撞 Claude Pro 5h 限额，余下验证由 Lead 跑）：`fmt --check` OK；`clippy -D warnings` OK；`test` 40 全过；`--render-wav` 1,866,356 字节（同基线）；重截 `docs/ui-shots/after-dark.png`（临时 APPDATA，A,S 后按住 D）已看图。
+
+## 审查修复（第 2 轮 CHANGES_REQUESTED → Lead 直接修）
+
+- 同一处（截图脚本的 APPDATA 隔离）第 2 次被打回，Lead 停下改根因：不再只看路径文字，`Find-Link` 检查 `-AppData` 目录本身及其下所有项，有联接 / 符号链接就拒绝。`-SelfTest` 加 2 例（目录本身是联接、目录里有联接），16/16 PASS，自测用的联接只指向临时目录，用后清掉。
+- 被覆盖的坏 MIDI 截图补成 `docs/ui-shots/after-dark-error.png`，图注同步。
+- 第 2 轮建议「20 FPS 下按压时长被帧间隔上限拉长」未改：只在低帧率时更慢，不影响行为，记入 PENDING。
