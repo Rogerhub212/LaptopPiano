@@ -359,29 +359,58 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
 }
 
 #[tauri::command]
-async fn pick_midi_dialog() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
-            .set_title("选择 MIDI 乐谱文件")
-            .add_filter("MIDI 文件", &["mid", "midi"])
-            .pick_file()
-            .map(|p| p.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("打开文件选择器失败：{e}"))
+async fn pick_midi_dialog(app: AppHandle) -> Result<Option<String>, String> {
+    pick_file_cross_platform(app, "选择 MIDI 乐谱文件", "MIDI 文件", &["mid", "midi"]).await
 }
 
 #[tauri::command]
-async fn pick_audio_dialog() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
-            .set_title("选择音频文件进行离线 AI 扒谱")
-            .add_filter("音频文件", &["mp3", "wav", "flac", "ogg", "m4a", "aac"])
-            .pick_file()
-            .map(|p| p.to_string_lossy().into_owned())
-    })
+async fn pick_audio_dialog(app: AppHandle) -> Result<Option<String>, String> {
+    pick_file_cross_platform(
+        app,
+        "选择音频文件进行离线 AI 扒谱",
+        "音频文件",
+        &["mp3", "wav", "flac", "ogg", "m4a", "aac"],
+    )
     .await
-    .map_err(|e| format!("打开文件选择器失败：{e}"))
+}
+
+async fn pick_file_cross_platform(
+    #[allow(unused_variables)] app: AppHandle,
+    title: &'static str,
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // AppKit on macOS requires NSOpenPanel (rfd::FileDialog) to run on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter(filter_name, extensions)
+                .pick_file()
+                .map(|p| p.to_string_lossy().into_owned());
+            let _ = tx.send(picked);
+        })
+        .map_err(|e| format!("无法在主线程打开文件选择器：{e}"))?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv().map_err(|e| format!("文件选择器已取消：{e}"))
+        })
+        .await
+        .map_err(|e| format!("打开文件选择器失败：{e}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter(filter_name, extensions)
+                .pick_file()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .await
+        .map_err(|e| format!("打开文件选择器失败：{e}"))
+    }
 }
 
 #[tauri::command]
