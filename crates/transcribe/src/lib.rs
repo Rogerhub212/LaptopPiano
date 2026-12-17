@@ -199,6 +199,8 @@ pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
                 pitch: e.pitch,
                 track: 0,
                 velocity: amplitude_to_velocity(e.amplitude),
+                channel: 0,
+                program: 0,
             }
         })
         .collect();

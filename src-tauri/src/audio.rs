@@ -24,42 +24,108 @@ use crate::piano::Piano;
 /// Frames per audio buffer we request for low latency (~5.3 ms at 48 kHz).
 const TARGET_BUFFER: u32 = 256;
 
-/// Base master gain for RustySynth (default 0.5 is quiet for solo piano).
-const SOUNDFONT_BASE_VOLUME: f32 = 2.5;
+/// Base master gain for RustySynth (balanced headroom for full-band polyphony + soft limiter).
+const SOUNDFONT_BASE_VOLUME: f32 = 1.45;
 
-/// Grand piano SoundFont embedded directly in the binary.
-const EMBEDDED_PIANO: &[u8] = include_bytes!("../../assets/piano.sf2");
+/// Curated band + concert grand piano + drums SoundFont embedded directly in the binary.
+const EMBEDDED_BAND: &[u8] = include_bytes!("../../assets/band.sf2");
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// Map any GM program (0..=127) to the closest curated preset included in `assets/band.sf2`.
+fn nearest_band_program(program: u8) -> i32 {
+    match program {
+        0..=3 => 0,    // Acoustic Grand Piano
+        4..=7 => 4,    // Electric Piano
+        8..=15 => 0,   // Chromatic Perc -> Grand Piano
+        16..=23 => 16, // Organ
+        24 => 24,      // Nylon Guitar
+        25..=26 => 25, // Steel Guitar
+        27..=28 => 27, // Clean Electric Guitar
+        29 => 29,      // Overdriven Guitar
+        30..=31 => 30, // Distortion Guitar
+        32 => 32,      // Acoustic Bass
+        33 => 33,      // Finger Bass
+        34..=39 => 34, // Pick / Synth Bass
+        40..=41 => 40, // Violin
+        42..=45 => 42, // Cello
+        46..=47 => 46, // Orchestral Harp
+        48 => 48,      // String Ensemble 1
+        49..=51 => 49, // String Ensemble 2
+        52..=55 => 52, // Choir Aahs
+        56..=63 => 56, // Trumpet / Brass
+        64..=71 => 65, // Alto Sax / Reed
+        72..=79 => 73, // Flute / Pipe
+        80 => 80,      // Synth Lead Square
+        81..=87 => 81, // Synth Lead Saw
+        88 => 88,      // New Age Pad
+        _ => 89,       // Warm Pad
+    }
+}
+
+/// Smooth soft-knee studio limiter: transparent below 0.72, warm saturation above (zero harsh clipping!).
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax <= 0.72 {
+        x
+    } else {
+        let excess = (ax - 0.72) / 0.28;
+        let shaped = 0.72 + 0.26 * excess.tanh();
+        shaped.copysign(x)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioSettings {
-    /// Reverb send depth in `0.0..=1.0` (mapped to MIDI CC 91).
+    /// Reverb send depth in `0.0..=1.0` (mapped to hall reverb + MIDI CC 91).
     pub reverb: f32,
     /// Natural release tail in milliseconds for player notes when sustain pedal is up.
     pub natural_tail_ms: u32,
     /// Master output volume multiplier (typically `0.0..=1.5`, default `1.0`).
     pub master_volume: f32,
-    /// Accompaniment velocity/volume ratio (typically `0.0..=1.0`, default `0.62`).
+    /// Accompaniment velocity/volume ratio (typically `0.0..=1.0`, default `0.68`).
     pub accomp_volume: f32,
+    /// Accompaniment timbre mode: `"band"` (original MIDI instruments + drums) or `"piano"` (solo grand piano).
+    #[serde(default = "default_accomp_mode")]
+    pub accomp_mode: String,
+}
+
+fn default_accomp_mode() -> String {
+    "band".to_string()
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
         AudioSettings {
-            reverb: 0.52,
+            reverb: 0.48,
             natural_tail_ms: 1100,
             master_volume: 1.0,
-            accomp_volume: 0.62,
+            accomp_volume: 0.68,
+            accomp_mode: "band".to_string(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Msg {
-    NoteOn { pitch: u8, velocity: u8, is_accomp: bool },
-    NoteOff { pitch: u8, is_accomp: bool },
+    NoteOn {
+        pitch: u8,
+        velocity: u8,
+        is_accomp: bool,
+        channel: u8,
+        program: u8,
+        is_drum: bool,
+    },
+    NoteOff {
+        pitch: u8,
+        is_accomp: bool,
+        channel: u8,
+        is_drum: bool,
+    },
     Pedal(bool),
     AllOff,
-    Metronome { accent: bool },
+    Metronome {
+        accent: bool,
+    },
     UpdateSettings(AudioSettings),
 }
 
@@ -294,6 +360,8 @@ struct Engine {
     sample_rate: u32,
     settings: AudioSettings,
     pedal_down: bool,
+    /// Current GM program loaded on each MIDI channel 0..16.
+    channel_programs: [i32; 16],
     /// Pending deferred `note_off` events for Natural Release Tail: `(channel, pitch, frames_left)`.
     deferred_offs: Vec<(i32, u8, u32)>,
     /// Active metronome click voices mixed directly into output.
@@ -308,9 +376,10 @@ impl Engine {
         let mut engine = Engine {
             backend,
             sample_rate,
-            settings,
+            settings: settings.clone(),
             pedal_down: false,
-            deferred_offs: Vec::with_capacity(48),
+            channel_programs: [-1; 16],
+            deferred_offs: Vec::with_capacity(64),
             clicks: Vec::with_capacity(4),
             hall_reverb: HallReverb::new(sample_rate),
         };
@@ -319,20 +388,40 @@ impl Engine {
     }
 
     fn apply_settings(&mut self, settings: AudioSettings) {
-        self.settings = settings;
+        let mode_changed = self.settings.accomp_mode != settings.accomp_mode;
+        self.settings = settings.clone();
         let master = settings.master_volume.clamp(0.0, 2.0);
-        let reverb_cc = (settings.reverb.clamp(0.0, 1.0) * 127.0).round() as i32;
+        let reverb_cc = (settings.reverb.clamp(0.0, 1.0) * 90.0).round() as i32;
         match &mut self.backend {
             SynthBackend::SoundFont { synth, .. } => {
                 synth.set_master_volume(SOUNDFONT_BASE_VOLUME * master);
-                // Channel 0 (melody) & Channel 1 (accompaniment): Reverb (CC 91) + subtle Chorus (CC 93)
-                synth.process_midi_message(0, 0xB0, 91, reverb_cc);
-                synth.process_midi_message(1, 0xB0, 91, reverb_cc);
-                synth.process_midi_message(0, 0xB0, 93, 18);
-                synth.process_midi_message(1, 0xB0, 93, 18);
+                for ch in 0..16i32 {
+                    if ch == 9 {
+                        synth.process_midi_message(9, 0xB0, 91, reverb_cc / 3);
+                    } else {
+                        synth.process_midi_message(ch, 0xB0, 91, reverb_cc);
+                        synth.process_midi_message(ch, 0xB0, 93, 14);
+                    }
+                }
+                if mode_changed {
+                    self.channel_programs = [-1; 16];
+                }
             }
             SynthBackend::Builtin(piano) => {
                 piano.set_master_volume(master);
+            }
+        }
+    }
+
+    fn resolve_accomp_channel(channel: u8, is_drum: bool) -> i32 {
+        if is_drum || channel == 9 {
+            9
+        } else {
+            let ch = i32::from(channel % 16);
+            if ch == 0 {
+                1
+            } else {
+                ch
             }
         }
     }
@@ -350,25 +439,49 @@ impl Engine {
                 pitch,
                 velocity,
                 is_accomp,
+                channel,
+                program,
+                is_drum,
             } => {
                 let base_vel = velocity.clamp(1, 127);
+                let is_band = self.settings.accomp_mode != "piano";
                 if is_accomp {
-                    self.deferred_offs.retain(|(ch, p, _)| !(*ch == 1 && *p == pitch));
-                    let scaled = ((f32::from(base_vel) * self.settings.accomp_volume.clamp(0.0, 1.5)).round() as i32)
-                        .clamp(1, 127);
+                    if (is_drum || channel == 9) && !is_band {
+                        return;
+                    }
+                    let ch = Self::resolve_accomp_channel(channel, is_drum);
+                    self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
+                    let vol_scale = if ch == 9 {
+                        (self.settings.accomp_volume * 0.85).clamp(0.0, 1.2)
+                    } else {
+                        self.settings.accomp_volume.clamp(0.0, 1.5)
+                    };
+                    let scaled = ((f32::from(base_vel) * vol_scale).round() as i32).clamp(1, 127);
                     match &mut self.backend {
                         SynthBackend::SoundFont { synth, .. } => {
-                            synth.note_on(1, i32::from(pitch), scaled);
+                            if ch != 9 {
+                                let target_prog = if is_band { nearest_band_program(program) } else { 0 };
+                                if self.channel_programs[ch as usize] != target_prog {
+                                    synth.process_midi_message(ch, 0xC0, target_prog, 0);
+                                    self.channel_programs[ch as usize] = target_prog;
+                                }
+                            }
+                            synth.note_on(ch, i32::from(pitch), scaled);
                         }
                         SynthBackend::Builtin(piano) => {
-                            piano.note_on(pitch, scaled as u8);
+                            if ch != 9 {
+                                piano.note_on(pitch, scaled as u8);
+                            }
                         }
                     }
                 } else {
-                    // Re-triggering cancels any pending natural tail release for this pitch.
                     self.deferred_offs.retain(|(ch, p, _)| !(*ch == 0 && *p == pitch));
                     match &mut self.backend {
                         SynthBackend::SoundFont { synth, .. } => {
+                            if self.channel_programs[0] != 0 {
+                                synth.process_midi_message(0, 0xC0, 0, 0);
+                                self.channel_programs[0] = 0;
+                            }
                             synth.note_on(0, i32::from(pitch), i32::from(base_vel));
                         }
                         SynthBackend::Builtin(piano) => {
@@ -377,28 +490,59 @@ impl Engine {
                     }
                 }
             }
-            Msg::NoteOff { pitch, is_accomp } => {
-                let ch = if is_accomp { 1 } else { 0 };
-                let tail_ms = if is_accomp {
-                    self.settings.natural_tail_ms.max(600)
+            Msg::NoteOff {
+                pitch,
+                is_accomp,
+                channel,
+                is_drum,
+            } => {
+                if is_accomp {
+                    let ch = Self::resolve_accomp_channel(channel, is_drum);
+                    if ch == 9 {
+                        self.raw_note_off(9, pitch);
+                        return;
+                    }
+                    let prog = self.channel_programs[ch as usize];
+                    let is_sustained_inst = matches!(prog, 16 | 40 | 42 | 48 | 49 | 52 | 56 | 65 | 73 | 88 | 89);
+                    let tail_ms = if is_sustained_inst {
+                        180
+                    } else {
+                        self.settings.natural_tail_ms.min(650)
+                    };
+                    if !self.pedal_down && tail_ms > 0 {
+                        let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
+                        self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
+                        self.deferred_offs.push((ch, pitch, delay_frames));
+                    } else {
+                        self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
+                        self.raw_note_off(ch, pitch);
+                    }
                 } else {
-                    self.settings.natural_tail_ms
-                };
-                if !self.pedal_down && tail_ms > 0 {
-                    let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
-                    self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
-                    self.deferred_offs.push((ch, pitch, delay_frames));
-                } else {
-                    self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
-                    self.raw_note_off(ch, pitch);
+                    let tail_ms = self.settings.natural_tail_ms;
+                    if !self.pedal_down && tail_ms > 0 {
+                        let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
+                        self.deferred_offs.retain(|(c, p, _)| !(*c == 0 && *p == pitch));
+                        self.deferred_offs.push((0, pitch, delay_frames));
+                    } else {
+                        self.deferred_offs.retain(|(c, p, _)| !(*c == 0 && *p == pitch));
+                        self.raw_note_off(0, pitch);
+                    }
                 }
             }
             Msg::Pedal(down) => {
                 self.pedal_down = down;
                 match &mut self.backend {
                     SynthBackend::SoundFont { synth, .. } => {
-                        synth.process_midi_message(0, 0xB0, 64, if down { 127 } else { 0 });
-                        synth.process_midi_message(1, 0xB0, 64, if down { 127 } else { 0 });
+                        let val = if down { 127 } else { 0 };
+                        for ch in 0..16i32 {
+                            if ch == 9 {
+                                continue;
+                            }
+                            let prog = self.channel_programs[ch as usize];
+                            if ch == 0 || matches!(prog, -1 | 0 | 4 | 24 | 25 | 27 | 46) {
+                                synth.process_midi_message(ch, 0xB0, 64, val);
+                            }
+                        }
                     }
                     SynthBackend::Builtin(piano) => {
                         piano.set_pedal(down);
@@ -416,8 +560,11 @@ impl Engine {
                 self.pedal_down = false;
                 match &mut self.backend {
                     SynthBackend::SoundFont { synth, .. } => {
-                        synth.process_midi_message(0, 0xB0, 64, 0);
-                        synth.process_midi_message(1, 0xB0, 64, 0);
+                        for ch in 0..16i32 {
+                            if ch != 9 {
+                                synth.process_midi_message(ch, 0xB0, 64, 0);
+                            }
+                        }
                         synth.note_off_all(false);
                     }
                     SynthBackend::Builtin(piano) => {
@@ -493,7 +640,7 @@ impl Engine {
                     };
                     for (c, s) in frame.iter_mut().enumerate() {
                         let base = if c % 2 == 0 { rl } else { rr };
-                        *s = T::from_sample((base + click).clamp(-1.0, 1.0));
+                        *s = T::from_sample(soft_limit(base + click));
                     }
                 }
                 if has_clicks {
@@ -556,9 +703,12 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
             }
         }
     }
-    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_PIANO)) {
+    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_BAND)) {
         if let Some(backend) = soundfont_backend(&Arc::new(sf), sample_rate) {
-            return (Engine::new(backend, sample_rate), "音色：音乐厅大钢琴采样".to_string());
+            return (
+                Engine::new(backend, sample_rate),
+                "音色：音乐厅大钢琴 + 原曲乐队音源".to_string(),
+            );
         }
     }
     (

@@ -139,11 +139,25 @@ export const TopBar: React.FC<TopBarProps> = ({
       <button
         type="button"
         className={`ctrl-btn${autoAccomp ? ' active' : ''}`}
-        title="左手和弦由系统同步弹奏"
+        title="左手和弦/背景伴奏由系统同步弹奏"
         onClick={onToggleAutoAccomp}
       >
         <AccompIcon />
         <span>自动伴奏</span>
+      </button>
+
+      <button
+        type="button"
+        className={`ctrl-btn${audioSettings.accomp_mode === 'band' ? ' active' : ''}`}
+        title="一键切换原曲多乐器乐队伴奏（弦乐/吉他/贝斯/鼓组）或纯净钢琴伴奏"
+        onClick={() =>
+          onAudioSettingsChange({
+            ...audioSettings,
+            accomp_mode: audioSettings.accomp_mode === 'band' ? 'piano' : 'band',
+          })
+        }
+      >
+        <span>{audioSettings.accomp_mode === 'band' ? '原曲乐队' : '纯钢琴伴奏'}</span>
       </button>
 
       <button

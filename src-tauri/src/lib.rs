@@ -69,17 +69,33 @@ impl From<&StoredSong> for SongSummary {
 }
 
 #[tauri::command]
-fn note_on(state: State<'_, AppState>, pitch: u8, velocity: u8, is_accomp: bool) {
+fn note_on(
+    state: State<'_, AppState>,
+    pitch: u8,
+    velocity: u8,
+    is_accomp: bool,
+    channel: Option<u8>,
+    program: Option<u8>,
+    is_drum: Option<bool>,
+) {
     state.audio.send(Msg::NoteOn {
         pitch,
         velocity,
         is_accomp,
+        channel: channel.unwrap_or(if is_accomp { 1 } else { 0 }),
+        program: program.unwrap_or(0),
+        is_drum: is_drum.unwrap_or(false),
     });
 }
 
 #[tauri::command]
-fn note_off(state: State<'_, AppState>, pitch: u8, is_accomp: bool) {
-    state.audio.send(Msg::NoteOff { pitch, is_accomp });
+fn note_off(state: State<'_, AppState>, pitch: u8, is_accomp: bool, channel: Option<u8>, is_drum: Option<bool>) {
+    state.audio.send(Msg::NoteOff {
+        pitch,
+        is_accomp,
+        channel: channel.unwrap_or(if is_accomp { 1 } else { 0 }),
+        is_drum: is_drum.unwrap_or(false),
+    });
 }
 
 #[tauri::command]

@@ -19,16 +19,25 @@ export interface TrackInfo {
   note_count: number;
 }
 
+export interface TimelinePedalEvent {
+  time_ms: number;
+  down: boolean;
+}
+
 export interface TimelineNote {
   id: number;
   time_ms: number;
   duration_ms: number;
   beat: number;
   pitch: number;
+  sound_pitch?: number;
   original_pitch: number;
   velocity: number;
   role: NoteRole;
   is_black: boolean;
+  channel?: number;
+  program?: number;
+  is_drum?: boolean;
 }
 
 export interface TimelineMapped {
@@ -41,6 +50,8 @@ export interface TimelineMapped {
   folded: number;
   uses_black_keys: boolean;
   tracks: TrackInfo[];
+  pedal_events?: TimelinePedalEvent[];
+  has_band_instruments?: boolean;
 }
 
 export interface LoadedSong {
@@ -64,6 +75,7 @@ export interface AudioSettings {
   natural_tail_ms: number;
   master_volume: number;
   accomp_volume: number;
+  accomp_mode: 'band' | 'piano';
 }
 
 export interface TranscribeProgress {

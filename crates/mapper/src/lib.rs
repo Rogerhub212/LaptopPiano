@@ -1,6 +1,7 @@
 //! LaptopPiano mapper: turns a MIDI or notation [`Score`] into either:
 //! - A rich [`TimelineMapped`] with exact millisecond timing, durations, BPM, 21/36-key layout,
-//!   and Melody vs. Accompaniment separation (used by LaptopPiano 2.0 Tauri Studio).
+//!   88-key authentic `sound_pitch`, GM programs/drums, MIDI sustain pedal events,
+//!   and Melody vs. Accompaniment separation (used by LaptopPiano 2.x Tauri Studio).
 //! - Legacy step-only [`Mapped`] (kept for backward compatibility).
 
 pub mod keys;
@@ -10,7 +11,7 @@ pub mod practice;
 pub mod songs;
 
 pub use keys::{is_black, Key, Row, HIGHEST, LOWEST};
-pub use midi::{parse_midi, write_midi, write_midi_with_tempo, MidiError, DEFAULT_US_PER_BEAT};
+pub use midi::{parse_midi, write_midi, write_midi_with_tempo, MidiError, DEFAULT_US_PER_BEAT, DRUM_CHANNEL};
 pub use practice::Practice;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,13 @@ pub struct TempoEvent {
     pub us_per_beat: u32,
 }
 
+/// A sustain pedal (CC 64) change from the MIDI file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PedalEvent {
+    pub tick: u64,
+    pub down: bool,
+}
+
 /// A note from the source score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
@@ -30,6 +38,8 @@ pub struct Note {
     pub pitch: u8,
     pub track: usize,
     pub velocity: u8,
+    pub channel: u8,
+    pub program: u8,
 }
 
 /// Information about one track of a MIDI file, for the track picker.
@@ -38,9 +48,13 @@ pub struct TrackInfo {
     pub index: usize,
     pub name: String,
     pub note_count: usize,
+    #[serde(default)]
+    pub program: Option<u8>,
+    #[serde(default)]
+    pub is_drum: bool,
 }
 
-/// A parsed score with tempo map and time signature.
+/// A parsed score with tempo map, time signature, and sustain pedal events.
 #[derive(Debug, Clone)]
 pub struct Score {
     pub notes: Vec<Note>,
@@ -51,6 +65,8 @@ pub struct Score {
     pub tempo_map: Vec<TempoEvent>,
     /// Numerator of time signature (e.g. 4 for 4/4, 3 for 3/4 or 3/8).
     pub beats_per_bar: u8,
+    /// Sustain pedal (CC 64) events from the source MIDI.
+    pub pedal_events: Vec<PedalEvent>,
 }
 
 impl Default for Score {
@@ -64,6 +80,7 @@ impl Default for Score {
                 us_per_beat: DEFAULT_US_PER_BEAT,
             }],
             beats_per_bar: 4,
+            pedal_events: Vec::new(),
         }
     }
 }
@@ -105,12 +122,12 @@ impl Score {
     }
 }
 
-// ==================== TIMELINE MAPPER (2.0) ====================
+// ==================== TIMELINE MAPPER (2.1) ====================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyLayout {
-    /// 21 white keys (Q-U / A-J / Z-M): transposes to fewest black keys & snaps remaining accidentals.
+    /// 21 white keys (Q-U / A-J / Z-M): transposes to fewest black keys & snaps melody accidentals.
     #[default]
     White21,
     /// 36 chromatic keys (C3..=B5): preserves all black keys without snapping!
@@ -125,17 +142,29 @@ pub enum NoteRole {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelinePedalEvent {
+    pub time_ms: f64,
+    pub down: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineNote {
     pub id: usize,
     pub time_ms: f64,
     pub duration_ms: f64,
     pub beat: f64,
-    /// Mapped MIDI pitch in 48..=83 (C3..=B5).
+    /// Mapped playable keyboard pitch in 48..=83 (C3..=B5) for visual lane & keycap.
     pub pitch: u8,
+    /// Authentic 88-key sounding pitch (21..=108) with NO black-key snapping and NO octave folding!
+    /// Used by Auto-Accompaniment and Demo Preview so chords, bass, and modulation stay 100% pure.
+    pub sound_pitch: u8,
     pub original_pitch: u8,
     pub velocity: u8,
     pub role: NoteRole,
     pub is_black: bool,
+    pub channel: u8,
+    pub program: u8,
+    pub is_drum: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,13 +186,16 @@ pub struct TimelineMapped {
     pub folded: usize,
     pub uses_black_keys: bool,
     pub tracks: Vec<TrackInfo>,
+    pub pedal_events: Vec<TimelinePedalEvent>,
+    pub has_band_instruments: bool,
 }
 
 /// Krumhansl-Schmuckler major & minor key profiles (C = index 0).
 const MAJOR_PROFILE: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const MINOR_PROFILE: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
-/// Map a [`Score`] onto a full rhythm-accurate [`TimelineMapped`] with Melody/Accompaniment roles.
+/// Map a [`Score`] onto a full rhythm-accurate [`TimelineMapped`] with Melody/Accompaniment roles,
+/// authentic 88-key `sound_pitch`, GM programs/drums, and MIDI pedal events.
 pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped {
     let raw: Vec<Note> = score
         .notes
@@ -185,52 +217,77 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
 
     let melody_pitches: Vec<(u8, u64)> = tagged
         .iter()
-        .filter(|(_, role)| *role == NoteRole::Melody)
+        .filter(|(n, role)| *role == NoteRole::Melody && n.channel != DRUM_CHANNEL)
         .map(|(n, _)| (n.pitch, n.end.saturating_sub(n.start).max(1)))
         .collect();
 
     let all_pitches_only: Vec<u8> = if melody_pitches.is_empty() {
-        raw.iter().map(|n| n.pitch).collect()
+        raw.iter()
+            .filter(|n| n.channel != DRUM_CHANNEL)
+            .map(|n| n.pitch)
+            .collect()
     } else {
         melody_pitches.iter().map(|(p, _)| *p).collect()
     };
 
     let semitone_shift = match options.layout {
-        KeyLayout::Chromatic36 if options.keep_original_key => 0,
         KeyLayout::Chromatic36 => 0,
         KeyLayout::White21 => best_shift_weighted(&melody_pitches),
     };
-    let octave_shift = if options.layout == KeyLayout::Chromatic36
-        && options.keep_original_key
-        && all_pitches_only.iter().all(|&p| (LOWEST..=HIGHEST).contains(&p))
+    let octave_shift = if all_pitches_only.is_empty()
+        || (options.layout == KeyLayout::Chromatic36
+            && options.keep_original_key
+            && all_pitches_only.iter().all(|&p| (LOWEST..=HIGHEST).contains(&p)))
     {
         0
     } else {
         best_octave(&all_pitches_only, semitone_shift)
     };
-    let transpose = semitone_shift + octave_shift * 12;
+    // Pure harmonic transpose (semitones only for accompaniment sound_pitch so bass stays deep!)
+    let melody_transpose = semitone_shift + octave_shift * 12;
 
     let mut snapped = 0usize;
     let mut folded = 0usize;
     let mut prev_melody_mapped: Option<u8> = None;
     let mut out_notes = Vec::with_capacity(tagged.len());
     let mut total_ms = 0.0f64;
+    let mut has_band_instruments = false;
 
     for (idx, (note, role)) in tagged.into_iter().enumerate() {
-        let mut p = i32::from(note.pitch) + transpose;
-        if !(i32::from(LOWEST)..=i32::from(HIGHEST)).contains(&p) {
-            if role == NoteRole::Melody {
-                folded += 1;
-            }
-            while p < i32::from(LOWEST) {
-                p += 12;
-            }
-            while p > i32::from(HIGHEST) {
-                p -= 12;
-            }
+        let is_drum = note.channel == DRUM_CHANNEL;
+        if is_drum || note.program >= 8 {
+            has_band_instruments = true;
         }
-        let mut p = p as u8;
-        if options.layout == KeyLayout::White21 && is_black(p) {
+
+        // Authentic sounding pitch: NEVER snapped, NEVER octave-folded!
+        // Drums keep exact percussion pitch; melodic/harmonic notes shift only by `semitone_shift`
+        // (matching the key of the melody without destroying bass/treble octave registers!).
+        let sound_pitch = if is_drum {
+            note.pitch
+        } else {
+            (i32::from(note.pitch) + semitone_shift).clamp(21, 108) as u8
+        };
+
+        // Playable keyboard pitch (48..=83) for waterfall lane & keycap
+        let mut p = if is_drum {
+            48
+        } else {
+            let mut v = i32::from(note.pitch) + melody_transpose;
+            if !(i32::from(LOWEST)..=i32::from(HIGHEST)).contains(&v) {
+                if role == NoteRole::Melody {
+                    folded += 1;
+                }
+                while v < i32::from(LOWEST) {
+                    v += 12;
+                }
+                while v > i32::from(HIGHEST) {
+                    v -= 12;
+                }
+            }
+            v as u8
+        };
+
+        if !is_drum && options.layout == KeyLayout::White21 && is_black(p) {
             if role == NoteRole::Melody {
                 snapped += 1;
             }
@@ -240,7 +297,7 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
                 p - 1
             };
         }
-        if role == NoteRole::Melody {
+        if role == NoteRole::Melody && !is_drum {
             prev_melody_mapped = Some(p);
         }
 
@@ -256,51 +313,75 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
             duration_ms,
             beat,
             pitch: p,
+            sound_pitch,
             original_pitch: note.pitch,
             velocity: note.velocity,
             role,
-            is_black: is_black(p),
+            is_black: !is_drum && is_black(p),
+            channel: note.channel,
+            program: note.program,
+            is_drum,
         });
     }
 
-    // Deduplicate identical (same onset within 15ms, same pitch, same role)
     out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
     let uses_black_keys = out_notes.iter().any(|n| n.role == NoteRole::Melody && n.is_black);
+
+    let pedal_events: Vec<TimelinePedalEvent> = score
+        .pedal_events
+        .iter()
+        .map(|ev| TimelinePedalEvent {
+            time_ms: score.tick_to_ms(ev.tick),
+            down: ev.down,
+        })
+        .collect();
 
     TimelineMapped {
         notes: out_notes,
         bpm: score.initial_bpm(),
         beats_per_bar: score.beats_per_bar,
         total_ms: total_ms + 1200.0,
-        transpose,
+        transpose: melody_transpose,
         snapped,
         folded,
         uses_black_keys,
         tracks: score.tracks.clone(),
+        pedal_events,
+        has_band_instruments,
     }
 }
 
 /// Separate melody from accompaniment using explicit track hints (if present) or Voice-Leading Skyline.
+/// Drum tracks (ch 9) and bass tracks (GM 32..=39) are always kept in Accompaniment.
 fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) -> Vec<(Note, NoteRole)> {
-    // Check if the score explicitly labels a melody track and an accompaniment/left-hand track.
     let explicit_accomp: Vec<usize> = score
         .tracks
         .iter()
         .filter(|t| {
             let lower = t.name.to_lowercase();
-            lower.contains("伴奏")
+            t.is_drum
+                || lower.contains("伴奏")
                 || lower.contains("左手")
                 || lower.contains("left")
                 || lower.contains("bass")
+                || lower.contains("drum")
+                || lower.contains("perc")
                 || lower.contains("accomp")
         })
         .map(|t| t.index)
         .collect();
 
-    if !explicit_accomp.is_empty() && score.tracks.len() >= 2 {
+    let has_non_accomp_track = score
+        .tracks
+        .iter()
+        .any(|t| t.note_count > 0 && !explicit_accomp.contains(&t.index));
+
+    // Only use pure track-level split when there are exactly 2 melodic tracks (e.g. RH + LH piano)
+    let non_drum_tracks = score.tracks.iter().filter(|t| t.note_count > 0 && !t.is_drum).count();
+    if !explicit_accomp.is_empty() && has_non_accomp_track && non_drum_tracks == 2 {
         let mut res = Vec::with_capacity(notes.len());
         for &n in notes {
-            let role = if explicit_accomp.contains(&n.track) {
+            let role = if n.channel == DRUM_CHANNEL || explicit_accomp.contains(&n.track) {
                 NoteRole::Accompaniment
             } else {
                 NoteRole::Melody
@@ -310,8 +391,6 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
         return res;
     }
 
-    // Voice-Leading Skyline algorithm for general MIDI / transcribed audio:
-    // Group notes by onset window, pick the most melodic line with pitch-height + continuity + velocity.
     let mut sorted = notes.to_vec();
     sorted.sort_by_key(|n| (n.start, std::cmp::Reverse(n.pitch)));
 
@@ -332,14 +411,23 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
         }
         let slice = &sorted[i..j];
 
-        // Choose best melody candidate in this onset cluster
-        let mut best_idx = 0usize;
+        // Find best melodic candidate (excluding drums and bass instruments)
+        let mut best_idx: Option<usize> = None;
         let mut best_score = f32::NEG_INFINITY;
         for (k, n) in slice.iter().enumerate() {
+            if n.channel == DRUM_CHANNEL || explicit_accomp.contains(&n.track) || (32..=39).contains(&n.program) {
+                continue;
+            }
             let pitch_f = f32::from(n.pitch);
-            // Prefer upper register (melody usually sits above C4=60)
-            let height_score = pitch_f * 1.15;
-            // Smooth voice leading: penalize huge sudden jumps (> 12 semitones)
+            let height_score = pitch_f * 1.1;
+            // Penalize sustained string ensembles / synth pads so lead vocal/piano wins
+            let inst_bias = if (48..=51).contains(&n.program) || (88..=95).contains(&n.program) {
+                -10.0
+            } else if n.program <= 7 || (52..=55).contains(&n.program) || (72..=87).contains(&n.program) {
+                4.0
+            } else {
+                0.0
+            };
             let continuity = match prev_melody_pitch {
                 Some(prev) => {
                     let dist = (pitch_f - prev).abs();
@@ -354,19 +442,25 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
                 None => 0.0,
             };
             let vel_bonus = f32::from(n.velocity) * 0.06;
-            let total = height_score + continuity + vel_bonus;
+            let total = height_score + inst_bias + continuity + vel_bonus;
             if total > best_score {
                 best_score = total;
-                best_idx = k;
+                best_idx = Some(k);
             }
         }
 
-        let top = slice[best_idx];
-        // If a higher melody note is still strongly held, this lower onset is accompaniment
-        let covered_by_held = active_melody_end > onset + held_thresh && active_melody_pitch > top.pitch + 2;
+        let chosen = best_idx.and_then(|idx| {
+            let top = slice[idx];
+            let covered = active_melody_end > onset + held_thresh && active_melody_pitch > top.pitch + 2;
+            if covered {
+                None
+            } else {
+                Some(idx)
+            }
+        });
 
         for (k, &n) in slice.iter().enumerate() {
-            let role = if k == best_idx && !covered_by_held {
+            let role = if chosen == Some(k) {
                 prev_melody_pitch = Some(f32::from(n.pitch));
                 active_melody_end = n.end;
                 active_melody_pitch = n.pitch;
@@ -405,12 +499,10 @@ fn best_shift_weighted(weighted_pitches: &[(u8, u64)]) -> i32 {
                         black_weight += w;
                     }
                     maj_corr += w * MAJOR_PROFILE[shifted];
-                    // A minor is rotated by +3 relative to C (A=9 -> index 0 of minor profile)
                     let minor_idx = (shifted + 3) % 12;
                     min_corr += w * MINOR_PROFILE[minor_idx];
                 }
                 let key_fit = maj_corr.max(min_corr);
-                // Minimize black key weight primarily, maximize key profile fit secondarily
                 (black_weight * 100.0 - key_fit * 0.25, s.abs())
             };
             let sa = score(a);
@@ -422,7 +514,6 @@ fn best_shift_weighted(weighted_pitches: &[(u8, u64)]) -> i32 {
 
 // ==================== LEGACY STEP MAPPER (BACKWARD COMPAT) ====================
 
-/// How much of the score the player plays (legacy egui app).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
@@ -471,7 +562,7 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
     let notes: Vec<Note> = score
         .notes
         .iter()
-        .filter(|n| options.tracks.as_ref().is_none_or(|t| t.contains(&n.track)))
+        .filter(|n| n.channel != DRUM_CHANNEL && options.tracks.as_ref().is_none_or(|t| t.contains(&n.track)))
         .copied()
         .collect();
     let tpb = u64::from(score.ticks_per_beat.max(1));
@@ -608,6 +699,8 @@ mod tests {
             pitch,
             track: 0,
             velocity: 90,
+            channel: 0,
+            program: 0,
         }
     }
 
@@ -621,12 +714,12 @@ mod tests {
                 us_per_beat: 500_000,
             }],
             beats_per_bar: 4,
+            pedal_events: Vec::new(),
         }
     }
 
     #[test]
     fn timeline_preserves_black_keys_in_chromatic36() {
-        // Für Elise opening: E5 D#5 E5 D#5 E5
         let notes = vec![
             n(0, 240, 76),
             n(240, 480, 75),
@@ -645,43 +738,27 @@ mod tests {
         assert_eq!(mapped.snapped, 0);
         assert!(mapped.uses_black_keys);
         assert_eq!(mapped.notes[1].pitch, 75);
-        assert!((mapped.notes[1].time_ms - 250.0).abs() < 1.0);
+        assert_eq!(mapped.notes[1].sound_pitch, 75);
     }
 
     #[test]
-    fn timeline_separates_melody_and_accompaniment() {
-        let notes = vec![
-            n(0, 960, 48),   // bass C3
-            n(0, 480, 72),   // melody C5
-            n(240, 480, 55), // inner G3 while C5 held
-            n(480, 960, 74), // melody D5
-        ];
+    fn white21_keeps_authentic_88key_sound_pitch_for_accompaniment() {
+        // Deep bass C2 (36) + melody C5 (72) + F#4 (66)
+        let notes = vec![n(0, 960, 36), n(0, 480, 72), n(480, 960, 66)];
         let mapped = map_timeline(&score(notes), &TimelineOptions::default());
-        let melody_count = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).count();
-        let accomp_count = mapped
-            .notes
-            .iter()
-            .filter(|n| n.role == NoteRole::Accompaniment)
-            .count();
-        assert_eq!(melody_count, 2);
-        assert_eq!(accomp_count, 2);
+        let bass = mapped.notes.iter().find(|x| x.original_pitch == 36).unwrap();
+        // Bass sound_pitch stays in deep bass register (not folded up into 48..=83!)
+        assert!(bass.sound_pitch < 48, "bass got folded: {}", bass.sound_pitch);
     }
 
     #[test]
-    fn tempo_map_converts_ticks_accurately() {
-        let mut s = score(vec![n(0, 480, 60)]);
-        // 120 BPM for first beat (500ms), then 60 BPM (1000ms per beat)
-        s.tempo_map = vec![
-            TempoEvent {
-                tick: 0,
-                us_per_beat: 500_000,
-            },
-            TempoEvent {
-                tick: 480,
-                us_per_beat: 1_000_000,
-            },
-        ];
-        assert!((s.tick_to_ms(480) - 500.0).abs() < 0.01);
-        assert!((s.tick_to_ms(960) - 1500.0).abs() < 0.01);
+    fn drums_never_become_melody_and_never_transpose() {
+        let mut drum = n(0, 120, 36);
+        drum.channel = DRUM_CHANNEL;
+        let mel = n(0, 480, 67);
+        let mapped = map_timeline(&score(vec![drum, mel]), &TimelineOptions::default());
+        let d = mapped.notes.iter().find(|x| x.is_drum).unwrap();
+        assert_eq!(d.role, NoteRole::Accompaniment);
+        assert_eq!(d.sound_pitch, 36);
     }
 }

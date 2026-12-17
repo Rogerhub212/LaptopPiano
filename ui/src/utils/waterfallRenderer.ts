@@ -195,6 +195,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   ctx.textBaseline = 'middle';
 
   for (const n of notes) {
+    if (n.is_drum) continue;
     const isAccompBar = n.role === 'accompaniment' && autoAccomp;
     if (isAccompBar && !showAccompBars) continue;
 

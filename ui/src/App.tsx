@@ -42,6 +42,7 @@ function extOf(path: string): string {
 
 interface PlaybackEngineState {
   notes: RuntimeNote[];
+  pedalEvents: { time: number; down: boolean; fired: boolean }[];
   totalTime: number;
   bpm: number;
   beatsPerBar: number;
@@ -97,10 +98,11 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
-    reverb: 0.52,
+    reverb: 0.48,
     natural_tail_ms: 1100,
-    master_volume: 0.9,
-    accomp_volume: 0.6,
+    master_volume: 0.95,
+    accomp_volume: 0.68,
+    accomp_mode: 'band',
   });
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -119,6 +121,7 @@ export const App: React.FC = () => {
 
   const engineRef = useRef<PlaybackEngineState>({
     notes: [],
+    pedalEvents: [],
     totalTime: 10,
     bpm: 90,
     beatsPerBar: 4,
@@ -220,6 +223,9 @@ export const App: React.FC = () => {
         n.hit = false;
         n.autoPlayed = false;
       });
+      eng.pedalEvents.forEach((p) => {
+        p.fired = false;
+      });
       eng.playing = autoPlay;
       setCombo(0);
       setPlaying(autoPlay);
@@ -253,6 +259,11 @@ export const App: React.FC = () => {
 
         const eng = engineRef.current;
         eng.notes = runtimeNotes;
+        eng.pedalEvents = (loaded.timeline.pedal_events ?? []).map((ev) => ({
+          time: PREROLL_SEC + ev.time_ms / 1000,
+          down: ev.down,
+          fired: false,
+        }));
         eng.totalTime = totalSec;
         eng.bpm = loaded.timeline.bpm || 90;
         eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
@@ -677,7 +688,20 @@ export const App: React.FC = () => {
             }
           }
 
-          // Auto-Accompaniment & Demo mode playback
+          // Fire authentic MIDI sustain pedal events during Demo or Auto-Pedal mode
+          if ((eng.mode === 'demo' || eng.autoPedal) && eng.pedalEvents.length > 0) {
+            for (const pev of eng.pedalEvents) {
+              if (pev.fired) continue;
+              if (pev.time <= eng.time) {
+                pev.fired = true;
+                setPedal(pev.down);
+              } else {
+                break;
+              }
+            }
+          }
+
+          // Auto-Accompaniment & Demo mode playback (uses 100% authentic 88-key sound_pitch + GM instruments + real dynamics!)
           for (const n of eng.notes) {
             if (n.autoPlayed) continue;
             const shouldAuto =
@@ -685,24 +709,25 @@ export const App: React.FC = () => {
               (eng.autoAccomp && n.role === 'accompaniment');
             if (shouldAuto && n.time <= eng.time && n.time >= prevTime - 0.08) {
               n.autoPlayed = true;
-              const p = effectivePitch(n.pitch, eng.layout);
+              const visualPitch = effectivePitch(n.pitch, eng.layout);
+              const soundPitch = n.sound_pitch ?? visualPitch;
               const isAcc = n.role === 'accompaniment';
-              const vel = isAcc
-                ? Math.min(0.75, n.velocity || 0.62)
-                : Math.max(0.45, n.velocity || 0.85);
-              backend.noteOn(p, vel, isAcc);
+              const rawVel = n.velocity > 0 ? n.velocity : isAcc ? 72 : 96;
+              // Preserve true MIDI dynamics (0..127), only gently taming ultra-loud hits
+              const vel = rawVel <= 1.0 ? Math.round(rawVel * 127) : Math.min(127, Math.max(12, rawVel));
+              backend.noteOn(soundPitch, vel, isAcc, n.channel, n.program, n.is_drum);
 
-              const keyEl = keyElementsRef.current.get(p);
+              const keyEl = !n.is_drum ? keyElementsRef.current.get(visualPitch) : undefined;
               if (keyEl && !isAcc) {
                 keyEl.classList.add('pressed');
-                spawnBeam(p);
+                spawnBeam(visualPitch);
               }
 
-              const releaseMs = Math.max(110, (n.dur / eng.speed) * 1000 * 0.9);
+              const releaseMs = Math.max(95, (n.dur / eng.speed) * 1000 * 0.94);
               const timerId = window.setTimeout(() => {
                 eng.autoTimers.delete(timerId);
-                backend.noteOff(p, isAcc);
-                if (keyEl && !isAcc && !eng.pressedPitches.has(p)) {
+                backend.noteOff(soundPitch, isAcc, n.channel, n.is_drum);
+                if (keyEl && !isAcc && !eng.pressedPitches.has(visualPitch)) {
                   keyEl.classList.remove('pressed');
                 }
               }, releaseMs);
@@ -773,14 +798,14 @@ export const App: React.FC = () => {
       });
       prevTargetPitchesRef.current = nextTargets;
 
-      // Live sustain pedal cue + optional Auto-Pedal per measure (diffed, zero React churn!)
+      // Live sustain pedal cue + optional Auto-Pedal per measure (when MIDI has no explicit CC 64)
       const nextPedalCue = eng.playing
         ? getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar)
         : 'idle';
       if (nextPedalCue !== prevPedalCueRef.current) {
         prevPedalCueRef.current = nextPedalCue;
         setPedalCue(nextPedalCue);
-        if (eng.autoPedal || eng.mode === 'demo') {
+        if ((eng.autoPedal || eng.mode === 'demo') && eng.pedalEvents.length === 0) {
           setPedal(nextPedalCue === 'hold');
         }
       }
@@ -869,6 +894,9 @@ export const App: React.FC = () => {
     eng.notes.forEach((n) => {
       n.hit = n.time < eng.time;
       n.autoPlayed = n.time < eng.time;
+    });
+    eng.pedalEvents.forEach((p) => {
+      p.fired = p.time < eng.time;
     });
   };
 

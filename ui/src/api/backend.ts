@@ -27,23 +27,44 @@ const webAudio = new WebPianoAudio();
 export const backend = {
   isTauri: isTauriRuntime,
 
-  noteOn(pitch: number, velocity: number, isAccomp: boolean): void {
+  noteOn(
+    pitch: number,
+    velocity: number,
+    isAccomp: boolean,
+    channel?: number,
+    program?: number,
+    isDrum?: boolean,
+  ): void {
     if (isTauriRuntime()) {
       const velU8 =
         velocity <= 1.0
           ? Math.max(1, Math.min(127, Math.round(velocity * 127)))
           : Math.max(1, Math.min(127, Math.round(velocity)));
-      void invoke('note_on', { pitch, velocity: velU8, isAccomp });
+      void invoke('note_on', {
+        pitch,
+        velocity: velU8,
+        isAccomp,
+        channel: channel ?? (isAccomp ? 1 : 0),
+        program: program ?? 0,
+        isDrum: isDrum ?? false,
+      });
     } else {
+      if (isDrum) return;
       const velNorm = velocity > 1.0 ? Math.min(1, velocity / 127) : velocity;
       webAudio.noteOn(pitch, velNorm, isAccomp);
     }
   },
 
-  noteOff(pitch: number, isAccomp: boolean): void {
+  noteOff(pitch: number, isAccomp: boolean, channel?: number, isDrum?: boolean): void {
     if (isTauriRuntime()) {
-      void invoke('note_off', { pitch, isAccomp });
+      void invoke('note_off', {
+        pitch,
+        isAccomp,
+        channel: channel ?? (isAccomp ? 1 : 0),
+        isDrum: isDrum ?? false,
+      });
     } else {
+      if (isDrum) return;
       webAudio.noteOff(pitch, isAccomp);
     }
   },

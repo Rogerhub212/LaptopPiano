@@ -70,6 +70,8 @@ fn parse_voice(text: &str, track: usize, velocity: u8) -> Result<Vec<Note>, Stri
                 pitch,
                 track,
                 velocity,
+                channel: if track == 0 { 0 } else { 1 },
+                program: 0,
             });
         }
         cursor_ticks += dur_ticks;
@@ -91,6 +93,8 @@ pub fn parse_song(melody: &str, accompaniment: &str, bpm: f32, beats_per_bar: u8
         index: 0,
         name: "主旋律".into(),
         note_count: melody_count,
+        program: Some(0),
+        is_drum: false,
     }];
 
     if !accompaniment.trim().is_empty() {
@@ -101,6 +105,8 @@ pub fn parse_song(melody: &str, accompaniment: &str, bpm: f32, beats_per_bar: u8
             index: 1,
             name: "左手伴奏".into(),
             note_count: acc_count,
+            program: Some(0),
+            is_drum: false,
         });
     }
 
@@ -112,6 +118,7 @@ pub fn parse_song(melody: &str, accompaniment: &str, bpm: f32, beats_per_bar: u8
         ticks_per_beat: TICKS_PER_BEAT,
         tempo_map: vec![TempoEvent { tick: 0, us_per_beat }],
         beats_per_bar,
+        pedal_events: Vec::new(),
     })
 }
 
