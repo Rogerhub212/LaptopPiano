@@ -1,12 +1,14 @@
 import {
   ALL_KEYS_BY_PITCH,
+  FLOW_KEYS,
   PREROLL_SEC,
   WHITE_KEYS,
   effectivePitch,
+  pitchToName,
   smartDisplayKeys,
   zoneColor,
 } from '../constants/keyboard';
-import type { BeamEffect, LayoutMode, RuntimeNote } from '../types/music';
+import type { BeamEffect, HarmonyMode, LayoutMode, RuntimeNote } from '../types/music';
 
 export interface LaneGeometry {
   x: number;
@@ -21,6 +23,28 @@ const ZONE_ACCENTS: Record<'low' | 'mid' | 'high', string> = {
   mid: '#d6a957',
   high: '#d28a7c',
 };
+
+/** Geometry for 8-key Flow mode (`A S D F | J K L ;`), centered cleanly with a subtle hand split. */
+export function flowLaneXAndW(lane: number, width: number): LaneGeometry {
+  const safeLane = Math.max(0, Math.min(7, lane));
+  const maxDeckW = Math.min(width - 44, 780);
+  const startX = (width - maxDeckW) * 0.5;
+  const centerGap = 24;
+  const keyGap = 8;
+  const keyW = (maxDeckW - centerGap - keyGap * 6) / 8;
+  const x =
+    safeLane < 4
+      ? startX + safeLane * (keyW + keyGap)
+      : startX + 4 * keyW + 3 * keyGap + centerGap + (safeLane - 4) * (keyW + keyGap);
+  const zone: 'low' | 'mid' | 'high' = safeLane < 4 ? 'low' : 'mid';
+  return {
+    x,
+    w: keyW,
+    color: safeLane < 4 ? '#6d9dc5' : '#d6a957',
+    zone,
+    isBlack: false,
+  };
+}
 
 export function laneXAndW(pitch: number, width: number): LaneGeometry {
   const pad = 22;
@@ -67,7 +91,6 @@ function traceRoundRect(
 
 export type PedalCueState = 'idle' | 'hold' | 'lift';
 
-/** Compute whether the current playback moment should hold or briefly lift the sustain pedal. */
 export function getPedalCueAt(
   time: number,
   totalTime: number,
@@ -94,6 +117,7 @@ export interface DrawWaterfallParams {
   notes: RuntimeNote[];
   beams: BeamEffect[];
   layout: LayoutMode;
+  harmonyMode: HarmonyMode;
   autoAccomp: boolean;
   showAccompBars: boolean;
   ergoOverlap: boolean;
@@ -117,6 +141,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     notes,
     beams,
     layout,
+    harmonyMode,
     autoAccomp,
     showAccompBars,
     ergoOverlap,
@@ -126,14 +151,29 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
 
   if (w <= 0 || h <= 0) return;
 
-  // 1. Pure, calm obsidian velvet canvas — ZERO horizontal stripes & ZERO vertical grid clutter!
+  // 1. Pure obsidian velvet stage — zero background clutter
   ctx.clearRect(0, 0, w, h);
 
   const hitY = h - 4;
   const pxPerSec = (hitY - 14) / lookahead;
   const pad = 22;
 
-  // 2. Minimalist Left-Edge Sustain Pedal Ribbon (shows exactly when to press/lift Spacebar)
+  // Subtle center hand-divider hairline in 8-key Flow mode
+  if (layout === 'flow') {
+    const cx = Math.round(w * 0.5) + 0.5;
+    const divGrad = ctx.createLinearGradient(0, 48, 0, hitY);
+    divGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    divGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.055)');
+    divGrad.addColorStop(1, 'rgba(214, 169, 87, 0.16)');
+    ctx.strokeStyle = divGrad;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, 48);
+    ctx.lineTo(cx, hitY);
+    ctx.stroke();
+  }
+
+  // 2. Left-Edge Minimalist Sustain Pedal Ribbon
   const safeBpm = Math.max(20, bpm || 90);
   const safeBeatsPerBar = Math.max(1, beatsPerBar || 4);
   const barSec = (60 / safeBpm) * safeBeatsPerBar;
@@ -162,14 +202,13 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     ctx.fill();
   }
 
-  // Tiny "Ped" label at bottom-left next to hit line
   ctx.fillStyle = pedalDown ? 'rgba(226, 184, 98, 0.9)' : 'rgba(140, 146, 162, 0.45)';
   ctx.font = '600 9px "Inter", -apple-system, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'bottom';
   ctx.fillText('PED', 4, hitY - 4);
 
-  // 3. Soft warm-champagne upward shimmer when keys are struck (restrained, zero neon)
+  // 3. Soft warm-champagne upward shimmer on key strike
   for (let i = beams.length - 1; i >= 0; i--) {
     const b = beams[i];
     b.life -= dt * 2.1;
@@ -178,15 +217,15 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       continue;
     }
     const ease = b.life * b.life;
-    const beamH = 120;
+    const beamH = 128;
     const g = ctx.createLinearGradient(0, hitY, 0, hitY - beamH);
-    g.addColorStop(0, `rgba(232, 206, 152, ${(0.22 * ease).toFixed(3)})`);
+    g.addColorStop(0, `rgba(232, 206, 152, ${(0.24 * ease).toFixed(3)})`);
     g.addColorStop(1, 'rgba(232, 206, 152, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(b.x, hitY - beamH, b.w, beamH);
   }
 
-  // 4. Sculpted Ivory & Ebony Piano-Key Tiles (matching the exact aesthetic of the piano keyboard below!)
+  // 4. Sculpted Ivory & Ebony Tiles
   let prevMelPitch: number | null = lastMelodyPitch;
   let prevMelTime = -Infinity;
   let prevPromotedErgo = false;
@@ -196,14 +235,14 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
 
   for (const n of notes) {
     if (n.is_drum) continue;
-    const isAccompBar = n.role === 'accompaniment' && autoAccomp;
-    if (isAccompBar && !showAccompBars) continue;
+    const isAccompBar = n.role === 'accompaniment' && (autoAccomp || layout === 'flow');
+    if (isAccompBar && (!showAccompBars || layout === 'flow')) continue;
 
     const endT = n.time + n.dur;
     const p = effectivePitch(n.pitch, layout);
 
     if (endT < time - 0.12 || n.time > time + lookahead) {
-      if (n.role === 'melody' && n.time < time) {
+      if (n.role === 'melody' && n.time < time && layout !== 'flow') {
         const samePhrase = n.time - prevMelTime <= PHRASE_GAP_SEC;
         const decision = smartDisplayKeys(
           p,
@@ -219,15 +258,15 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       continue;
     }
 
-    const lane = laneXAndW(p, w);
+    const flowIdx = n.flow_lane ?? 3;
+    const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w) : laneXAndW(p, w);
     const yBottom = hitY - (n.time - time) * pxPerSec;
     const yTop = hitY - (endT - time) * pxPerSec;
-    const barH = Math.max(22, yBottom - yTop - 6);
+    const barH = Math.max(layout === 'flow' ? 28 : 22, yBottom - yTop - 6);
     const drawY = yBottom - barH;
-    const radius = Math.min(6, lane.w * 0.22, barH * 0.35);
+    const radius = Math.min(layout === 'flow' ? 8 : 6, lane.w * 0.22, barH * 0.35);
 
     if (isAccompBar) {
-      // Ultra-minimalist smoked-silver sliver for auto-accompaniment
       const aw = Math.max(6, lane.w * 0.48);
       const ax = lane.x + (lane.w - aw) * 0.5;
       ctx.globalAlpha = n.hit ? 0.1 : 0.6;
@@ -244,8 +283,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     const isImminent = n.time <= time + 0.16 && !n.hit;
     ctx.globalAlpha = n.hit ? 0.18 : 1;
 
-    if (lane.isBlack) {
-      // Matte Ebony Tile (echoes the black piano keys!)
+    if (layout !== 'flow' && lane.isBlack) {
       if (isImminent) {
         traceRoundRect(ctx, lane.x - 3, drawY - 2, lane.w + 6, barH + 4, radius + 2);
         ctx.fillStyle = 'rgba(214, 169, 87, 0.22)';
@@ -262,10 +300,10 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.lineWidth = isImminent ? 1.2 : 0.9;
       ctx.stroke();
     } else {
-      // Sculpted Satin-Ivory Tile (matches the white piano keys below!)
+      // Sculpted Satin-Ivory Tile (shared luxury language with the piano keys below!)
       if (isImminent) {
         traceRoundRect(ctx, lane.x - 3, drawY - 2, lane.w + 6, barH + 4, radius + 2);
-        ctx.fillStyle = 'rgba(226, 184, 98, 0.24)';
+        ctx.fillStyle = 'rgba(226, 184, 98, 0.25)';
         ctx.fill();
       }
       const ig = ctx.createLinearGradient(0, drawY, 0, drawY + barH);
@@ -274,7 +312,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
         ig.addColorStop(0.65, '#f2dfa8');
         ig.addColorStop(1, '#e5c174');
       } else {
-        ig.addColorStop(0, '#eef0f4');
+        ig.addColorStop(0, '#f0f2f6');
         ig.addColorStop(0.72, '#e2e5ec');
         ig.addColorStop(1, '#cfd4df');
       }
@@ -286,20 +324,38 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
       ctx.fillRect(lane.x + radius * 0.6, drawY + 0.8, Math.max(0, lane.w - radius * 1.2), 1.2);
 
-      // Minimalist 2.5px octave accent hairline at the top (clean low/mid/high cue without rainbow clutter)
+      // Minimalist 2.5px hand/octave accent hairline at the top
       ctx.fillStyle = ZONE_ACCENTS[lane.zone];
-      ctx.fillRect(lane.x + 5, drawY + 3, Math.max(6, lane.w - 10), 2.5);
+      ctx.fillRect(lane.x + 6, drawY + 3.5, Math.max(6, lane.w - 12), 2.5);
 
-      // Crisp refined border
+      // Subtle harmony shimmer dot when Smart Harmony is active for this note
+      if (harmonyMode !== 'off' && (n.harmony_pitches?.length ?? 0) > 0 && barH >= 28) {
+        ctx.fillStyle = 'rgba(182, 134, 48, 0.55)';
+        ctx.beginPath();
+        ctx.arc(lane.x + lane.w - 8, drawY + 11, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       traceRoundRect(ctx, lane.x + 0.5, drawY + 0.5, lane.w - 1, barH - 1, radius);
-      ctx.strokeStyle = isImminent ? 'rgba(214, 169, 87, 0.9)' : 'rgba(255, 255, 255, 0.32)';
-      ctx.lineWidth = isImminent ? 1.15 : 0.8;
+      ctx.strokeStyle = isImminent ? 'rgba(214, 169, 87, 0.92)' : 'rgba(255, 255, 255, 0.34)';
+      ctx.lineWidth = isImminent ? 1.2 : 0.85;
       ctx.stroke();
     }
 
-    // Direct clean engraved typography (NO clunky dark pill box!)
+    // Direct clean engraved typography
     let promoted = prevPromotedErgo;
-    if (barH >= 20) {
+    if (layout === 'flow') {
+      const cx = lane.x + lane.w * 0.5;
+      const keyLbl = FLOW_KEYS[flowIdx]?.label ?? 'A';
+      if (barH >= 42) {
+        ctx.fillStyle = 'rgba(24, 26, 34, 0.42)';
+        ctx.font = '500 9.5px "Inter", -apple-system, sans-serif';
+        ctx.fillText(pitchToName(n.sound_pitch ?? n.pitch), cx, drawY + barH - 27);
+      }
+      ctx.fillStyle = '#181a22';
+      ctx.font = '700 14px "Inter", -apple-system, sans-serif';
+      ctx.fillText(keyLbl, cx, drawY + barH - 13);
+    } else if (barH >= 20) {
       const samePhrase = n.time - prevMelTime <= PHRASE_GAP_SEC;
       const { primary, secondary, promotedErgo } = smartDisplayKeys(
         p,
@@ -341,17 +397,17 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     }
   }
 
-  // 5. Soft top obsidian fade-in so notes enter smoothly from the dark
+  // 5. Soft top obsidian fade-in
   const topFade = ctx.createLinearGradient(0, 0, 0, 72);
   topFade.addColorStop(0, 'rgba(8, 9, 12, 0.94)');
   topFade.addColorStop(1, 'rgba(8, 9, 12, 0)');
   ctx.fillStyle = topFade;
   ctx.fillRect(0, 0, w, 72);
 
-  // 6. Whisper-subtle champagne hairline right above the red piano felt
+  // 6. Whisper-subtle champagne hairline right above the felt strip
   const lineGrad = ctx.createLinearGradient(pad, 0, w - pad, 0);
   lineGrad.addColorStop(0, 'rgba(214,169,87,0)');
-  lineGrad.addColorStop(0.5, 'rgba(214,169,87,0.38)');
+  lineGrad.addColorStop(0.5, 'rgba(214,169,87,0.42)');
   lineGrad.addColorStop(1, 'rgba(214,169,87,0)');
   ctx.fillStyle = lineGrad;
   ctx.fillRect(pad, hitY - 1, w - pad * 2, 1);

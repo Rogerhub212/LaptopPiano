@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AudioSettings, LayoutMode, PlayMode, TrackInfo } from '../types/music';
+import type { AudioSettings, HarmonyMode, LayoutMode, PlayMode, TrackInfo } from '../types/music';
 import {
   AccompIcon,
   BrandNoteIcon,
@@ -27,7 +27,9 @@ interface TopBarProps {
   audioSettings: AudioSettings;
   onAudioSettingsChange: (next: AudioSettings) => void;
   layout: LayoutMode;
-  onToggleLayout: () => void;
+  onLayoutChange: (layout: LayoutMode) => void;
+  harmonyMode: HarmonyMode;
+  onHarmonyModeChange: (mode: HarmonyMode) => void;
   ergoOverlap: boolean;
   onToggleErgoOverlap: () => void;
   showAccompBars: boolean;
@@ -65,7 +67,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   audioSettings,
   onAudioSettingsChange,
   layout,
-  onToggleLayout,
+  onLayoutChange,
+  harmonyMode,
+  onHarmonyModeChange,
   ergoOverlap,
   onToggleErgoOverlap,
   showAccompBars,
@@ -135,6 +139,40 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="spacer" />
+
+      <button
+        type="button"
+        className={`ctrl-btn${layout === 'flow' ? ' active' : ''}`}
+        title="点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声"
+        onClick={() => {
+          const next: LayoutMode =
+            layout === 'flow' ? '21' : layout === '21' ? '36' : 'flow';
+          onLayoutChange(next);
+        }}
+      >
+        <span>
+          {layout === 'flow' ? '顺手 8 键' : layout === '36' ? '36 键原声' : '21 键入门'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className={`ctrl-btn${harmonyMode !== 'off' ? ' active' : ''}`}
+        title="智能合音：按下主旋律时自动叠柔和协和和音，点击切换 关闭 / 柔和 / 丰满八度"
+        onClick={() => {
+          const next: HarmonyMode =
+            harmonyMode === 'soft' ? 'rich' : harmonyMode === 'rich' ? 'off' : 'soft';
+          onHarmonyModeChange(next);
+        }}
+      >
+        <span>
+          {harmonyMode === 'rich'
+            ? '合音：丰满'
+            : harmonyMode === 'soft'
+              ? '合音：柔和'
+              : '合音：关'}
+        </span>
+      </button>
 
       <button
         type="button"
@@ -277,18 +315,48 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-divider" />
 
-            <div className="pop-toggle">
-              <div>
-                36 键原声（含黑键）
-                <small>关闭时为 21 键纯白键；开启后按 Shift+白键 弹黑键</small>
+            <div className="pop-row">
+              <div className="pop-head">
+                <span>键位布局</span>
+                <strong>
+                  {layout === 'flow'
+                    ? '顺手律动 8 键'
+                    : layout === '36'
+                      ? '36 键原声'
+                      : '21 键入门'}
+                </strong>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={layout === '36'}
-                className={`switch${layout === '36' ? ' on' : ''}`}
-                onClick={onToggleLayout}
-              />
+              <select
+                className="pop-select"
+                value={layout}
+                onChange={(e) => onLayoutChange(e.target.value as LayoutMode)}
+              >
+                <option value="flow">顺手律动 8 键（ASDF · JKL; 肌肉记忆 + 100% 原音）</option>
+                <option value="21">21 键入门（Q–U / A–J / Z–M 纯白键）</option>
+                <option value="36">36 键原声（含黑键 Shift+白键）</option>
+              </select>
+            </div>
+
+            <div className="pop-row">
+              <div className="pop-head">
+                <span>智能合音（和声润色）</span>
+                <strong>
+                  {harmonyMode === 'rich'
+                    ? '丰满八度'
+                    : harmonyMode === 'soft'
+                      ? '柔和三度/六度'
+                      : '关闭'}
+                </strong>
+              </div>
+              <select
+                className="pop-select"
+                value={harmonyMode}
+                onChange={(e) => onHarmonyModeChange(e.target.value as HarmonyMode)}
+              >
+                <option value="soft">柔和和音（主旋律自动叠柔和协和三/六度，推荐）</option>
+                <option value="rich">丰满八度（叠柔和三/六度 + 温暖低八度，音乐厅感）</option>
+                <option value="off">关闭合音（纯单音旋律）</option>
+              </select>
             </div>
 
             <div className="pop-toggle">

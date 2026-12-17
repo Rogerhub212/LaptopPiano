@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BLACK_KEYS, WHITE_KEYS } from '../constants/keyboard';
+import { BLACK_KEYS, FLOW_KEYS, WHITE_KEYS } from '../constants/keyboard';
 import type { LayoutMode } from '../types/music';
 
 interface PianoDeckProps {
@@ -7,9 +7,13 @@ interface PianoDeckProps {
   ergoOverlap: boolean;
   usedBlackPitches: Set<number>;
   keyElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
+  flowElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
   onPressPitch: (pitch: number) => void;
   onReleasePitch: (pitch: number) => void;
   isPitchPressed: (pitch: number) => boolean;
+  onPressFlowLane: (lane: number) => void;
+  onReleaseFlowLane: (lane: number) => void;
+  isFlowLanePressed: (lane: number) => boolean;
 }
 
 export const PianoDeck: React.FC<PianoDeckProps> = ({
@@ -17,25 +21,85 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   ergoOverlap,
   usedBlackPitches,
   keyElementsRef,
+  flowElementsRef,
   onPressPitch,
   onReleasePitch,
   isPitchPressed,
+  onPressFlowLane,
+  onReleaseFlowLane,
+  isFlowLanePressed,
 }) => {
-  // Keep ref map clean on unmount
   useEffect(() => {
     const map = keyElementsRef.current;
+    const fmap = flowElementsRef.current;
     return () => {
       map.clear();
+      fmap.clear();
     };
-  }, [keyElementsRef]);
+  }, [keyElementsRef, flowElementsRef]);
 
   const registerKey = (pitch: number) => (el: HTMLDivElement | null) => {
-    if (el) {
-      keyElementsRef.current.set(pitch, el);
-    } else {
-      keyElementsRef.current.delete(pitch);
-    }
+    if (el) keyElementsRef.current.set(pitch, el);
+    else keyElementsRef.current.delete(pitch);
   };
+
+  const registerFlow = (lane: number) => (el: HTMLDivElement | null) => {
+    if (el) flowElementsRef.current.set(lane, el);
+    else flowElementsRef.current.delete(lane);
+  };
+
+  if (layout === 'flow') {
+    const leftKeys = FLOW_KEYS.slice(0, 4);
+    const rightKeys = FLOW_KEYS.slice(4, 8);
+    return (
+      <div className="piano-deck">
+        <div className="felt-strip flow-felt" />
+        <div className="flow-deck">
+          <div className="flow-hand">
+            {leftKeys.map((fk) => (
+              <div
+                key={fk.lane}
+                ref={registerFlow(fk.lane)}
+                className="wkey flow-key zone-low"
+                data-lane={fk.lane}
+                onMouseDown={() => onPressFlowLane(fk.lane)}
+                onMouseUp={() => onReleaseFlowLane(fk.lane)}
+                onMouseLeave={() => {
+                  if (isFlowLanePressed(fk.lane)) onReleaseFlowLane(fk.lane);
+                }}
+              >
+                <div className="zone-dot-key" />
+                <div className="flow-cap">{fk.label}</div>
+                <div className="flow-hand-tag">左手</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flow-split-gap" />
+
+          <div className="flow-hand">
+            {rightKeys.map((fk) => (
+              <div
+                key={fk.lane}
+                ref={registerFlow(fk.lane)}
+                className="wkey flow-key zone-mid"
+                data-lane={fk.lane}
+                onMouseDown={() => onPressFlowLane(fk.lane)}
+                onMouseUp={() => onReleaseFlowLane(fk.lane)}
+                onMouseLeave={() => {
+                  if (isFlowLanePressed(fk.lane)) onReleaseFlowLane(fk.lane);
+                }}
+              >
+                <div className="zone-dot-key" />
+                <div className="flow-cap">{fk.label}</div>
+                <div className="flow-hand-tag">右手</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="piano-deck">

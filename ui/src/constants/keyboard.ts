@@ -33,6 +33,43 @@ export interface KeyPitchInfo {
 
 export const PREROLL_SEC = 1.6;
 
+export interface FlowKeyDef {
+  lane: number;
+  key: string;
+  label: string;
+  hand: 'left' | 'right';
+}
+
+export const FLOW_KEYS: FlowKeyDef[] = [
+  { lane: 0, key: 'a', label: 'A', hand: 'left' },
+  { lane: 1, key: 's', label: 'S', hand: 'left' },
+  { lane: 2, key: 'd', label: 'D', hand: 'left' },
+  { lane: 3, key: 'f', label: 'F', hand: 'left' },
+  { lane: 4, key: 'j', label: 'J', hand: 'right' },
+  { lane: 5, key: 'k', label: 'K', hand: 'right' },
+  { lane: 6, key: 'l', label: 'L', hand: 'right' },
+  { lane: 7, key: ';', label: ';', hand: 'right' },
+];
+
+export const KEY_TO_FLOW_LANE = new Map<string, number>(
+  FLOW_KEYS.map((k) => [k.key, k.lane]),
+);
+
+const NOTE_LABELS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+export function pitchToName(pitch: number): string {
+  const oct = Math.floor(pitch / 12) - 1;
+  return `${NOTE_LABELS[((pitch % 12) + 12) % 12]}${oct}`;
+}
+
+const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11, 12];
+const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10, 12];
+/** Musical fallback pitch when freely tapping Flow keys between notes. */
+export function flowFreePitch(lane: number, tonic = 0, isMinor = false): number {
+  const scale = isMinor ? MINOR_INTERVALS : MAJOR_INTERVALS;
+  const idx = Math.max(0, Math.min(7, lane));
+  return 60 + (tonic % 12) + scale[idx];
+}
+
 export const WHITE_KEYS: WhiteKeyDef[] = [
   { pitch: 48, key: 'z', label: 'Z', deg: '1\u0323', zone: 'low' },
   { pitch: 50, key: 'x', label: 'X', deg: '2\u0323', zone: 'low' },
@@ -112,7 +149,7 @@ BLACK_KEYS.forEach((k) => {
 });
 
 export function effectivePitch(pitch: number, layout: LayoutMode): number {
-  if (layout === '36') return pitch;
+  if (layout === '36' || layout === 'flow') return pitch;
   const info = ALL_KEYS_BY_PITCH.get(pitch);
   if (info && info.isBlack) return pitch - 1;
   return pitch;

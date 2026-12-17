@@ -8,14 +8,18 @@ import { TopBar } from './components/TopBar';
 import { WaterfallStage } from './components/WaterfallStage';
 import {
   ALL_KEYS_BY_PITCH,
+  FLOW_KEYS,
   KEY_TO_BLACK,
+  KEY_TO_FLOW_LANE,
   KEY_TO_WHITE,
   PREROLL_SEC,
   effectivePitch,
+  flowFreePitch,
 } from './constants/keyboard';
 import type {
   AudioSettings,
   BeamEffect,
+  HarmonyMode,
   LayoutMode,
   LoadedSong,
   PlayMode,
@@ -26,6 +30,7 @@ import type {
 } from './types/music';
 import {
   drawWaterfall,
+  flowLaneXAndW,
   fmtTime,
   getPedalCueAt,
   laneXAndW,
@@ -49,6 +54,9 @@ interface PlaybackEngineState {
   songId: string | null;
   mode: PlayMode;
   layout: LayoutMode;
+  harmonyMode: HarmonyMode;
+  scaleTonic: number;
+  scaleIsMinor: boolean;
   ergoOverlap: boolean;
   autoAccomp: boolean;
   showAccompBars: boolean;
@@ -62,6 +70,8 @@ interface PlaybackEngineState {
   combo: number;
   lastMelodyPitch: number | null;
   pressedPitches: Set<number>;
+  pressedPitchHarmonies: Map<number, number[]>;
+  pressedFlowLanes: Map<number, number[]>;
   sustainedPitches: Set<number>;
   pedalDown: boolean;
   beams: BeamEffect[];
@@ -77,7 +87,8 @@ export const App: React.FC = () => {
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
 
   const [mode, setMode] = useState<PlayMode>('wait');
-  const [layout, setLayout] = useState<LayoutMode>('21');
+  const [layout, setLayout] = useState<LayoutMode>('flow');
+  const [harmonyMode, setHarmonyMode] = useState<HarmonyMode>('soft');
   const [ergoOverlap, setErgoOverlap] = useState(true);
   const [autoAccomp, setAutoAccomp] = useState(true);
   const [showAccompBars, setShowAccompBars] = useState(true);
@@ -110,12 +121,14 @@ export const App: React.FC = () => {
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const canvasSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const prevTargetPitchesRef = useRef<Set<number>>(new Set());
+  const prevTargetFlowRef = useRef<Set<number>>(new Set());
   const prevTimeSecRef = useRef<number>(-1);
   const prevSeekValRef = useRef<number>(-1);
   const prevPedalCueRef = useRef<PedalCueState>('idle');
   const timeCurRef = useRef<HTMLSpanElement | null>(null);
   const seekRef = useRef<HTMLInputElement | null>(null);
   const keyElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const flowElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const judgeTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -127,7 +140,10 @@ export const App: React.FC = () => {
     beatsPerBar: 4,
     songId: null,
     mode: 'wait',
-    layout: '21',
+    layout: 'flow',
+    harmonyMode: 'soft',
+    scaleTonic: 0,
+    scaleIsMinor: false,
     ergoOverlap: true,
     autoAccomp: true,
     showAccompBars: true,
@@ -141,6 +157,8 @@ export const App: React.FC = () => {
     combo: 0,
     lastMelodyPitch: null,
     pressedPitches: new Set<number>(),
+    pressedPitchHarmonies: new Map<number, number[]>(),
+    pressedFlowLanes: new Map<number, number[]>(),
     sustainedPitches: new Set<number>(),
     pedalDown: false,
     beams: [],
@@ -181,6 +199,51 @@ export const App: React.FC = () => {
     const { x, w, color } = laneXAndW(pitch, width);
     engineRef.current.beams.push({ x, w, color, life: 1.0 });
   }, []);
+
+  const spawnFlowBeam = useCallback((lane: number) => {
+    const width = canvasSizeRef.current.width;
+    if (width <= 0) return;
+    const { x, w, color } = flowLaneXAndW(lane, width);
+    engineRef.current.beams.push({ x, w, color, life: 1.0 });
+  }, []);
+
+  /** Trigger a melody note plus optional Smart Harmony voices (soft 3rd/6th or rich + octave). */
+  const playWithSmartHarmony = useCallback(
+    (soundPitch: number, velocity: number, harmonyPitches?: number[]): number[] => {
+      const eng = engineRef.current;
+      const baseVel =
+        velocity <= 1.0 ? Math.round(velocity * 127) : Math.min(127, Math.max(20, Math.round(velocity)));
+      backend.noteOn(soundPitch, baseVel, false, 0, 0, false);
+      const sounded = [soundPitch];
+
+      if (eng.harmonyMode !== 'off' && harmonyPitches && harmonyPitches.length > 0) {
+        const h1 = harmonyPitches[0];
+        if (h1 && h1 !== soundPitch) {
+          sounded.push(h1);
+          const v1 = Math.max(22, Math.round(baseVel * (eng.harmonyMode === 'rich' ? 0.38 : 0.44)));
+          const t1 = window.setTimeout(() => {
+            eng.autoTimers.delete(t1);
+            backend.noteOn(h1, v1, false, 0, 0, false);
+          }, 14);
+          eng.autoTimers.add(t1);
+        }
+        if (eng.harmonyMode === 'rich' && harmonyPitches.length > 1) {
+          const h2 = harmonyPitches[1];
+          if (h2 && h2 !== soundPitch && h2 !== h1) {
+            sounded.push(h2);
+            const v2 = Math.max(24, Math.round(baseVel * 0.45));
+            const t2 = window.setTimeout(() => {
+              eng.autoTimers.delete(t2);
+              backend.noteOn(h2, v2, false, 0, 0, false);
+            }, 26);
+            eng.autoTimers.add(t2);
+          }
+        }
+      }
+      return sounded;
+    },
+    [],
+  );
 
   const refreshSustainIndicators = useCallback((down: boolean) => {
     const eng = engineRef.current;
@@ -267,6 +330,8 @@ export const App: React.FC = () => {
         eng.totalTime = totalSec;
         eng.bpm = loaded.timeline.bpm || 90;
         eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
+        eng.scaleTonic = loaded.timeline.scale_tonic ?? 0;
+        eng.scaleIsMinor = loaded.timeline.scale_is_minor ?? false;
         eng.songId = loaded.id;
         eng.time = 0;
         eng.combo = 0;
@@ -314,6 +379,10 @@ export const App: React.FC = () => {
   }, [layout]);
 
   useEffect(() => {
+    engineRef.current.harmonyMode = harmonyMode;
+  }, [harmonyMode]);
+
+  useEffect(() => {
     engineRef.current.ergoOverlap = ergoOverlap;
   }, [ergoOverlap]);
 
@@ -356,7 +425,7 @@ export const App: React.FC = () => {
     void (async () => {
       const list = await refreshSongList();
       if (list.length > 0) {
-        await loadSongById(list[0].id, '21', null, false);
+        await loadSongById(list[0].id, 'flow', null, false);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -501,19 +570,20 @@ export const App: React.FC = () => {
         eng.sustainedPitches.add(pitch);
       }
       eng.lastMelodyPitch = pitch;
-      backend.noteOn(pitch, 0.88, false);
       keyElementsRef.current.get(pitch)?.classList.add('pressed');
       if (eng.pedalDown) {
         keyElementsRef.current.get(pitch)?.classList.add('sustained');
       }
       spawnBeam(pitch);
 
+      let matchedNote: RuntimeNote | null = null;
       if (eng.mode === 'wait') {
         const waiting = getWaitingNotes();
         const match = waiting.find(
           (n) => effectivePitch(n.pitch, eng.layout) === pitch && !n.hit,
         );
         if (match) {
+          matchedNote = match;
           match.hit = true;
           eng.combo++;
           eng.playing = true;
@@ -525,7 +595,6 @@ export const App: React.FC = () => {
           const expectedPitch = effectivePitch(waiting[0].pitch, eng.layout);
           const expectedLabel = ALL_KEYS_BY_PITCH.get(expectedPitch)?.label ?? '';
           if (eng.forgivingWait) {
-            // Forgiving flow: mark current waiting step done and keep moving smoothly
             waiting[0].hit = true;
             eng.playing = true;
             setPlaying(true);
@@ -548,21 +617,117 @@ export const App: React.FC = () => {
           }
         }
         if (best) {
+          matchedNote = best;
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
           showJudge(bestDiff < 0.12 ? 'PERFECT' : 'GOOD');
         }
       }
+
+      const sounded = playWithSmartHarmony(
+        matchedNote?.sound_pitch ?? pitch,
+        matchedNote?.velocity ?? 108,
+        matchedNote?.harmony_pitches,
+      );
+      eng.pressedPitchHarmonies.set(pitch, sounded);
     },
-    [getWaitingNotes, showJudge, spawnBeam],
+    [getWaitingNotes, playWithSmartHarmony, showJudge, spawnBeam],
   );
 
   const triggerUserRelease = useCallback((pitch: number) => {
     const eng = engineRef.current;
     eng.pressedPitches.delete(pitch);
-    backend.noteOff(pitch, false);
+    const sounded = eng.pressedPitchHarmonies.get(pitch) ?? [pitch];
+    eng.pressedPitchHarmonies.delete(pitch);
+    for (const sp of sounded) {
+      backend.noteOff(sp, false, 0, false);
+    }
     keyElementsRef.current.get(pitch)?.classList.remove('pressed');
+  }, []);
+
+  /** 8-key Home-Row Flow Mode press: plays 100% authentic original 88-key pitch + Smart Harmony! */
+  const triggerFlowPress = useCallback(
+    (lane: number) => {
+      const eng = engineRef.current;
+      if (eng.pressedFlowLanes.has(lane)) return;
+      flowElementsRef.current.get(lane)?.classList.add('pressed');
+      if (eng.pedalDown) {
+        flowElementsRef.current.get(lane)?.classList.add('sustained');
+      }
+      spawnFlowBeam(lane);
+
+      let targetNote: RuntimeNote | null = null;
+      if (eng.mode === 'wait') {
+        const waiting = getWaitingNotes();
+        const match = waiting.find((n) => (n.flow_lane ?? 3) === lane && !n.hit);
+        if (match) {
+          targetNote = match;
+          match.hit = true;
+          eng.combo++;
+          eng.playing = true;
+          setPlaying(true);
+          setCombo(eng.combo);
+        } else if (waiting.length > 0) {
+          eng.combo = 0;
+          setCombo(0);
+          const expLane = waiting[0].flow_lane ?? 3;
+          const expLbl = FLOW_KEYS[expLane]?.label ?? '';
+          if (eng.forgivingWait) {
+            // In forgiving flow mode, play the intended original note so the song stays harmonious!
+            targetNote = waiting[0];
+            waiting[0].hit = true;
+            eng.playing = true;
+            setPlaying(true);
+            if (expLbl) showJudge(`应按 ${expLbl}`);
+          } else if (expLbl) {
+            showJudge(`请按 ${expLbl}`);
+          }
+        }
+      } else if (eng.mode === 'follow' && eng.playing) {
+        let best: RuntimeNote | null = null;
+        let bestDiff = 0.34;
+        for (const n of eng.notes) {
+          if (n.hit || n.role !== 'melody' || n.is_drum) continue;
+          if ((n.flow_lane ?? 3) !== lane) continue;
+          const diff = Math.abs(n.time - eng.time);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = n;
+          }
+        }
+        if (best) {
+          targetNote = best;
+          best.hit = true;
+          eng.combo++;
+          setCombo(eng.combo);
+          showJudge(bestDiff < 0.13 ? 'PERFECT' : 'GOOD');
+        }
+      }
+
+      const soundPitch =
+        targetNote?.sound_pitch ?? flowFreePitch(lane, eng.scaleTonic, eng.scaleIsMinor);
+      const vel = targetNote?.velocity ?? 104;
+      const sounded = playWithSmartHarmony(soundPitch, vel, targetNote?.harmony_pitches);
+      eng.pressedFlowLanes.set(lane, sounded);
+    },
+    [getWaitingNotes, playWithSmartHarmony, showJudge, spawnFlowBeam],
+  );
+
+  const triggerFlowRelease = useCallback((lane: number) => {
+    const eng = engineRef.current;
+    const sounded = eng.pressedFlowLanes.get(lane);
+    eng.pressedFlowLanes.delete(lane);
+    if (sounded) {
+      for (const sp of sounded) {
+        backend.noteOff(sp, false, 0, false);
+      }
+    }
+    flowElementsRef.current.get(lane)?.classList.remove('pressed');
+  }, []);
+
+  const isFlowLanePressed = useCallback((lane: number) => {
+    return engineRef.current.pressedFlowLanes.has(lane);
   }, []);
 
   const isPitchPressed = useCallback((pitch: number) => {
@@ -589,6 +754,14 @@ export const App: React.FC = () => {
 
       const k = e.key.toLowerCase();
       const eng = engineRef.current;
+      if (eng.layout === 'flow') {
+        const flowLane = KEY_TO_FLOW_LANE.get(k);
+        if (flowLane !== undefined) {
+          triggerFlowPress(flowLane);
+        }
+        return;
+      }
+
       if (!eng.ergoOverlap && (k === 'k' || k === 'l')) return;
 
       if (e.shiftKey && eng.layout === '36' && KEY_TO_BLACK.has(k)) {
@@ -609,6 +782,10 @@ export const App: React.FC = () => {
         return;
       }
       const k = e.key.toLowerCase();
+      const flowLane = KEY_TO_FLOW_LANE.get(k);
+      if (flowLane !== undefined && engineRef.current.pressedFlowLanes.has(flowLane)) {
+        triggerFlowRelease(flowLane);
+      }
       const bk = KEY_TO_BLACK.get(k);
       if (bk) triggerUserRelease(bk.pitch);
       const wk = KEY_TO_WHITE.get(k);
@@ -618,6 +795,7 @@ export const App: React.FC = () => {
     const onBlur = () => {
       setPedal(false);
       [...engineRef.current.pressedPitches].forEach((p) => triggerUserRelease(p));
+      [...engineRef.current.pressedFlowLanes.keys()].forEach((l) => triggerFlowRelease(l));
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -628,7 +806,14 @@ export const App: React.FC = () => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [restartSong, setPedal, triggerUserPress, triggerUserRelease]);
+  }, [
+    restartSong,
+    setPedal,
+    triggerFlowPress,
+    triggerFlowRelease,
+    triggerUserPress,
+    triggerUserRelease,
+  ]);
 
   // Canvas resize observer (caches logical dimensions & 2D ctx so rAF never triggers layout reflow)
   const resizeCanvas = useCallback(() => {
@@ -713,21 +898,42 @@ export const App: React.FC = () => {
               const soundPitch = n.sound_pitch ?? visualPitch;
               const isAcc = n.role === 'accompaniment';
               const rawVel = n.velocity > 0 ? n.velocity : isAcc ? 72 : 96;
-              // Preserve true MIDI dynamics (0..127), only gently taming ultra-loud hits
               const vel = rawVel <= 1.0 ? Math.round(rawVel * 127) : Math.min(127, Math.max(12, rawVel));
-              backend.noteOn(soundPitch, vel, isAcc, n.channel, n.program, n.is_drum);
 
-              const keyEl = !n.is_drum ? keyElementsRef.current.get(visualPitch) : undefined;
+              let soundedMelody: number[] = [soundPitch];
+              if (isAcc) {
+                backend.noteOn(soundPitch, vel, true, n.channel, n.program, n.is_drum);
+              } else {
+                soundedMelody = playWithSmartHarmony(soundPitch, vel, n.harmony_pitches);
+              }
+
+              const flowLane = n.flow_lane ?? 3;
+              const keyEl = !n.is_drum
+                ? eng.layout === 'flow'
+                  ? flowElementsRef.current.get(flowLane)
+                  : keyElementsRef.current.get(visualPitch)
+                : undefined;
               if (keyEl && !isAcc) {
                 keyEl.classList.add('pressed');
-                spawnBeam(visualPitch);
+                if (eng.layout === 'flow') spawnFlowBeam(flowLane);
+                else spawnBeam(visualPitch);
               }
 
               const releaseMs = Math.max(95, (n.dur / eng.speed) * 1000 * 0.94);
               const timerId = window.setTimeout(() => {
                 eng.autoTimers.delete(timerId);
-                backend.noteOff(soundPitch, isAcc, n.channel, n.is_drum);
-                if (keyEl && !isAcc && !eng.pressedPitches.has(visualPitch)) {
+                if (isAcc) {
+                  backend.noteOff(soundPitch, true, n.channel, n.is_drum);
+                } else {
+                  for (const sp of soundedMelody) {
+                    backend.noteOff(sp, false, 0, false);
+                  }
+                }
+                const stillHeld =
+                  eng.layout === 'flow'
+                    ? eng.pressedFlowLanes.has(flowLane)
+                    : eng.pressedPitches.has(visualPitch);
+                if (keyEl && !isAcc && !stillHeld) {
                   keyEl.classList.remove('pressed');
                 }
               }, releaseMs);
@@ -775,28 +981,42 @@ export const App: React.FC = () => {
         }
       }
 
-      // Diff-based target key highlight (only touches DOM when target keys actually change!)
-      const nextTargets = new Set<number>();
+      // Diff-based target key highlight (supports both 8-key Flow & 21/36-key Piano)
       const targetWindow = eng.mode === 'wait' ? 0.1 : 0.16;
-      for (const n of eng.notes) {
-        if (n.hit) continue;
-        if (eng.autoAccomp && n.role === 'accompaniment') continue;
-        if (n.time >= eng.time - 0.06 && n.time <= eng.time + targetWindow) {
-          nextTargets.add(effectivePitch(n.pitch, eng.layout));
+      if (eng.layout === 'flow') {
+        const nextFlow = new Set<number>();
+        for (const n of eng.notes) {
+          if (n.hit || n.role !== 'melody' || n.is_drum) continue;
+          if (n.time >= eng.time - 0.06 && n.time <= eng.time + targetWindow) {
+            nextFlow.add(n.flow_lane ?? 3);
+          }
         }
+        const prevFlow = prevTargetFlowRef.current;
+        prevFlow.forEach((l) => {
+          if (!nextFlow.has(l)) flowElementsRef.current.get(l)?.classList.remove('target');
+        });
+        nextFlow.forEach((l) => {
+          if (!prevFlow.has(l)) flowElementsRef.current.get(l)?.classList.add('target');
+        });
+        prevTargetFlowRef.current = nextFlow;
+      } else {
+        const nextTargets = new Set<number>();
+        for (const n of eng.notes) {
+          if (n.hit || n.is_drum) continue;
+          if (eng.autoAccomp && n.role === 'accompaniment') continue;
+          if (n.time >= eng.time - 0.06 && n.time <= eng.time + targetWindow) {
+            nextTargets.add(effectivePitch(n.pitch, eng.layout));
+          }
+        }
+        const prevTargets = prevTargetPitchesRef.current;
+        prevTargets.forEach((p) => {
+          if (!nextTargets.has(p)) keyElementsRef.current.get(p)?.classList.remove('target');
+        });
+        nextTargets.forEach((p) => {
+          if (!prevTargets.has(p)) keyElementsRef.current.get(p)?.classList.add('target');
+        });
+        prevTargetPitchesRef.current = nextTargets;
       }
-      const prevTargets = prevTargetPitchesRef.current;
-      prevTargets.forEach((p) => {
-        if (!nextTargets.has(p)) {
-          keyElementsRef.current.get(p)?.classList.remove('target');
-        }
-      });
-      nextTargets.forEach((p) => {
-        if (!prevTargets.has(p)) {
-          keyElementsRef.current.get(p)?.classList.add('target');
-        }
-      });
-      prevTargetPitchesRef.current = nextTargets;
 
       // Live sustain pedal cue + optional Auto-Pedal per measure (when MIDI has no explicit CC 64)
       const nextPedalCue = eng.playing
@@ -827,6 +1047,7 @@ export const App: React.FC = () => {
           notes: eng.notes,
           beams: eng.beams,
           layout: eng.layout,
+          harmonyMode: eng.harmonyMode,
           autoAccomp: eng.autoAccomp,
           showAccompBars: eng.showAccompBars,
           ergoOverlap: eng.ergoOverlap,
@@ -905,10 +1126,11 @@ export const App: React.FC = () => {
     backend.updateAudioSettings(next);
   };
 
-  const handleToggleLayout = () => {
-    const nextLayout: LayoutMode = layout === '36' ? '21' : '36';
+  const handleLayoutChange = (nextLayout: LayoutMode) => {
     setLayout(nextLayout);
     engineRef.current.layout = nextLayout;
+    prevTargetPitchesRef.current.clear();
+    prevTargetFlowRef.current.clear();
     if (loadedSong) {
       void loadSongById(loadedSong.id, nextLayout, selectedTrack, false);
     }
@@ -999,7 +1221,9 @@ export const App: React.FC = () => {
         audioSettings={audioSettings}
         onAudioSettingsChange={handleAudioSettingsChange}
         layout={layout}
-        onToggleLayout={handleToggleLayout}
+        onLayoutChange={handleLayoutChange}
+        harmonyMode={harmonyMode}
+        onHarmonyModeChange={setHarmonyMode}
         ergoOverlap={ergoOverlap}
         onToggleErgoOverlap={() => setErgoOverlap((v) => !v)}
         showAccompBars={showAccompBars}
@@ -1047,9 +1271,13 @@ export const App: React.FC = () => {
             ergoOverlap={ergoOverlap}
             usedBlackPitches={usedBlackPitches}
             keyElementsRef={keyElementsRef}
+            flowElementsRef={flowElementsRef}
             onPressPitch={triggerUserPress}
             onReleasePitch={triggerUserRelease}
             isPitchPressed={isPitchPressed}
+            onPressFlowLane={triggerFlowPress}
+            onReleaseFlowLane={triggerFlowRelease}
+            isFlowLanePressed={isFlowLanePressed}
           />
 
           <PedalFooter

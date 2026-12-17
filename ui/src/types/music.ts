@@ -1,5 +1,6 @@
 export type PlayMode = 'wait' | 'follow' | 'demo';
-export type LayoutMode = '21' | '36';
+export type LayoutMode = 'flow' | '21' | '36';
+export type HarmonyMode = 'off' | 'soft' | 'rich';
 export type TranscribePreset = 'piano' | 'vocal' | 'full';
 export type NoteRole = 'melody' | 'accompaniment';
 
@@ -38,6 +39,8 @@ export interface TimelineNote {
   channel?: number;
   program?: number;
   is_drum?: boolean;
+  harmony_pitches?: number[];
+  flow_lane?: number;
 }
 
 export interface TimelineMapped {
@@ -52,6 +55,9 @@ export interface TimelineMapped {
   tracks: TrackInfo[];
   pedal_events?: TimelinePedalEvent[];
   has_band_instruments?: boolean;
+  detected_key?: string;
+  scale_tonic?: number;
+  scale_is_minor?: boolean;
 }
 
 export interface LoadedSong {

@@ -132,6 +132,9 @@ pub enum KeyLayout {
     White21,
     /// 36 chromatic keys (C3..=B5): preserves all black keys without snapping!
     Chromatic36,
+    /// 8-key home-row Flow mode (A S D F | J K L ;): unbound from fixed pitches,
+    /// follows melodic contour with typing muscle memory while playing 100% original 88-key sound!
+    Flow8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +168,12 @@ pub struct TimelineNote {
     pub channel: u8,
     pub program: u8,
     pub is_drum: bool,
+    /// Consonance-checked harmony pitches for Smart Harmony (`[0]` = soft diatonic 3rd/6th, `[1]` = warm lower octave).
+    #[serde(default)]
+    pub harmony_pitches: Vec<u8>,
+    /// Ergonomic 8-key home-row lane `0..=7` (`A S D F | J K L ;`) for Flow mode.
+    #[serde(default)]
+    pub flow_lane: u8,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -188,6 +197,12 @@ pub struct TimelineMapped {
     pub tracks: Vec<TrackInfo>,
     pub pedal_events: Vec<TimelinePedalEvent>,
     pub has_band_instruments: bool,
+    #[serde(default)]
+    pub detected_key: String,
+    #[serde(default)]
+    pub scale_tonic: u8,
+    #[serde(default)]
+    pub scale_is_minor: bool,
 }
 
 /// Krumhansl-Schmuckler major & minor key profiles (C = index 0).
@@ -231,11 +246,11 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
     };
 
     let semitone_shift = match options.layout {
-        KeyLayout::Chromatic36 => 0,
+        KeyLayout::Chromatic36 | KeyLayout::Flow8 => 0,
         KeyLayout::White21 => best_shift_weighted(&melody_pitches),
     };
     let octave_shift = if all_pitches_only.is_empty()
-        || (options.layout == KeyLayout::Chromatic36
+        || (matches!(options.layout, KeyLayout::Chromatic36 | KeyLayout::Flow8)
             && options.keep_original_key
             && all_pitches_only.iter().all(|&p| (LOWEST..=HIGHEST).contains(&p)))
     {
@@ -321,10 +336,31 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
             channel: note.channel,
             program: note.program,
             is_drum,
+            harmony_pitches: Vec::new(),
+            flow_lane: 3,
         });
     }
 
     out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
+
+    let (scale_tonic, scale_is_minor, detected_key) = detect_key(&out_notes);
+    let has_accomp = out_notes.iter().any(|n| n.role == NoteRole::Accompaniment);
+    if !has_accomp {
+        synthesize_solo_accompaniment(
+            &mut out_notes,
+            scale_tonic,
+            scale_is_minor,
+            score.initial_bpm(),
+            score.beats_per_bar,
+        );
+        out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
+    }
+    populate_smart_harmony(&mut out_notes, scale_tonic, scale_is_minor);
+    assign_flow_lanes(&mut out_notes);
+    for (idx, n) in out_notes.iter_mut().enumerate() {
+        n.id = idx;
+    }
+
     let uses_black_keys = out_notes.iter().any(|n| n.role == NoteRole::Melody && n.is_black);
 
     let pedal_events: Vec<TimelinePedalEvent> = score
@@ -348,6 +384,340 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
         tracks: score.tracks.clone(),
         pedal_events,
         has_band_instruments,
+        detected_key,
+        scale_tonic,
+        scale_is_minor,
+    }
+}
+
+const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+const MAJOR_SCALE: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
+
+/// Detect the song's tonal center (tonic 0..12) and mode (major/minor) via Krumhansl-Schmuckler.
+fn detect_key(notes: &[TimelineNote]) -> (u8, bool, String) {
+    let mut hist = [0.0f64; 12];
+    let mut total_w = 0.0;
+    for n in notes {
+        if n.is_drum {
+            continue;
+        }
+        let w = (n.duration_ms.max(40.0) / 100.0).sqrt() * if n.role == NoteRole::Melody { 1.4 } else { 1.0 };
+        hist[(n.sound_pitch % 12) as usize] += w;
+        total_w += w;
+    }
+    if total_w <= 0.0 {
+        return (0, false, "C Major".to_string());
+    }
+
+    let mut best_tonic = 0u8;
+    let mut best_minor = false;
+    let mut best_score = f64::NEG_INFINITY;
+    for tonic in 0..12usize {
+        let mut maj = 0.0;
+        let mut min = 0.0;
+        for (pc, &w) in hist.iter().enumerate() {
+            let rel = (pc + 12 - tonic) % 12;
+            maj += w * MAJOR_PROFILE[rel];
+            min += w * MINOR_PROFILE[rel];
+        }
+        if maj > best_score {
+            best_score = maj;
+            best_tonic = tonic as u8;
+            best_minor = false;
+        }
+        if min > best_score {
+            best_score = min;
+            best_tonic = tonic as u8;
+            best_minor = true;
+        }
+    }
+    let label = format!(
+        "{} {}",
+        NOTE_NAMES[best_tonic as usize],
+        if best_minor { "Minor" } else { "Major" }
+    );
+    (best_tonic, best_minor, label)
+}
+
+/// Populate consonant diatonic harmony pitches (`[soft_3rd_or_6th, rich_lower_octave]`) for every melody note.
+fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool) {
+    let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
+    let in_scale = |pitch: u8| -> bool {
+        let rel = (pitch + 12 - tonic) % 12;
+        scale.contains(&rel)
+    };
+
+    // Snapshot accompaniment intervals so we avoid minor-2nd clashes with active chords.
+    let accomp_spans: Vec<(f64, f64, u8)> = notes
+        .iter()
+        .filter(|n| n.role == NoteRole::Accompaniment && !n.is_drum)
+        .map(|n| (n.time_ms, n.time_ms + n.duration_ms, n.sound_pitch % 12))
+        .collect();
+
+    for n in notes.iter_mut() {
+        if n.role != NoteRole::Melody || n.is_drum {
+            continue;
+        }
+        let sp = n.sound_pitch;
+        let active_pcs: Vec<u8> = accomp_spans
+            .iter()
+            .filter(|&&(s, e, _)| s <= n.time_ms + 30.0 && e >= n.time_ms + 10.0)
+            .map(|&(_, _, pc)| pc)
+            .collect();
+
+        let clashes = |cand: u8| -> bool {
+            let cpc = cand % 12;
+            active_pcs.iter().any(|&apc| {
+                let d = (cpc + 12 - apc) % 12;
+                d == 1 || d == 11
+            })
+        };
+
+        // Preferred consonant intervals below melody: diatonic 3rd (-3/-4), 6th (-8/-9), or 5th (-7).
+        let candidates: [i32; 5] = [-3, -4, -8, -9, -7];
+        let mut soft_harm: Option<u8> = None;
+        for delta in candidates {
+            let cand = i32::from(sp) + delta;
+            if !(43..=96).contains(&cand) {
+                continue;
+            }
+            let c = cand as u8;
+            if in_scale(c) && !clashes(c) {
+                soft_harm = Some(c);
+                break;
+            }
+        }
+        if soft_harm.is_none() && sp >= 52 {
+            // Fallback: gentle diatonic 3rd/4th even if outside strict scale (chromatic passing tone)
+            let c = sp - 4;
+            if !clashes(c) {
+                soft_harm = Some(c);
+            }
+        }
+
+        let mut harms = Vec::with_capacity(2);
+        if let Some(h) = soft_harm {
+            harms.push(h);
+        }
+        // Rich mode second voice: warm lower octave (only when melody is C4 or above so bass stays clear)
+        if sp >= 60 {
+            let oct = sp - 12;
+            if !harms.contains(&oct) {
+                harms.push(oct);
+            }
+        }
+        n.harmony_pitches = harms;
+    }
+}
+
+/// For solo-melody scores with zero accompaniment, generate a gentle broken-chord piano bass per bar.
+fn synthesize_solo_accompaniment(
+    notes: &mut Vec<TimelineNote>,
+    tonic: u8,
+    is_minor: bool,
+    bpm: f32,
+    beats_per_bar: u8,
+) {
+    let melody: Vec<(f64, u8)> = notes
+        .iter()
+        .filter(|n| n.role == NoteRole::Melody && !n.is_drum)
+        .map(|n| (n.time_ms, n.sound_pitch))
+        .collect();
+    if melody.len() < 4 {
+        return;
+    }
+    let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
+    let beat_ms = 60_000.0 / f64::from(bpm.max(40.0));
+    let bar_ms = beat_ms * f64::from(beats_per_bar.max(2));
+    let last_ms = melody.last().map(|m| m.0).unwrap_or(0.0);
+    let num_bars = ((last_ms / bar_ms).floor() as usize) + 1;
+
+    // Candidate diatonic triads (scale degrees I, IV, V, vi, ii)
+    let chord_roots: [usize; 5] = [0, 3, 4, 5, 1];
+    let mut generated = Vec::new();
+
+    for bar in 0..num_bars {
+        let bar_start = bar as f64 * bar_ms;
+        let bar_end = bar_start + bar_ms;
+        let bar_pcs: Vec<u8> = melody
+            .iter()
+            .filter(|&&(t, _)| t >= bar_start - 20.0 && t < bar_end - 20.0)
+            .map(|&(_, p)| p % 12)
+            .collect();
+        if bar_pcs.is_empty() {
+            continue;
+        }
+        // Pick diatonic triad with the most melody-note matches in this bar
+        let mut best_deg = 0usize;
+        let mut best_hits = 0usize;
+        for &deg in &chord_roots {
+            let r = (tonic + scale[deg % 7]) % 12;
+            let t = (tonic + scale[(deg + 2) % 7]) % 12;
+            let f = (tonic + scale[(deg + 4) % 7]) % 12;
+            let hits = bar_pcs.iter().filter(|&&pc| pc == r || pc == t || pc == f).count();
+            if hits > best_hits {
+                best_hits = hits;
+                best_deg = deg;
+            }
+        }
+
+        let root_pc = (tonic + scale[best_deg % 7]) % 12;
+        let fifth_pc = (tonic + scale[(best_deg + 4) % 7]) % 12;
+        let third_pc = (tonic + scale[(best_deg + 2) % 7]) % 12;
+        let root_p = 48 + root_pc; // C3..B3
+        let fifth_p = if fifth_pc > root_pc {
+            48 + fifth_pc
+        } else {
+            60 + fifth_pc
+        };
+        let third_p = if third_pc > root_pc {
+            48 + third_pc
+        } else {
+            60 + third_pc
+        };
+
+        // Gentle arpeggio: root on beat 1, fifth on beat 2, third on beat 3 (if 4/4)
+        let pattern: &[(f64, u8, u8)] = if beats_per_bar >= 4 {
+            &[(0.0, root_p, 60), (1.0, fifth_p, 52), (2.0, third_p, 50)]
+        } else {
+            &[(0.0, root_p, 60), (1.0, fifth_p, 52)]
+        };
+        for &(beat_off, pitch, vel) in pattern {
+            let t = bar_start + beat_off * beat_ms;
+            if t > last_ms + beat_ms {
+                break;
+            }
+            let lane_p = pitch.clamp(LOWEST, HIGHEST);
+            generated.push(TimelineNote {
+                id: 0,
+                time_ms: t,
+                duration_ms: (beat_ms * 1.8).min(bar_end - t).max(200.0),
+                beat: t / beat_ms,
+                pitch: lane_p,
+                sound_pitch: pitch,
+                original_pitch: pitch,
+                velocity: vel,
+                role: NoteRole::Accompaniment,
+                is_black: is_black(lane_p),
+                channel: 1,
+                program: 0,
+                is_drum: false,
+                harmony_pitches: Vec::new(),
+                flow_lane: 0,
+            });
+        }
+    }
+    notes.extend(generated);
+}
+
+/// Assign ergonomic 8-key home-row lanes (`0..=7` -> `A S D F | J K L ;`) to melody notes.
+/// Tracks melodic contour, resets smoothly after rests, alternates on fast repeated notes,
+/// and spreads simultaneous chord notes across distinct lanes.
+fn assign_flow_lanes(notes: &mut [TimelineNote]) {
+    let mel_indices: Vec<usize> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.role == NoteRole::Melody && !n.is_drum)
+        .map(|(i, _)| i)
+        .collect();
+    if mel_indices.is_empty() {
+        return;
+    }
+
+    let min_p = mel_indices.iter().map(|&i| notes[i].sound_pitch).min().unwrap_or(60);
+    let max_p = mel_indices.iter().map(|&i| notes[i].sound_pitch).max().unwrap_or(72);
+    let span = f32::from(max_p.saturating_sub(min_p).max(1));
+
+    let relative_lane = |pitch: u8| -> i32 {
+        let norm = (f32::from(pitch.saturating_sub(min_p)) / span).clamp(0.0, 1.0);
+        (norm * 7.0).round() as i32
+    };
+
+    let mut prev_pitch: Option<u8> = None;
+    let mut prev_lane: i32 = 3;
+    let mut prev_time: f64 = -10_000.0;
+
+    let mut cursor = 0usize;
+    while cursor < mel_indices.len() {
+        let group_time = notes[mel_indices[cursor]].time_ms;
+        let mut end = cursor + 1;
+        while end < mel_indices.len() && (notes[mel_indices[end]].time_ms - group_time).abs() <= 25.0 {
+            end += 1;
+        }
+        let group = &mel_indices[cursor..end];
+
+        if group.len() == 1 {
+            let idx = group[0];
+            let p = notes[idx].sound_pitch;
+            let dt = group_time - prev_time;
+
+            let lane = match prev_pitch {
+                None => relative_lane(p).clamp(1, 6),
+                Some(_) if dt > 1100.0 => relative_lane(p).clamp(1, 6),
+                Some(pp) => {
+                    let diff = i32::from(p) - i32::from(pp);
+                    if diff == 0 {
+                        if dt < 260.0 {
+                            // Fast repeated note: alternate smoothly to adjacent/opposite finger
+                            if prev_lane == 3 {
+                                4
+                            } else if prev_lane == 4 {
+                                3
+                            } else if prev_lane < 7 {
+                                prev_lane + 1
+                            } else {
+                                prev_lane - 1
+                            }
+                        } else {
+                            prev_lane
+                        }
+                    } else {
+                        let step = match diff.abs() {
+                            1..=3 => 1,
+                            4..=7 => 2,
+                            _ => 3,
+                        };
+                        let raw = prev_lane + if diff > 0 { step } else { -step };
+                        if raw > 7 {
+                            // Graceful wrap back to right-hand start instead of slamming the wall
+                            4 + (raw - 8).rem_euclid(4)
+                        } else if raw < 0 {
+                            // Graceful wrap back to left-hand upper side
+                            3 - (-1 - raw).rem_euclid(4)
+                        } else {
+                            raw
+                        }
+                    }
+                }
+            };
+            notes[idx].flow_lane = lane.clamp(0, 7) as u8;
+            prev_pitch = Some(p);
+            prev_lane = lane.clamp(0, 7);
+            prev_time = group_time;
+        } else {
+            // Simultaneous melody chord: sort by pitch ascending and spread across distinct lanes
+            let mut sorted_group: Vec<usize> = group.to_vec();
+            sorted_group.sort_by_key(|&i| notes[i].sound_pitch);
+            let mut used = [false; 8];
+            for (k, &idx) in sorted_group.iter().enumerate() {
+                let mut l = relative_lane(notes[idx].sound_pitch).clamp(0, 7) as usize;
+                if used[l] {
+                    // Find nearest free lane
+                    l = (0..8)
+                        .filter(|&c| !used[c])
+                        .min_by_key(|&c| (c as isize - l as isize).abs())
+                        .unwrap_or(k.min(7));
+                }
+                used[l] = true;
+                notes[idx].flow_lane = l as u8;
+                prev_pitch = Some(notes[idx].sound_pitch);
+                prev_lane = l as i32;
+            }
+            prev_time = group_time;
+        }
+
+        cursor = end;
     }
 }
 
@@ -737,8 +1107,9 @@ mod tests {
         );
         assert_eq!(mapped.snapped, 0);
         assert!(mapped.uses_black_keys);
-        assert_eq!(mapped.notes[1].pitch, 75);
-        assert_eq!(mapped.notes[1].sound_pitch, 75);
+        let mel: Vec<_> = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).collect();
+        assert_eq!(mel[1].pitch, 75);
+        assert_eq!(mel[1].sound_pitch, 75);
     }
 
     #[test]
@@ -760,5 +1131,34 @@ mod tests {
         let d = mapped.notes.iter().find(|x| x.is_drum).unwrap();
         assert_eq!(d.role, NoteRole::Accompaniment);
         assert_eq!(d.sound_pitch, 36);
+    }
+
+    #[test]
+    fn flow_lanes_follow_ascending_contour_and_populate_harmony() {
+        // C major ascending melody (solo, no accompaniment)
+        let pitches = [60, 62, 64, 65, 67, 69, 71, 72];
+        let notes: Vec<Note> = pitches
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| n(i as u64 * 480, (i as u64 + 1) * 480, p))
+            .collect();
+        let mapped = map_timeline(
+            &score(notes),
+            &TimelineOptions {
+                layout: KeyLayout::Flow8,
+                tracks: None,
+                keep_original_key: true,
+            },
+        );
+        // Auto-synthesized accompaniment for solo melody
+        assert!(mapped.notes.iter().any(|x| x.role == NoteRole::Accompaniment));
+        let mel: Vec<_> = mapped.notes.iter().filter(|x| x.role == NoteRole::Melody).collect();
+        assert_eq!(mel.len(), 8);
+        // Every melody note gets a valid 0..=7 flow_lane and consonant harmony_pitches
+        assert!(mel.iter().all(|x| x.flow_lane <= 7));
+        assert!(mel.iter().all(|x| !x.harmony_pitches.is_empty()));
+        // Ascending melody moves rightward smoothly
+        assert!(mel[1].flow_lane > mel[0].flow_lane);
+        assert!(mel[2].flow_lane > mel[1].flow_lane);
     }
 }

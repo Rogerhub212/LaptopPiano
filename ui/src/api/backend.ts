@@ -121,7 +121,8 @@ export const backend = {
 
   async loadSong(id: string, layout: LayoutMode, track?: number | null): Promise<LoadedSong> {
     if (isTauriRuntime()) {
-      const rustLayout = layout === '36' ? 'chromatic36' : 'white21';
+      const rustLayout =
+        layout === 'flow' ? 'flow8' : layout === '36' ? 'chromatic36' : 'white21';
       return await invoke<LoadedSong>('load_song', {
         id,
         layout: rustLayout,

@@ -19,7 +19,12 @@ export const PedalFooter: React.FC<PedalFooterProps> = ({
   layout,
   audioStatus,
 }) => {
-  const layoutLabel = layout === '36' ? '36 键原声模式' : '21 键入门模式';
+  const layoutLabel =
+    layout === 'flow'
+      ? '顺手律动 8 键 (ASDF · JKL;)'
+      : layout === '36'
+        ? '36 键原声模式'
+        : '21 键入门模式';
 
   const shouldPromptHold = !autoPedal && pedalCue === 'hold' && !pedalDown;
   const shouldPromptLift = !autoPedal && pedalCue === 'lift' && pedalDown;

@@ -1007,6 +1007,61 @@ canvas.waterfall-canvas {
   50% { box-shadow: 0 0 14px rgba(214, 169, 87, 0.3); }
 }
 
+/* ==================== 8-KEY FLOW HOME-ROW DECK ==================== */
+.flow-felt {
+  max-width: 780px;
+  width: 100%;
+  margin: 0 auto 1px;
+}
+
+.flow-deck {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.flow-hand {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+}
+
+.flow-split-gap {
+  width: 24px;
+  flex-shrink: 0;
+}
+
+.flow-key {
+  border-radius: 0 0 9px 9px;
+  padding-bottom: 14px;
+  gap: 5px;
+}
+
+.flow-cap {
+  font-size: 17px;
+  font-weight: 700;
+  color: #1a1d26;
+  line-height: 1.1;
+}
+
+.flow-hand-tag {
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  color: #828899;
+}
+
+.wkey.flow-key.target .flow-cap {
+  color: #111318;
+}
+
+.wkey.flow-key.target .flow-hand-tag {
+  color: rgba(17, 19, 24, 0.65);
+}
+
 /* ==================== DRAG & DROP OVERLAY & TOAST ==================== */
 .drop-overlay {
   position: fixed;
