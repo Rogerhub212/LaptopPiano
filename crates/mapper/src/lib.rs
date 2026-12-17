@@ -202,9 +202,7 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
     };
     let octave_shift = if options.layout == KeyLayout::Chromatic36
         && options.keep_original_key
-        && all_pitches_only
-            .iter()
-            .all(|&p| (LOWEST..=HIGHEST).contains(&p))
+        && all_pitches_only.iter().all(|&p| (LOWEST..=HIGHEST).contains(&p))
     {
         0
     } else {
@@ -266,14 +264,8 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
     }
 
     // Deduplicate identical (same onset within 15ms, same pitch, same role)
-    out_notes.sort_by(|a, b| {
-        a.time_ms
-            .total_cmp(&b.time_ms)
-            .then_with(|| a.pitch.cmp(&b.pitch))
-    });
-    let uses_black_keys = out_notes
-        .iter()
-        .any(|n| n.role == NoteRole::Melody && n.is_black);
+    out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
+    let uses_black_keys = out_notes.iter().any(|n| n.role == NoteRole::Melody && n.is_black);
 
     TimelineMapped {
         notes: out_notes,
@@ -289,11 +281,7 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
 }
 
 /// Separate melody from accompaniment using explicit track hints (if present) or Voice-Leading Skyline.
-fn classify_melody_and_accompaniment(
-    notes: &[Note],
-    score: &Score,
-    tpb: u64,
-) -> Vec<(Note, NoteRole)> {
+fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) -> Vec<(Note, NoteRole)> {
     // Check if the score explicitly labels a melody track and an accompaniment/left-hand track.
     let explicit_accomp: Vec<usize> = score
         .tracks
@@ -411,9 +399,8 @@ fn best_shift_weighted(weighted_pitches: &[(u8, u64)]) -> i32 {
                 let mut black_weight = 0.0;
                 let mut maj_corr = 0.0;
                 let mut min_corr = 0.0;
-                for pc in 0..12 {
+                for (pc, &w) in pc_hist.iter().enumerate() {
                     let shifted = (pc as i32 + s).rem_euclid(12) as usize;
-                    let w = pc_hist[pc];
                     if is_black(shifted as u8) {
                         black_weight += w;
                     }
@@ -671,7 +658,11 @@ mod tests {
         ];
         let mapped = map_timeline(&score(notes), &TimelineOptions::default());
         let melody_count = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).count();
-        let accomp_count = mapped.notes.iter().filter(|n| n.role == NoteRole::Accompaniment).count();
+        let accomp_count = mapped
+            .notes
+            .iter()
+            .filter(|n| n.role == NoteRole::Accompaniment)
+            .count();
         assert_eq!(melody_count, 2);
         assert_eq!(accomp_count, 2);
     }
@@ -681,8 +672,14 @@ mod tests {
         let mut s = score(vec![n(0, 480, 60)]);
         // 120 BPM for first beat (500ms), then 60 BPM (1000ms per beat)
         s.tempo_map = vec![
-            TempoEvent { tick: 0, us_per_beat: 500_000 },
-            TempoEvent { tick: 480, us_per_beat: 1_000_000 },
+            TempoEvent {
+                tick: 0,
+                us_per_beat: 500_000,
+            },
+            TempoEvent {
+                tick: 480,
+                us_per_beat: 1_000_000,
+            },
         ];
         assert!((s.tick_to_ms(480) - 500.0).abs() < 0.01);
         assert!((s.tick_to_ms(960) - 1500.0).abs() < 0.01);

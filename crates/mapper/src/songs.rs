@@ -172,13 +172,16 @@ mod tests {
     #[test]
     fn all_songs_parse_and_map_to_timeline() {
         for song in SONGS {
-            let score = notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
-                .expect(song.title);
-            let mapped = map_timeline(&score, &TimelineOptions {
-                layout: KeyLayout::Chromatic36,
-                tracks: None,
-                keep_original_key: true,
-            });
+            let score =
+                notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar).expect(song.title);
+            let mapped = map_timeline(
+                &score,
+                &TimelineOptions {
+                    layout: KeyLayout::Chromatic36,
+                    tracks: None,
+                    keep_original_key: true,
+                },
+            );
             assert!(!mapped.notes.is_empty(), "{}", song.title);
             assert!(mapped.total_ms > 1000.0, "{}", song.title);
         }

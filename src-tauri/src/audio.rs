@@ -55,20 +55,11 @@ impl Default for AudioSettings {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Msg {
-    NoteOn {
-        pitch: u8,
-        velocity: u8,
-        is_accomp: bool,
-    },
-    NoteOff {
-        pitch: u8,
-        is_accomp: bool,
-    },
+    NoteOn { pitch: u8, velocity: u8, is_accomp: bool },
+    NoteOff { pitch: u8, is_accomp: bool },
     Pedal(bool),
     AllOff,
-    Metronome {
-        accent: bool,
-    },
+    Metronome { accent: bool },
     UpdateSettings(AudioSettings),
 }
 
@@ -104,9 +95,7 @@ impl AudioHandle {
             })
             .expect("failed to spawn audio thread");
 
-        let status = status_rx
-            .recv()
-            .unwrap_or_else(|_| "音频初始化失败".to_string());
+        let status = status_rx.recv().unwrap_or_else(|_| "音频初始化失败".to_string());
 
         AudioHandle { tx: msg_tx, status }
     }
@@ -365,8 +354,7 @@ impl Engine {
                 let base_vel = velocity.clamp(1, 127);
                 if is_accomp {
                     self.deferred_offs.retain(|(ch, p, _)| !(*ch == 1 && *p == pitch));
-                    let scaled = ((f32::from(base_vel) * self.settings.accomp_volume.clamp(0.0, 1.5))
-                        .round() as i32)
+                    let scaled = ((f32::from(base_vel) * self.settings.accomp_volume.clamp(0.0, 1.5)).round() as i32)
                         .clamp(1, 127);
                     match &mut self.backend {
                         SynthBackend::SoundFont { synth, .. } => {
@@ -397,8 +385,7 @@ impl Engine {
                     self.settings.natural_tail_ms
                 };
                 if !self.pedal_down && tail_ms > 0 {
-                    let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000)
-                        .max(1) as u32;
+                    let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
                     self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
                     self.deferred_offs.push((ch, pitch, delay_frames));
                 } else {
@@ -418,8 +405,7 @@ impl Engine {
                     }
                 }
                 if down && !self.deferred_offs.is_empty() {
-                    let pending: Vec<(i32, u8)> =
-                        self.deferred_offs.drain(..).map(|(c, p, _)| (c, p)).collect();
+                    let pending: Vec<(i32, u8)> = self.deferred_offs.drain(..).map(|(c, p, _)| (c, p)).collect();
                     for (c, p) in pending {
                         self.raw_note_off(c, p);
                     }
@@ -572,10 +558,7 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
     }
     if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_PIANO)) {
         if let Some(backend) = soundfont_backend(&Arc::new(sf), sample_rate) {
-            return (
-                Engine::new(backend, sample_rate),
-                "音色：音乐厅大钢琴采样".to_string(),
-            );
+            return (Engine::new(backend, sample_rate), "音色：音乐厅大钢琴采样".to_string());
         }
     }
     (
@@ -584,10 +567,7 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
     )
 }
 
-fn build_stream(
-    low_latency: bool,
-    rx: Receiver<Msg>,
-) -> Result<(cpal::Stream, String), (Receiver<Msg>, String)> {
+fn build_stream(low_latency: bool, rx: Receiver<Msg>) -> Result<(cpal::Stream, String), (Receiver<Msg>, String)> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         return Err((rx, "找不到音频输出设备".into()));
@@ -597,9 +577,7 @@ fn build_stream(
         Err(e) => return Err((rx, e.to_string())),
     };
     let buffer_size = match supported.buffer_size() {
-        SupportedBufferSize::Range { min, max } if low_latency => {
-            BufferSize::Fixed(TARGET_BUFFER.clamp(*min, *max))
-        }
+        SupportedBufferSize::Range { min, max } if low_latency => BufferSize::Fixed(TARGET_BUFFER.clamp(*min, *max)),
         _ if low_latency => return Err((rx, "设备不报告缓冲范围".into())),
         _ => BufferSize::Default,
     };
@@ -609,10 +587,7 @@ fn build_stream(
 
     let (engine, sound) = make_engine(config.sample_rate);
     let latency = match buffer_size {
-        BufferSize::Fixed(n) => format!(
-            "缓冲 {:.1} ms",
-            n as f32 * 1000.0 / config.sample_rate as f32
-        ),
+        BufferSize::Fixed(n) => format!("缓冲 {:.1} ms", n as f32 * 1000.0 / config.sample_rate as f32),
         BufferSize::Default => "缓冲 系统默认".to_string(),
     };
     let status = format!("{sound} · {} Hz · {latency}", config.sample_rate);

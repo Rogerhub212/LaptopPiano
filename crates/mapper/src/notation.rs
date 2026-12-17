@@ -47,9 +47,7 @@ fn parse_voice(text: &str, track: usize, velocity: u8) -> Result<Vec<Note>, Stri
         }
         let (body, beats) = match token.split_once(':') {
             Some((b, d)) => {
-                let beats: f64 = d
-                    .parse()
-                    .map_err(|_| format!("看不懂的音符时值：{token}"))?;
+                let beats: f64 = d.parse().map_err(|_| format!("看不懂的音符时值：{token}"))?;
                 if beats <= 0.0 {
                     return Err(format!("时值必须大于 0：{token}"));
                 }
@@ -112,10 +110,7 @@ pub fn parse_song(melody: &str, accompaniment: &str, bpm: f32, beats_per_bar: u8
         notes,
         tracks,
         ticks_per_beat: TICKS_PER_BEAT,
-        tempo_map: vec![TempoEvent {
-            tick: 0,
-            us_per_beat,
-        }],
+        tempo_map: vec![TempoEvent { tick: 0, us_per_beat }],
         beats_per_bar,
     })
 }

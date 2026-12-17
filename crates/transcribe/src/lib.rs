@@ -18,8 +18,8 @@ use tract_onnx::prelude::*;
 
 pub use audio::{decode_file, resample};
 pub use notes::{
-    amplitude_to_velocity, decode_notes, decode_notes_with_options, estimate_bpm,
-    filter_low_amplitude, suppress_harmonics, DecodeOptions, NoteEvent, TranscribePreset,
+    amplitude_to_velocity, decode_notes, decode_notes_with_options, estimate_bpm, filter_low_amplitude,
+    suppress_harmonics, DecodeOptions, NoteEvent, TranscribePreset,
 };
 
 /// Basic Pitch works on 22.05 kHz mono audio.
@@ -186,8 +186,7 @@ const TICKS_PER_BEAT: u16 = 480;
 /// and realistic per-note velocities.
 pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
     let bpm = estimate_bpm(events);
-    let ticks_per_frame =
-        (f64::from(TICKS_PER_BEAT) * f64::from(bpm)) / (60.0 * FRAMES_PER_SECOND as f64);
+    let ticks_per_frame = (f64::from(TICKS_PER_BEAT) * f64::from(bpm)) / (60.0 * FRAMES_PER_SECOND as f64);
 
     let notes: Vec<Note> = events
         .iter()

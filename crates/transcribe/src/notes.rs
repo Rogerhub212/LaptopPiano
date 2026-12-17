@@ -243,11 +243,7 @@ pub fn estimate_bpm(events: &[NoteEvent]) -> f32 {
         return FALLBACK_BPM;
     }
 
-    let (peak_idx, _) = hist
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .unwrap();
+    let (peak_idx, _) = hist.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).unwrap();
 
     // Refine peak with local weighted average within ±2 BPM.
     let lo = peak_idx.saturating_sub(2);
@@ -461,12 +457,12 @@ mod tests {
     #[test]
     fn suppresses_octave_and_twelfth_overtone_ghosts() {
         let events = vec![
-            ev(20, 50, 48, 0.90), // C3 fundamental
-            ev(21, 48, 60, 0.55), // C4 (+12) weak overtone -> suppressed
-            ev(19, 45, 67, 0.50), // G4 (+19) weak 12th overtone -> suppressed
-            ev(20, 50, 52, 0.60), // E3 real chord tone (not +12/+19) -> kept
-            ev(80, 110, 48, 0.85), // C3 fundamental
-            ev(80, 110, 60, 0.80), // C4 strong intentional octave (>= 0.72 * 0.85) -> kept
+            ev(20, 50, 48, 0.90),   // C3 fundamental
+            ev(21, 48, 60, 0.55),   // C4 (+12) weak overtone -> suppressed
+            ev(19, 45, 67, 0.50),   // G4 (+19) weak 12th overtone -> suppressed
+            ev(20, 50, 52, 0.60),   // E3 real chord tone (not +12/+19) -> kept
+            ev(80, 110, 48, 0.85),  // C3 fundamental
+            ev(80, 110, 60, 0.80),  // C4 strong intentional octave (>= 0.72 * 0.85) -> kept
             ev(140, 170, 48, 0.90), // C3 fundamental
             ev(145, 170, 60, 0.50), // C4 starts 5 frames later (> ±2) -> kept
         ];
@@ -501,16 +497,10 @@ mod tests {
     #[test]
     fn estimates_bpm_for_90_and_120_bpm_trains() {
         let bpm_90 = estimate_bpm(&onset_train(90.0, 16));
-        assert!(
-            (bpm_90 - 90.0).abs() <= 2.0,
-            "expected ~90 BPM, got {bpm_90}"
-        );
+        assert!((bpm_90 - 90.0).abs() <= 2.0, "expected ~90 BPM, got {bpm_90}");
 
         let bpm_120 = estimate_bpm(&onset_train(120.0, 16));
-        assert!(
-            (bpm_120 - 120.0).abs() <= 2.0,
-            "expected ~120 BPM, got {bpm_120}"
-        );
+        assert!((bpm_120 - 120.0).abs() <= 2.0, "expected ~120 BPM, got {bpm_120}");
     }
 
     #[test]

@@ -7,9 +7,7 @@ pub mod storage;
 use std::path::Path;
 use std::sync::Mutex;
 
-use laptoppiano_mapper::{
-    map_timeline, notation, parse_midi, songs, KeyLayout, TimelineMapped, TimelineOptions,
-};
+use laptoppiano_mapper::{map_timeline, notation, parse_midi, songs, KeyLayout, TimelineMapped, TimelineOptions};
 use laptoppiano_transcribe::{transcribe_file_with_preset, TranscribePreset};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -166,9 +164,8 @@ fn load_song(
             .iter()
             .find(|s| s.title == title)
             .ok_or_else(|| format!("找不到内置曲目：{title}"))?;
-        let score =
-            notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
-                .map_err(|e| format!("解析内置曲目失败：{e}"))?;
+        let score = notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
+            .map_err(|e| format!("解析内置曲目失败：{e}"))?;
         let timeline = map_timeline(&score, &options);
         return Ok(LoadedSong {
             id,
@@ -249,10 +246,7 @@ fn register_midi_bytes(
     } else {
         lib.songs.push(stored);
     }
-    state
-        .storage
-        .save(&lib)
-        .map_err(|e| format!("保存曲库索引失败：{e}"))?;
+    state.storage.save(&lib).map_err(|e| format!("保存曲库索引失败：{e}"))?;
 
     Ok(summary)
 }
@@ -312,13 +306,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
             match res {
                 Ok(midi_bytes) => {
                     let state = app.state::<AppState>();
-                    match register_midi_bytes(
-                        &state,
-                        &midi_bytes,
-                        title.clone(),
-                        "transcribed",
-                        Some(preset_label),
-                    ) {
+                    match register_midi_bytes(&state, &midi_bytes, title.clone(), "transcribed", Some(preset_label)) {
                         Ok(song) => {
                             let _ = app.emit(
                                 "transcribe-done",
@@ -393,11 +381,9 @@ async fn pick_file_cross_platform(
             let _ = tx.send(picked);
         })
         .map_err(|e| format!("无法在主线程打开文件选择器：{e}"))?;
-        tauri::async_runtime::spawn_blocking(move || {
-            rx.recv().map_err(|e| format!("文件选择器已取消：{e}"))
-        })
-        .await
-        .map_err(|e| format!("打开文件选择器失败：{e}"))?
+        tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|e| format!("文件选择器已取消：{e}")))
+            .await
+            .map_err(|e| format!("打开文件选择器失败：{e}"))?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -429,10 +415,7 @@ fn delete_song(state: State<'_, AppState>, id: String) -> Result<(), String> {
     if !still_used {
         state.storage.delete_midi(&removed.file);
     }
-    state
-        .storage
-        .save(&lib)
-        .map_err(|e| format!("保存曲库索引失败：{e}"))?;
+    state.storage.save(&lib).map_err(|e| format!("保存曲库索引失败：{e}"))?;
     Ok(())
 }
 
@@ -444,10 +427,7 @@ fn save_progress(state: State<'_, AppState>, id: String, progress_pct: u8) -> Re
     if let Some(song) = lib.songs.iter_mut().find(|s| s.id == id) {
         song.progress_pct = clamped;
     }
-    state
-        .storage
-        .save(&lib)
-        .map_err(|e| format!("保存练习进度失败：{e}"))?;
+    state.storage.save(&lib).map_err(|e| format!("保存练习进度失败：{e}"))?;
     Ok(())
 }
 

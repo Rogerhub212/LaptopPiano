@@ -130,8 +130,7 @@ impl Piano {
             }
         }
         self.counter += 1;
-        self.voices
-            .push(Voice::new(pitch, velocity, self.sr, self.counter));
+        self.voices.push(Voice::new(pitch, velocity, self.sr, self.counter));
     }
 
     pub fn note_off(&mut self, pitch: u8) {
