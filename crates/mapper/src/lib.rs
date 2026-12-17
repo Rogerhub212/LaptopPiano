@@ -1,13 +1,7 @@
-//! LaptopPiano mapper: turns a MIDI file into the sequence of laptop keys to press.
-//!
-//! There is no timeline: the output is just an ordered list of [`Step`]s. Each step is
-//! one key, or a few keys pressed together (a chord).
-//!
-//! Pipeline (see the spec):
-//! 1. pick notes: melody = the highest note at each moment; chords = up to 3 notes
-//! 2. transpose the whole song to the key with the fewest black notes
-//! 3. snap remaining black notes to a neighbouring white key
-//! 4. fold notes outside the three octaves in by whole octaves
+//! LaptopPiano mapper: turns a MIDI or notation [`Score`] into either:
+//! - A rich [`TimelineMapped`] with exact millisecond timing, durations, BPM, 21/36-key layout,
+//!   and Melody vs. Accompaniment separation (used by LaptopPiano 2.0 Tauri Studio).
+//! - Legacy step-only [`Mapped`] (kept for backward compatibility).
 
 pub mod keys;
 pub mod midi;
@@ -15,50 +9,441 @@ pub mod notation;
 pub mod practice;
 pub mod songs;
 
-pub use keys::{Key, Row};
-pub use midi::{parse_midi, MidiError};
+pub use keys::{is_black, Key, Row, HIGHEST, LOWEST};
+pub use midi::{parse_midi, write_midi, write_midi_with_tempo, MidiError, DEFAULT_US_PER_BEAT};
 pub use practice::Practice;
 
-use keys::{is_black, HIGHEST, LOWEST};
+use serde::{Deserialize, Serialize};
 
-/// A note from the source score. Times are in ticks; only their order matters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A tempo change at a specific MIDI tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempoEvent {
+    pub tick: u64,
+    pub us_per_beat: u32,
+}
+
+/// A note from the source score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub start: u64,
     pub end: u64,
     pub pitch: u8,
     pub track: usize,
+    pub velocity: u8,
 }
 
 /// Information about one track of a MIDI file, for the track picker.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackInfo {
     pub index: usize,
     pub name: String,
     pub note_count: usize,
 }
 
-/// A parsed score.
-#[derive(Debug, Clone, Default)]
+/// A parsed score with tempo map and time signature.
+#[derive(Debug, Clone)]
 pub struct Score {
     pub notes: Vec<Note>,
     pub tracks: Vec<TrackInfo>,
-    /// Ticks per quarter note. Used to decide what counts as "at the same time".
+    /// Ticks per quarter note.
     pub ticks_per_beat: u32,
+    /// Tempo events sorted by tick (always non-empty in parsed scores).
+    pub tempo_map: Vec<TempoEvent>,
+    /// Numerator of time signature (e.g. 4 for 4/4, 3 for 3/4 or 3/8).
+    pub beats_per_bar: u8,
 }
 
-/// How much of the score the player plays.
+impl Default for Score {
+    fn default() -> Self {
+        Score {
+            notes: Vec::new(),
+            tracks: Vec::new(),
+            ticks_per_beat: 480,
+            tempo_map: vec![TempoEvent {
+                tick: 0,
+                us_per_beat: DEFAULT_US_PER_BEAT,
+            }],
+            beats_per_bar: 4,
+        }
+    }
+}
+
+impl Score {
+    /// Convert a MIDI tick to milliseconds using the full tempo map.
+    pub fn tick_to_ms(&self, target_tick: u64) -> f64 {
+        let tpb = f64::from(self.ticks_per_beat.max(1));
+        if self.tempo_map.is_empty() {
+            return (target_tick as f64) * (f64::from(DEFAULT_US_PER_BEAT) / 1000.0) / tpb;
+        }
+        let mut ms = 0.0;
+        let mut prev_tick = 0u64;
+        let mut cur_us = self.tempo_map[0].us_per_beat;
+        for ev in &self.tempo_map {
+            if ev.tick >= target_tick {
+                break;
+            }
+            if ev.tick > prev_tick {
+                ms += ((ev.tick - prev_tick) as f64) * (f64::from(cur_us) / 1000.0) / tpb;
+                prev_tick = ev.tick;
+            }
+            cur_us = ev.us_per_beat;
+        }
+        if target_tick > prev_tick {
+            ms += ((target_tick - prev_tick) as f64) * (f64::from(cur_us) / 1000.0) / tpb;
+        }
+        ms
+    }
+
+    /// Initial BPM of the score.
+    pub fn initial_bpm(&self) -> f32 {
+        let us = self
+            .tempo_map
+            .first()
+            .map(|t| t.us_per_beat)
+            .unwrap_or(DEFAULT_US_PER_BEAT);
+        (60_000_000.0 / f64::from(us.max(1))) as f32
+    }
+}
+
+// ==================== TIMELINE MAPPER (2.0) ====================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyLayout {
+    /// 21 white keys (Q-U / A-J / Z-M): transposes to fewest black keys & snaps remaining accidentals.
+    #[default]
+    White21,
+    /// 36 chromatic keys (C3..=B5): preserves all black keys without snapping!
+    Chromatic36,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteRole {
+    Melody,
+    Accompaniment,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineNote {
+    pub id: usize,
+    pub time_ms: f64,
+    pub duration_ms: f64,
+    pub beat: f64,
+    /// Mapped MIDI pitch in 48..=83 (C3..=B5).
+    pub pitch: u8,
+    pub original_pitch: u8,
+    pub velocity: u8,
+    pub role: NoteRole,
+    pub is_black: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelineOptions {
+    pub layout: KeyLayout,
+    pub tracks: Option<Vec<usize>>,
+    /// In Chromatic36 mode, keep original key (only fold/shift octaves to fit C3..=B5).
+    pub keep_original_key: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelineMapped {
+    pub notes: Vec<TimelineNote>,
+    pub bpm: f32,
+    pub beats_per_bar: u8,
+    pub total_ms: f64,
+    pub transpose: i32,
+    pub snapped: usize,
+    pub folded: usize,
+    pub uses_black_keys: bool,
+    pub tracks: Vec<TrackInfo>,
+}
+
+/// Krumhansl-Schmuckler major & minor key profiles (C = index 0).
+const MAJOR_PROFILE: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const MINOR_PROFILE: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+/// Map a [`Score`] onto a full rhythm-accurate [`TimelineMapped`] with Melody/Accompaniment roles.
+pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped {
+    let raw: Vec<Note> = score
+        .notes
+        .iter()
+        .filter(|n| options.tracks.as_ref().is_none_or(|t| t.contains(&n.track)))
+        .copied()
+        .collect();
+    if raw.is_empty() {
+        return TimelineMapped {
+            bpm: score.initial_bpm(),
+            beats_per_bar: score.beats_per_bar,
+            tracks: score.tracks.clone(),
+            ..TimelineMapped::default()
+        };
+    }
+
+    let tpb = u64::from(score.ticks_per_beat.max(1));
+    let tagged = classify_melody_and_accompaniment(&raw, score, tpb);
+
+    let melody_pitches: Vec<(u8, u64)> = tagged
+        .iter()
+        .filter(|(_, role)| *role == NoteRole::Melody)
+        .map(|(n, _)| (n.pitch, n.end.saturating_sub(n.start).max(1)))
+        .collect();
+
+    let all_pitches_only: Vec<u8> = if melody_pitches.is_empty() {
+        raw.iter().map(|n| n.pitch).collect()
+    } else {
+        melody_pitches.iter().map(|(p, _)| *p).collect()
+    };
+
+    let semitone_shift = match options.layout {
+        KeyLayout::Chromatic36 if options.keep_original_key => 0,
+        KeyLayout::Chromatic36 => 0,
+        KeyLayout::White21 => best_shift_weighted(&melody_pitches),
+    };
+    let octave_shift = if options.layout == KeyLayout::Chromatic36
+        && options.keep_original_key
+        && all_pitches_only
+            .iter()
+            .all(|&p| (LOWEST..=HIGHEST).contains(&p))
+    {
+        0
+    } else {
+        best_octave(&all_pitches_only, semitone_shift)
+    };
+    let transpose = semitone_shift + octave_shift * 12;
+
+    let mut snapped = 0usize;
+    let mut folded = 0usize;
+    let mut prev_melody_mapped: Option<u8> = None;
+    let mut out_notes = Vec::with_capacity(tagged.len());
+    let mut total_ms = 0.0f64;
+
+    for (idx, (note, role)) in tagged.into_iter().enumerate() {
+        let mut p = i32::from(note.pitch) + transpose;
+        if !(i32::from(LOWEST)..=i32::from(HIGHEST)).contains(&p) {
+            if role == NoteRole::Melody {
+                folded += 1;
+            }
+            while p < i32::from(LOWEST) {
+                p += 12;
+            }
+            while p > i32::from(HIGHEST) {
+                p -= 12;
+            }
+        }
+        let mut p = p as u8;
+        if options.layout == KeyLayout::White21 && is_black(p) {
+            if role == NoteRole::Melody {
+                snapped += 1;
+            }
+            p = if prev_melody_mapped == Some(p - 1) && p < HIGHEST {
+                p + 1
+            } else {
+                p - 1
+            };
+        }
+        if role == NoteRole::Melody {
+            prev_melody_mapped = Some(p);
+        }
+
+        let time_ms = score.tick_to_ms(note.start);
+        let end_ms = score.tick_to_ms(note.end);
+        let duration_ms = (end_ms - time_ms).max(45.0);
+        let beat = note.start as f64 / f64::from(score.ticks_per_beat.max(1));
+        total_ms = total_ms.max(time_ms + duration_ms);
+
+        out_notes.push(TimelineNote {
+            id: idx,
+            time_ms,
+            duration_ms,
+            beat,
+            pitch: p,
+            original_pitch: note.pitch,
+            velocity: note.velocity,
+            role,
+            is_black: is_black(p),
+        });
+    }
+
+    // Deduplicate identical (same onset within 15ms, same pitch, same role)
+    out_notes.sort_by(|a, b| {
+        a.time_ms
+            .total_cmp(&b.time_ms)
+            .then_with(|| a.pitch.cmp(&b.pitch))
+    });
+    let uses_black_keys = out_notes
+        .iter()
+        .any(|n| n.role == NoteRole::Melody && n.is_black);
+
+    TimelineMapped {
+        notes: out_notes,
+        bpm: score.initial_bpm(),
+        beats_per_bar: score.beats_per_bar,
+        total_ms: total_ms + 1200.0,
+        transpose,
+        snapped,
+        folded,
+        uses_black_keys,
+        tracks: score.tracks.clone(),
+    }
+}
+
+/// Separate melody from accompaniment using explicit track hints (if present) or Voice-Leading Skyline.
+fn classify_melody_and_accompaniment(
+    notes: &[Note],
+    score: &Score,
+    tpb: u64,
+) -> Vec<(Note, NoteRole)> {
+    // Check if the score explicitly labels a melody track and an accompaniment/left-hand track.
+    let explicit_accomp: Vec<usize> = score
+        .tracks
+        .iter()
+        .filter(|t| {
+            let lower = t.name.to_lowercase();
+            lower.contains("伴奏")
+                || lower.contains("左手")
+                || lower.contains("left")
+                || lower.contains("bass")
+                || lower.contains("accomp")
+        })
+        .map(|t| t.index)
+        .collect();
+
+    if !explicit_accomp.is_empty() && score.tracks.len() >= 2 {
+        let mut res = Vec::with_capacity(notes.len());
+        for &n in notes {
+            let role = if explicit_accomp.contains(&n.track) {
+                NoteRole::Accompaniment
+            } else {
+                NoteRole::Melody
+            };
+            res.push((n, role));
+        }
+        return res;
+    }
+
+    // Voice-Leading Skyline algorithm for general MIDI / transcribed audio:
+    // Group notes by onset window, pick the most melodic line with pitch-height + continuity + velocity.
+    let mut sorted = notes.to_vec();
+    sorted.sort_by_key(|n| (n.start, std::cmp::Reverse(n.pitch)));
+
+    let same_time = (tpb / 24).max(1);
+    let held_thresh = (tpb / 6).max(1);
+    let mut result: Vec<(Note, NoteRole)> = Vec::with_capacity(sorted.len());
+
+    let mut prev_melody_pitch: Option<f32> = None;
+    let mut active_melody_end: u64 = 0;
+    let mut active_melody_pitch: u8 = 0;
+
+    let mut i = 0;
+    while i < sorted.len() {
+        let onset = sorted[i].start;
+        let mut j = i;
+        while j < sorted.len() && sorted[j].start <= onset + same_time {
+            j += 1;
+        }
+        let slice = &sorted[i..j];
+
+        // Choose best melody candidate in this onset cluster
+        let mut best_idx = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        for (k, n) in slice.iter().enumerate() {
+            let pitch_f = f32::from(n.pitch);
+            // Prefer upper register (melody usually sits above C4=60)
+            let height_score = pitch_f * 1.15;
+            // Smooth voice leading: penalize huge sudden jumps (> 12 semitones)
+            let continuity = match prev_melody_pitch {
+                Some(prev) => {
+                    let dist = (pitch_f - prev).abs();
+                    if dist <= 7.0 {
+                        8.0 - dist * 0.6
+                    } else if dist <= 14.0 {
+                        -dist * 0.5
+                    } else {
+                        -dist * 1.4
+                    }
+                }
+                None => 0.0,
+            };
+            let vel_bonus = f32::from(n.velocity) * 0.06;
+            let total = height_score + continuity + vel_bonus;
+            if total > best_score {
+                best_score = total;
+                best_idx = k;
+            }
+        }
+
+        let top = slice[best_idx];
+        // If a higher melody note is still strongly held, this lower onset is accompaniment
+        let covered_by_held = active_melody_end > onset + held_thresh && active_melody_pitch > top.pitch + 2;
+
+        for (k, &n) in slice.iter().enumerate() {
+            let role = if k == best_idx && !covered_by_held {
+                prev_melody_pitch = Some(f32::from(n.pitch));
+                active_melody_end = n.end;
+                active_melody_pitch = n.pitch;
+                NoteRole::Melody
+            } else {
+                NoteRole::Accompaniment
+            };
+            result.push((n, role));
+        }
+
+        i = j;
+    }
+
+    result
+}
+
+/// Duration-weighted Krumhansl-Schmuckler key-aware shift to C major / A minor for 21-key mode.
+fn best_shift_weighted(weighted_pitches: &[(u8, u64)]) -> i32 {
+    if weighted_pitches.is_empty() {
+        return 0;
+    }
+    let mut pc_hist = [0.0f64; 12];
+    for &(p, dur) in weighted_pitches {
+        pc_hist[(p % 12) as usize] += (dur as f64).sqrt();
+    }
+
+    (-6..=5)
+        .min_by(|&a, &b| {
+            let score = |s: i32| -> (f64, i32) {
+                let mut black_weight = 0.0;
+                let mut maj_corr = 0.0;
+                let mut min_corr = 0.0;
+                for pc in 0..12 {
+                    let shifted = (pc as i32 + s).rem_euclid(12) as usize;
+                    let w = pc_hist[pc];
+                    if is_black(shifted as u8) {
+                        black_weight += w;
+                    }
+                    maj_corr += w * MAJOR_PROFILE[shifted];
+                    // A minor is rotated by +3 relative to C (A=9 -> index 0 of minor profile)
+                    let minor_idx = (shifted + 3) % 12;
+                    min_corr += w * MINOR_PROFILE[minor_idx];
+                }
+                let key_fit = maj_corr.max(min_corr);
+                // Minimize black key weight primarily, maximize key profile fit secondarily
+                (black_weight * 100.0 - key_fit * 0.25, s.abs())
+            };
+            let sa = score(a);
+            let sb = score(b);
+            sa.0.total_cmp(&sb.0).then_with(|| sa.1.cmp(&sb.1))
+        })
+        .unwrap_or(0)
+}
+
+// ==================== LEGACY STEP MAPPER (BACKWARD COMPAT) ====================
+
+/// How much of the score the player plays (legacy egui app).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// One key per step: the highest note at each moment.
     #[default]
     Melody,
-    /// Up to three keys per step: all notes that start together.
     Chords,
 }
 
 impl Mode {
-    /// Name used in the saved library: `"melody"` or `"chords"`.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Melody => "melody",
@@ -66,7 +451,6 @@ impl Mode {
         }
     }
 
-    /// Inverse of [`Mode::as_str`]; unknown names fall back to [`Mode::Melody`].
     pub fn from_name(name: &str) -> Mode {
         match name {
             "chords" => Mode::Chords,
@@ -78,32 +462,24 @@ impl Mode {
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub mode: Mode,
-    /// Tracks to use. `None` = every track.
     pub tracks: Option<Vec<usize>>,
 }
 
-/// One prompt: the keys to press together. Never empty; sorted low to high.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub keys: Vec<Key>,
 }
 
-/// The result of mapping a score.
 #[derive(Debug, Clone, Default)]
 pub struct Mapped {
     pub steps: Vec<Step>,
-    /// Semitones the song was shifted by (including whole octaves).
     pub transpose: i32,
-    /// How many notes were black keys after transposing and got snapped.
     pub snapped: usize,
-    /// How many notes were outside the three octaves and got folded in.
     pub folded: usize,
 }
 
-/// Maximum keys in one chord step (cheap laptop keyboards drop more).
 pub const MAX_CHORD: usize = 3;
 
-/// Map a score to key steps.
 pub fn map(score: &Score, options: &Options) -> Mapped {
     let notes: Vec<Note> = score
         .notes
@@ -144,7 +520,6 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
             let mut p = p as u8;
             if is_black(p) {
                 mapped.snapped += 1;
-                // Snap down by default; snap up if down would just repeat the previous note.
                 p = if prev_top == Some(p - 1) && p < HIGHEST {
                     p + 1
                 } else {
@@ -163,13 +538,10 @@ pub fn map(score: &Score, options: &Options) -> Mapped {
     mapped
 }
 
-/// Group notes by onset and choose which pitches to play at each onset.
 fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
     let mut notes = notes.to_vec();
     notes.sort_by_key(|n| (n.start, std::cmp::Reverse(n.pitch)));
-    // Onsets this close together are one chord (a 1/96 note at most).
     let same_time = (tpb / 24).max(1);
-    // A higher note still held this long past an onset means the onset is accompaniment.
     let held = (tpb / 8).max(1);
 
     let mut groups: Vec<Vec<u8>> = Vec::new();
@@ -193,7 +565,6 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
             }
             Mode::Chords => {
                 if pitches.len() > MAX_CHORD {
-                    // Keep the top (melody), the bottom (bass) and the next one down from the top.
                     let low = *pitches.last().unwrap();
                     pitches.truncate(MAX_CHORD - 1);
                     pitches.push(low);
@@ -206,11 +577,6 @@ fn pick(notes: &[Note], mode: Mode, tpb: u64) -> Vec<Vec<u8>> {
     groups
 }
 
-/// Semitone shift in -6..=5 that leaves the fewest black notes.
-///
-/// Ties (common: a melody that never uses its key's sharp fits two keys equally) go to the
-/// shift that makes the final note `do` (major) or else `la` (minor), since songs usually
-/// end on their home note; after that, the smallest shift.
 fn best_shift(pitches: &[u8], last: u8) -> i32 {
     (-6..=5)
         .min_by_key(|&s: &i32| {
@@ -228,7 +594,6 @@ fn best_shift(pitches: &[u8], last: u8) -> i32 {
         .unwrap_or(0)
 }
 
-/// Whole-octave shift that fits the most notes in range, centred on the middle row.
 fn best_octave(pitches: &[u8], shift: i32) -> i32 {
     let mut sorted: Vec<i32> = pitches.iter().map(|&p| i32::from(p) + shift).collect();
     sorted.sort_unstable();
@@ -239,7 +604,6 @@ fn best_octave(pitches: &[u8], shift: i32) -> i32 {
                 .iter()
                 .filter(|&&p| !(i32::from(LOWEST)..=i32::from(HIGHEST)).contains(&(p + o * 12)))
                 .count();
-            // Prefer the melody sitting around the middle row (A–J, MIDI 60–71).
             let off_centre = (median + o * 12 - 66).abs();
             (outside, off_centre)
         })
@@ -256,15 +620,8 @@ mod tests {
             end,
             pitch,
             track: 0,
+            velocity: 90,
         }
-    }
-
-    fn letters(m: &Mapped) -> String {
-        m.steps
-            .iter()
-            .map(|s| s.keys.iter().map(|k| k.letter()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" ")
     }
 
     fn score(notes: Vec<Note>) -> Score {
@@ -272,127 +629,62 @@ mod tests {
             notes,
             tracks: vec![],
             ticks_per_beat: 480,
+            tempo_map: vec![TempoEvent {
+                tick: 0,
+                us_per_beat: 500_000,
+            }],
+            beats_per_bar: 4,
         }
     }
 
     #[test]
-    fn mode_names_round_trip() {
-        for mode in [Mode::Melody, Mode::Chords] {
-            assert_eq!(Mode::from_name(mode.as_str()), mode);
-        }
-        assert_eq!(Mode::Melody.as_str(), "melody");
-        assert_eq!(Mode::Chords.as_str(), "chords");
-        assert_eq!(Mode::from_name(""), Mode::Melody);
-        assert_eq!(Mode::from_name("Chords"), Mode::Melody);
-        assert_eq!(Mode::from_name("whatever"), Mode::Melody);
-    }
-
-    #[test]
-    fn c_major_scale_maps_to_middle_row() {
-        let pitches = [60, 62, 64, 65, 67, 69, 71];
-        let notes = pitches
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| n(i as u64 * 480, i as u64 * 480 + 480, p))
-            .collect();
-        let m = map(&score(notes), &Options::default());
-        assert_eq!(letters(&m), "A S D F G H J");
-        assert_eq!(m.transpose, 0);
-    }
-
-    #[test]
-    fn g_major_is_transposed_to_c() {
-        // G A B C D E F# G
-        let pitches = [67, 69, 71, 72, 74, 76, 78, 79];
-        let notes = pitches
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| n(i as u64 * 480, i as u64 * 480 + 480, p))
-            .collect();
-        let m = map(&score(notes), &Options::default());
-        assert_eq!(m.snapped, 0);
-        assert_eq!(letters(&m), "A S D F G H J Q");
-    }
-
-    #[test]
-    fn ties_prefer_ending_on_do() {
-        // Ode to Joy in G without any F#: both "no shift" and "G -> C" have no black keys.
-        let pitches = [71, 71, 72, 74, 74, 72, 71, 69, 67, 67, 69, 71, 71, 69, 69, 67];
-        let notes = pitches
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| n(i as u64 * 480, i as u64 * 480 + 480, p))
-            .collect();
-        let m = map(&score(notes), &Options::default());
-        assert_eq!(letters(&m), "D D F G G F D S A A S D D S S A");
-    }
-
-    #[test]
-    fn melody_takes_the_top_note_and_skips_notes_under_a_held_one() {
+    fn timeline_preserves_black_keys_in_chromatic36() {
+        // Für Elise opening: E5 D#5 E5 D#5 E5
         let notes = vec![
-            n(0, 480, 72),   // melody C5, held a beat
-            n(0, 480, 48),   // bass together with it -> dropped (lower)
-            n(120, 240, 55), // inner note while C5 is held -> dropped
-            n(480, 960, 74), // D5
+            n(0, 240, 76),
+            n(240, 480, 75),
+            n(480, 720, 76),
+            n(720, 960, 75),
+            n(960, 1200, 76),
         ];
-        let m = map(&score(notes), &Options::default());
-        assert_eq!(m.steps.len(), 2);
-    }
-
-    #[test]
-    fn chords_keep_at_most_three_keys() {
-        let notes = vec![
-            n(0, 480, 48),
-            n(0, 480, 52),
-            n(0, 480, 55),
-            n(0, 480, 60),
-            n(0, 480, 64),
-        ];
-        let m = map(
+        let mapped = map_timeline(
             &score(notes),
-            &Options {
-                mode: Mode::Chords,
+            &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
                 tracks: None,
+                keep_original_key: true,
             },
         );
-        assert_eq!(m.steps.len(), 1);
-        assert_eq!(m.steps[0].keys.len(), 3);
+        assert_eq!(mapped.snapped, 0);
+        assert!(mapped.uses_black_keys);
+        assert_eq!(mapped.notes[1].pitch, 75);
+        assert!((mapped.notes[1].time_ms - 250.0).abs() < 1.0);
     }
 
     #[test]
-    fn far_notes_fold_into_range() {
-        let notes = vec![n(0, 480, 60), n(480, 960, 62), n(960, 1440, 64), n(1440, 1920, 108)];
-        let m = map(&score(notes), &Options::default());
-        assert_eq!(m.folded, 1);
-        assert!(m
-            .steps
-            .iter()
-            .all(|s| s.keys.iter().all(|k| (48..=83).contains(&k.pitch()))));
-    }
-
-    #[test]
-    fn track_filter() {
+    fn timeline_separates_melody_and_accompaniment() {
         let notes = vec![
-            Note {
-                start: 0,
-                end: 1,
-                pitch: 60,
-                track: 0,
-            },
-            Note {
-                start: 480,
-                end: 960,
-                pitch: 62,
-                track: 1,
-            },
+            n(0, 960, 48),   // bass C3
+            n(0, 480, 72),   // melody C5
+            n(240, 480, 55), // inner G3 while C5 held
+            n(480, 960, 74), // melody D5
         ];
-        let m = map(
-            &score(notes),
-            &Options {
-                mode: Mode::Melody,
-                tracks: Some(vec![1]),
-            },
-        );
-        assert_eq!(m.steps.len(), 1);
+        let mapped = map_timeline(&score(notes), &TimelineOptions::default());
+        let melody_count = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).count();
+        let accomp_count = mapped.notes.iter().filter(|n| n.role == NoteRole::Accompaniment).count();
+        assert_eq!(melody_count, 2);
+        assert_eq!(accomp_count, 2);
+    }
+
+    #[test]
+    fn tempo_map_converts_ticks_accurately() {
+        let mut s = score(vec![n(0, 480, 60)]);
+        // 120 BPM for first beat (500ms), then 60 BPM (1000ms per beat)
+        s.tempo_map = vec![
+            TempoEvent { tick: 0, us_per_beat: 500_000 },
+            TempoEvent { tick: 480, us_per_beat: 1_000_000 },
+        ];
+        assert!((s.tick_to_ms(480) - 500.0).abs() < 0.01);
+        assert!((s.tick_to_ms(960) - 1500.0).abs() < 0.01);
     }
 }

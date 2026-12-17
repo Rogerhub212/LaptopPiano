@@ -1,0 +1,217 @@
+import type { AudioSettings } from '../types/music';
+
+interface ActiveVoice {
+  oscs: OscillatorNode[];
+  gain: GainNode;
+  released: boolean;
+}
+
+/**
+ * Warm studio concert piano Web Audio fallback for plain browser preview
+ * when running outside Tauri (`pnpm dev` in a standard browser).
+ */
+export class WebPianoAudio {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private reverb: ConvolverNode | null = null;
+  private wetGain: GainNode | null = null;
+  private activeVoices = new Map<number, ActiveVoice[]>();
+  private heldKeys = new Set<number>();
+  private pedalDown = false;
+
+  private settings: AudioSettings = {
+    reverb: 0.36,
+    natural_tail_ms: 850,
+    master_volume: 0.78,
+    accomp_volume: 0.58,
+  };
+
+  private ensure() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return;
+    }
+    const AC =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    this.ctx = new AC();
+
+    const comp = this.ctx.createDynamicsCompressor();
+    comp.threshold.value = -15;
+    comp.knee.value = 20;
+    comp.ratio.value = 3.5;
+    comp.connect(this.ctx.destination);
+
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.settings.master_volume * 0.92;
+    this.master.connect(comp);
+
+    const rate = this.ctx.sampleRate;
+    const len = Math.floor(rate * 2.5);
+    const impulse = this.ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, 2.8);
+        data[i] = (Math.random() * 2 - 1) * env * 0.4;
+      }
+    }
+
+    this.reverb = this.ctx.createConvolver();
+    this.reverb.buffer = impulse;
+    this.wetGain = this.ctx.createGain();
+    this.wetGain.gain.value = this.settings.reverb;
+    this.reverb.connect(this.wetGain);
+    this.wetGain.connect(comp);
+  }
+
+  updateSettings(next: AudioSettings) {
+    this.settings = { ...next };
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.settings.master_volume * 0.92, this.ctx.currentTime, 0.02);
+    }
+    if (this.wetGain && this.ctx) {
+      this.wetGain.gain.setTargetAtTime(this.settings.reverb, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  noteOn(pitch: number, velocity = 0.85, isAccomp = false) {
+    this.ensure();
+    if (!this.ctx || !this.master || !this.reverb) return;
+
+    const now = this.ctx.currentTime;
+    const freq = 440 * Math.pow(2, (pitch - 69) / 12);
+    const accompScale = isAccomp ? Math.max(0.05, this.settings.accomp_volume) : 1.0;
+    const vel = Math.max(
+      0.1,
+      Math.min(1.0, velocity * (0.95 + Math.random() * 0.1) * accompScale),
+    );
+
+    const voiceGain = this.ctx.createGain();
+    voiceGain.gain.setValueAtTime(0.0001, now);
+    voiceGain.gain.linearRampToValueAtTime(vel * 0.31, now + 0.007);
+    const ringTime = Math.max(1.8, Math.min(6.0, 3.6 * Math.pow(261.6 / freq, 0.45)));
+    voiceGain.gain.exponentialRampToValueAtTime(vel * 0.035, now + ringTime);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(7500, freq * (5.5 + vel * 5)), now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(360, freq * 1.9), now + 0.65);
+
+    const osc1 = this.ctx.createOscillator();
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, now);
+
+    const osc2 = this.ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 2.001, now);
+    const g2 = this.ctx.createGain();
+    g2.gain.value = 0.32;
+
+    const osc3 = this.ctx.createOscillator();
+    osc3.type = 'sine';
+    osc3.frequency.setValueAtTime(freq * 3.0035, now);
+    const g3 = this.ctx.createGain();
+    g3.gain.value = 0.11;
+
+    osc1.connect(filter);
+    osc2.connect(g2);
+    g2.connect(filter);
+    osc3.connect(g3);
+    g3.connect(filter);
+
+    filter.connect(voiceGain);
+    voiceGain.connect(this.master);
+    voiceGain.connect(this.reverb);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc3.start(now);
+
+    const voice: ActiveVoice = { oscs: [osc1, osc2, osc3], gain: voiceGain, released: false };
+    const list = this.activeVoices.get(pitch) ?? [];
+    while (list.length >= 2) {
+      const old = list.shift();
+      if (old) this.releaseVoice(old, 0.09);
+    }
+    list.push(voice);
+    this.activeVoices.set(pitch, list);
+
+    if (!isAccomp) this.heldKeys.add(pitch);
+  }
+
+  noteOff(pitch: number, isAccomp = false) {
+    if (!isAccomp) this.heldKeys.delete(pitch);
+    if (this.pedalDown && !isAccomp) return;
+    const list = this.activeVoices.get(pitch);
+    if (!list) return;
+    const tailSec = Math.max(0.15, this.settings.natural_tail_ms / 1000);
+    const tail = isAccomp ? Math.max(0.45, tailSec) : tailSec;
+    while (list.length > 0) {
+      const v = list.shift();
+      if (v) this.releaseVoice(v, tail);
+    }
+  }
+
+  allNotesOff() {
+    this.heldKeys.clear();
+    for (const [, list] of this.activeVoices.entries()) {
+      while (list.length > 0) {
+        const v = list.shift();
+        if (v) this.releaseVoice(v, 0.12);
+      }
+    }
+  }
+
+  setPedal(down: boolean) {
+    if (this.pedalDown === down) return;
+    this.pedalDown = down;
+    if (!down) {
+      const tailSec = Math.min(0.4, Math.max(0.15, this.settings.natural_tail_ms / 1000));
+      for (const [pitch, list] of this.activeVoices.entries()) {
+        if (!this.heldKeys.has(pitch)) {
+          while (list.length > 0) {
+            const v = list.shift();
+            if (v) this.releaseVoice(v, tailSec);
+          }
+        }
+      }
+    }
+  }
+
+  hasActiveVoice(pitch: number): boolean {
+    return (this.activeVoices.get(pitch)?.length ?? 0) > 0;
+  }
+
+  playMetronome(accent: boolean) {
+    this.ensure();
+    if (!this.ctx || !this.master) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(accent ? 1180 : 820, now);
+    g.gain.setValueAtTime(accent ? 0.11 : 0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  private releaseVoice(voice: ActiveVoice, releaseSec: number) {
+    if (!this.ctx || voice.released) return;
+    voice.released = true;
+    const now = this.ctx.currentTime;
+    try {
+      voice.gain.gain.cancelScheduledValues(now);
+      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.gain.gain.value), now);
+      voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + releaseSec);
+      voice.oscs.forEach((o) => o.stop(now + releaseSec + 0.03));
+    } catch {
+      // Ignore already-stopped oscillators
+    }
+  }
+}

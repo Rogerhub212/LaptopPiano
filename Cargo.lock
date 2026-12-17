@@ -1967,6 +1967,7 @@ name = "laptoppiano-mapper"
 version = "0.2.0"
 dependencies = [
  "midly",
+ "serde",
 ]
 
 [[package]]

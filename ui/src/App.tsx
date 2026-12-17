@@ -1,0 +1,1057 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { backend } from './api/backend';
+import { UploadDropIcon } from './components/Icons';
+import { PedalFooter } from './components/PedalFooter';
+import { PianoDeck } from './components/PianoDeck';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { WaterfallStage } from './components/WaterfallStage';
+import {
+  ALL_KEYS_BY_PITCH,
+  KEY_TO_BLACK,
+  KEY_TO_WHITE,
+  PREROLL_SEC,
+  effectivePitch,
+} from './constants/keyboard';
+import type {
+  AudioSettings,
+  BeamEffect,
+  LayoutMode,
+  LoadedSong,
+  PlayMode,
+  RuntimeNote,
+  SongSummary,
+  TranscribePreset,
+  TranscribeProgress,
+} from './types/music';
+import {
+  drawWaterfall,
+  fmtTime,
+  getPedalCueAt,
+  laneXAndW,
+  type PedalCueState,
+} from './utils/waterfallRenderer';
+
+const MIDI_EXTS = ['.mid', '.midi'];
+const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
+
+function extOf(path: string): string {
+  const idx = path.lastIndexOf('.');
+  return idx >= 0 ? path.slice(idx).toLowerCase() : '';
+}
+
+interface PlaybackEngineState {
+  notes: RuntimeNote[];
+  totalTime: number;
+  bpm: number;
+  beatsPerBar: number;
+  songId: string | null;
+  mode: PlayMode;
+  layout: LayoutMode;
+  ergoOverlap: boolean;
+  autoAccomp: boolean;
+  showAccompBars: boolean;
+  forgivingWait: boolean;
+  autoPedal: boolean;
+  metronome: boolean;
+  speed: number;
+  lookahead: number;
+  playing: boolean;
+  time: number;
+  combo: number;
+  lastMelodyPitch: number | null;
+  pressedPitches: Set<number>;
+  sustainedPitches: Set<number>;
+  pedalDown: boolean;
+  beams: BeamEffect[];
+  lastBeatTicked: number;
+  lastSavedProgressPct: number;
+  autoTimers: Set<number>;
+}
+
+export const App: React.FC = () => {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [songs, setSongs] = useState<SongSummary[]>([]);
+  const [loadedSong, setLoadedSong] = useState<LoadedSong | null>(null);
+  const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
+
+  const [mode, setMode] = useState<PlayMode>('wait');
+  const [layout, setLayout] = useState<LayoutMode>('21');
+  const [ergoOverlap, setErgoOverlap] = useState(true);
+  const [autoAccomp, setAutoAccomp] = useState(true);
+  const [showAccompBars, setShowAccompBars] = useState(true);
+  const [forgivingWait, setForgivingWait] = useState(true);
+  const [autoPedal, setAutoPedal] = useState(false);
+  const [pedalCue, setPedalCue] = useState<PedalCueState>('idle');
+  const [metronome, setMetronome] = useState(false);
+  const [speed, setSpeed] = useState(1.0);
+  const [lookahead, setLookahead] = useState(4.2);
+  const [playing, setPlaying] = useState(false);
+  const [combo, setCombo] = useState(0);
+  const [judgeText, setJudgeText] = useState<string | null>(null);
+  const [pedalDown, setPedalDown] = useState(false);
+  const [audioStatus, setAudioStatus] = useState('大厅混响');
+  const [preset, setPreset] = useState<TranscribePreset>('piano');
+  const [transcribing, setTranscribing] = useState<TranscribeProgress | null>(null);
+  const [draggingOver, setDraggingOver] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>({
+    reverb: 0.52,
+    natural_tail_ms: 1100,
+    master_volume: 0.9,
+    accomp_volume: 0.6,
+  });
+
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const canvasSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const prevTargetPitchesRef = useRef<Set<number>>(new Set());
+  const prevTimeSecRef = useRef<number>(-1);
+  const prevSeekValRef = useRef<number>(-1);
+  const prevPedalCueRef = useRef<PedalCueState>('idle');
+  const timeCurRef = useRef<HTMLSpanElement | null>(null);
+  const seekRef = useRef<HTMLInputElement | null>(null);
+  const keyElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const judgeTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const engineRef = useRef<PlaybackEngineState>({
+    notes: [],
+    totalTime: 10,
+    bpm: 90,
+    beatsPerBar: 4,
+    songId: null,
+    mode: 'wait',
+    layout: '21',
+    ergoOverlap: true,
+    autoAccomp: true,
+    showAccompBars: true,
+    forgivingWait: true,
+    autoPedal: false,
+    metronome: false,
+    speed: 1.0,
+    lookahead: 4.2,
+    playing: false,
+    time: 0,
+    combo: 0,
+    lastMelodyPitch: null,
+    pressedPitches: new Set<number>(),
+    sustainedPitches: new Set<number>(),
+    pedalDown: false,
+    beams: [],
+    lastBeatTicked: -1,
+    lastSavedProgressPct: 0,
+    autoTimers: new Set<number>(),
+  });
+
+  const showToast = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 3600);
+  }, []);
+
+  const showJudge = useCallback((text: string) => {
+    setJudgeText(text);
+    if (judgeTimerRef.current !== null) {
+      window.clearTimeout(judgeTimerRef.current);
+    }
+    judgeTimerRef.current = window.setTimeout(() => {
+      setJudgeText(null);
+    }, 460);
+  }, []);
+
+  const clearAutoTimers = useCallback(() => {
+    const timers = engineRef.current.autoTimers;
+    timers.forEach((id) => window.clearTimeout(id));
+    timers.clear();
+  }, []);
+
+  const spawnBeam = useCallback((pitch: number) => {
+    const width = canvasSizeRef.current.width;
+    if (width <= 0) return;
+    const { x, w, color } = laneXAndW(pitch, width);
+    engineRef.current.beams.push({ x, w, color, life: 1.0 });
+  }, []);
+
+  const refreshSustainIndicators = useCallback((down: boolean) => {
+    const eng = engineRef.current;
+    keyElementsRef.current.forEach((el, pitch) => {
+      const sustained =
+        down &&
+        (eng.sustainedPitches.has(pitch) ||
+          eng.pressedPitches.has(pitch) ||
+          backend.hasWebVoice(pitch));
+      el.classList.toggle('sustained', sustained);
+    });
+  }, []);
+
+  const setPedal = useCallback(
+    (down: boolean) => {
+      const eng = engineRef.current;
+      if (eng.pedalDown === down) return;
+      eng.pedalDown = down;
+      setPedalDown(down);
+      backend.setPedal(down);
+      if (!down) {
+        eng.sustainedPitches.clear();
+      } else {
+        eng.pressedPitches.forEach((p) => eng.sustainedPitches.add(p));
+      }
+      refreshSustainIndicators(down);
+    },
+    [refreshSustainIndicators],
+  );
+
+  const restartSong = useCallback(
+    (autoPlay = false) => {
+      const eng = engineRef.current;
+      clearAutoTimers();
+      backend.allNotesOff();
+      eng.time = 0;
+      eng.combo = 0;
+      eng.lastBeatTicked = -1;
+      eng.notes.forEach((n) => {
+        n.hit = false;
+        n.autoPlayed = false;
+      });
+      eng.playing = autoPlay;
+      setCombo(0);
+      setPlaying(autoPlay);
+      if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
+      if (seekRef.current) seekRef.current.value = '0';
+    },
+    [clearAutoTimers],
+  );
+
+  const loadSongById = useCallback(
+    async (id: string, nextLayout: LayoutMode, trackIdx: number | null, autoPlay = false) => {
+      try {
+        const loaded = await backend.loadSong(id, nextLayout, trackIdx);
+        clearAutoTimers();
+        backend.allNotesOff();
+
+        const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
+          .map((n) => ({
+            ...n,
+            time: PREROLL_SEC + n.time_ms / 1000,
+            dur: Math.max(0.08, n.duration_ms / 1000),
+            hit: false,
+            autoPlayed: false,
+          }))
+          .sort((a, b) => a.time - b.time || a.pitch - b.pitch);
+
+        const totalSec = Math.max(
+          PREROLL_SEC + loaded.timeline.total_ms / 1000,
+          runtimeNotes.reduce((m, n) => Math.max(m, n.time + n.dur), 0) + 1.5,
+        );
+
+        const eng = engineRef.current;
+        eng.notes = runtimeNotes;
+        eng.totalTime = totalSec;
+        eng.bpm = loaded.timeline.bpm || 90;
+        eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
+        eng.songId = loaded.id;
+        eng.time = 0;
+        eng.combo = 0;
+        eng.lastBeatTicked = -1;
+        eng.lastMelodyPitch = null;
+        eng.lastSavedProgressPct = 0;
+        eng.playing = autoPlay;
+
+        setLoadedSong(loaded);
+        setCombo(0);
+        setPlaying(autoPlay);
+        if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
+        if (seekRef.current) seekRef.current.value = '0';
+      } catch (err) {
+        showToast(
+          `加载曲目失败：${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    },
+    [clearAutoTimers, showToast],
+  );
+
+  const refreshSongList = useCallback(async (): Promise<SongSummary[]> => {
+    try {
+      const list = await backend.listSongs();
+      setSongs(list);
+      return list;
+    } catch (err) {
+      showToast(
+        `读取曲库失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+      return [];
+    }
+  }, [showToast]);
+
+  // Sync reactive UI toggles into engineRef for zero-overhead 60fps loop reads
+  useEffect(() => {
+    engineRef.current.mode = mode;
+  }, [mode]);
+
+  useEffect(() => {
+    engineRef.current.layout = layout;
+  }, [layout]);
+
+  useEffect(() => {
+    engineRef.current.ergoOverlap = ergoOverlap;
+  }, [ergoOverlap]);
+
+  useEffect(() => {
+    engineRef.current.autoAccomp = autoAccomp;
+  }, [autoAccomp]);
+
+  useEffect(() => {
+    engineRef.current.showAccompBars = showAccompBars;
+  }, [showAccompBars]);
+
+  useEffect(() => {
+    engineRef.current.forgivingWait = forgivingWait;
+  }, [forgivingWait]);
+
+  useEffect(() => {
+    engineRef.current.autoPedal = autoPedal;
+    if (!autoPedal) {
+      setPedal(false);
+    }
+  }, [autoPedal, setPedal]);
+
+  useEffect(() => {
+    engineRef.current.metronome = metronome;
+  }, [metronome]);
+
+  useEffect(() => {
+    engineRef.current.speed = speed;
+  }, [speed]);
+
+  useEffect(() => {
+    engineRef.current.lookahead = lookahead;
+  }, [lookahead]);
+
+  // Initial load: audio settings, audio status, song list, first song
+  useEffect(() => {
+    backend.updateAudioSettings(audioSettings);
+    void backend.getAudioStatus().then((status) => setAudioStatus(status));
+
+    void (async () => {
+      const list = await refreshSongList();
+      if (list.length > 0) {
+        await loadSongById(list[0].id, '21', null, false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // File import helper (shared by button pickers and drag-and-drop)
+  const handlePathsImport = useCallback(
+    async (paths: string[], activePreset: TranscribePreset) => {
+      for (const path of paths) {
+        const ext = extOf(path);
+        if (MIDI_EXTS.includes(ext)) {
+          try {
+            const added = await backend.importMidiFile(path);
+            await refreshSongList();
+            setSelectedTrack(null);
+            await loadSongById(added.id, engineRef.current.layout, null, false);
+            showToast(`已导入 MIDI：${added.title}`);
+          } catch (err) {
+            showToast(
+              `MIDI 导入失败：${err instanceof Error ? err.message : String(err)}`,
+              true,
+            );
+          }
+        } else if (AUDIO_EXTS.includes(ext)) {
+          try {
+            const name = path.split(/[\\/]/).pop() ?? path;
+            setTranscribing({ title: name, progress: 0.05 });
+            await backend.startTranscription(path, activePreset);
+          } catch (err) {
+            setTranscribing(null);
+            showToast(
+              `音频扒谱启动失败：${err instanceof Error ? err.message : String(err)}`,
+              true,
+            );
+          }
+        } else {
+          showToast(`不支持的文件格式：${ext || path}`, true);
+        }
+      }
+    },
+    [loadSongById, refreshSongList, showToast],
+  );
+
+  // Listen for Tauri transcription & drag-drop events
+  const presetRef = useRef<TranscribePreset>(preset);
+  useEffect(() => {
+    presetRef.current = preset;
+  }, [preset]);
+
+  useEffect(() => {
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenDone: (() => void) | null = null;
+    let unlistenDrop: (() => void) | null = null;
+
+    void (async () => {
+      unlistenProgress = await backend.onTranscribeProgress((payload) => {
+        setTranscribing(payload);
+      });
+      unlistenDone = await backend.onTranscribeDone((payload) => {
+        setTranscribing(null);
+        if (payload.ok && payload.song) {
+          const song = payload.song;
+          void refreshSongList().then(() => {
+            setSelectedTrack(null);
+            void loadSongById(song.id, engineRef.current.layout, null, false);
+          });
+          showToast(`扒谱完成：${song.title}`);
+        } else {
+          showToast(`扒谱失败：${payload.error ?? '未知错误'}`, true);
+        }
+      });
+      unlistenDrop = await backend.onTauriDragDrop((paths) => {
+        setDraggingOver(false);
+        void handlePathsImport(paths, presetRef.current);
+      });
+    })();
+
+    return () => {
+      unlistenProgress?.();
+      unlistenDone?.();
+      unlistenDrop?.();
+    };
+  }, [handlePathsImport, loadSongById, refreshSongList, showToast]);
+
+  // HTML5 drag-drop overlay handlers
+  useEffect(() => {
+    let dragCounter = 0;
+    const onDragEnter = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter++;
+      setDraggingOver(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    const onDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter = Math.max(0, dragCounter - 1);
+      if (dragCounter === 0) setDraggingOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter = 0;
+      setDraggingOver(false);
+      if (!backend.isTauri()) {
+        showToast('拖拽导入 MIDI / 音频文件需要在桌面客户端（Tauri）中运行', true);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [showToast]);
+
+  // Waiting notes helper
+  const getWaitingNotes = useCallback((): RuntimeNote[] => {
+    const eng = engineRef.current;
+    const eps = 0.055;
+    const pending: RuntimeNote[] = [];
+    for (const n of eng.notes) {
+      if (n.hit) continue;
+      if (eng.autoAccomp && n.role === 'accompaniment') continue;
+      if (n.time <= eng.time + eps) pending.push(n);
+      else break;
+    }
+    return pending;
+  }, []);
+
+  const triggerUserPress = useCallback(
+    (pitch: number) => {
+      const eng = engineRef.current;
+      if (eng.pressedPitches.has(pitch)) return;
+      eng.pressedPitches.add(pitch);
+      if (eng.pedalDown) {
+        eng.sustainedPitches.add(pitch);
+      }
+      eng.lastMelodyPitch = pitch;
+      backend.noteOn(pitch, 0.88, false);
+      keyElementsRef.current.get(pitch)?.classList.add('pressed');
+      if (eng.pedalDown) {
+        keyElementsRef.current.get(pitch)?.classList.add('sustained');
+      }
+      spawnBeam(pitch);
+
+      if (eng.mode === 'wait') {
+        const waiting = getWaitingNotes();
+        const match = waiting.find(
+          (n) => effectivePitch(n.pitch, eng.layout) === pitch && !n.hit,
+        );
+        if (match) {
+          match.hit = true;
+          eng.combo++;
+          eng.playing = true;
+          setPlaying(true);
+          setCombo(eng.combo);
+        } else if (waiting.length > 0) {
+          eng.combo = 0;
+          setCombo(0);
+          const expectedPitch = effectivePitch(waiting[0].pitch, eng.layout);
+          const expectedLabel = ALL_KEYS_BY_PITCH.get(expectedPitch)?.label ?? '';
+          if (eng.forgivingWait) {
+            // Forgiving flow: mark current waiting step done and keep moving smoothly
+            waiting[0].hit = true;
+            eng.playing = true;
+            setPlaying(true);
+            if (expectedLabel) showJudge(`应按 ${expectedLabel}`);
+          } else if (expectedLabel) {
+            showJudge(`请按 ${expectedLabel}`);
+          }
+        }
+      } else if (eng.mode === 'follow' && eng.playing) {
+        let best: RuntimeNote | null = null;
+        let bestDiff = 0.3;
+        for (const n of eng.notes) {
+          if (n.hit) continue;
+          if (eng.autoAccomp && n.role === 'accompaniment') continue;
+          if (effectivePitch(n.pitch, eng.layout) !== pitch) continue;
+          const diff = Math.abs(n.time - eng.time);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = n;
+          }
+        }
+        if (best) {
+          best.hit = true;
+          eng.combo++;
+          setCombo(eng.combo);
+          showJudge(bestDiff < 0.12 ? 'PERFECT' : 'GOOD');
+        }
+      }
+    },
+    [getWaitingNotes, showJudge, spawnBeam],
+  );
+
+  const triggerUserRelease = useCallback((pitch: number) => {
+    const eng = engineRef.current;
+    eng.pressedPitches.delete(pitch);
+    backend.noteOff(pitch, false);
+    keyElementsRef.current.get(pitch)?.classList.remove('pressed');
+  }, []);
+
+  const isPitchPressed = useCallback((pitch: number) => {
+    return engineRef.current.pressedPitches.has(pitch);
+  }, []);
+
+  // Keyboard event bindings
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPedal(true);
+        return;
+      }
+      if (e.code === 'F5') {
+        e.preventDefault();
+        restartSong(true);
+        return;
+      }
+
+      const k = e.key.toLowerCase();
+      const eng = engineRef.current;
+      if (!eng.ergoOverlap && (k === 'k' || k === 'l')) return;
+
+      if (e.shiftKey && eng.layout === '36' && KEY_TO_BLACK.has(k)) {
+        const bk = KEY_TO_BLACK.get(k);
+        if (bk) triggerUserPress(bk.pitch);
+        return;
+      }
+      if (KEY_TO_WHITE.has(k)) {
+        const wk = KEY_TO_WHITE.get(k);
+        if (wk) triggerUserPress(wk.pitch);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPedal(false);
+        return;
+      }
+      const k = e.key.toLowerCase();
+      const bk = KEY_TO_BLACK.get(k);
+      if (bk) triggerUserRelease(bk.pitch);
+      const wk = KEY_TO_WHITE.get(k);
+      if (wk) triggerUserRelease(wk.pitch);
+    };
+
+    const onBlur = () => {
+      setPedal(false);
+      [...engineRef.current.pressedPitches].forEach((p) => triggerUserRelease(p));
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [restartSong, setPedal, triggerUserPress, triggerUserRelease]);
+
+  // Canvas resize observer (caches logical dimensions & 2D ctx so rAF never triggers layout reflow)
+  const resizeCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    const wrap = wrapRef.current;
+    if (!canvas || !wrap) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const width = wrap.clientWidth;
+    const height = wrap.clientHeight;
+    canvasSizeRef.current = { width, height };
+    canvas.width = Math.max(1, Math.floor(width * dpr));
+    canvas.height = Math.max(1, Math.floor(height * dpr));
+    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+    canvasCtxRef.current = ctx;
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }, []);
+
+  useEffect(() => {
+    resizeCanvas();
+    const wrap = wrapRef.current;
+    const ro = wrap ? new ResizeObserver(() => resizeCanvas()) : null;
+    if (ro && wrap) ro.observe(wrap);
+    window.addEventListener('resize', resizeCanvas);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', resizeCanvas);
+    };
+  }, [resizeCanvas]);
+
+  // 60fps Master Animation & Playback Loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const loop = (ts: number) => {
+      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      const eng = engineRef.current;
+
+      if (eng.playing) {
+        let blocked = false;
+        if (eng.mode === 'wait' && getWaitingNotes().length > 0) {
+          blocked = true;
+        }
+
+        if (!blocked) {
+          const prevTime = eng.time;
+          eng.time += dt * eng.speed;
+
+          // Metronome
+          if (eng.metronome && eng.time >= PREROLL_SEC) {
+            const beatSec = 60 / Math.max(20, eng.bpm);
+            const beatIdx = Math.floor((eng.time - PREROLL_SEC) / beatSec);
+            if (beatIdx !== eng.lastBeatTicked && beatIdx >= 0) {
+              eng.lastBeatTicked = beatIdx;
+              backend.playMetronome(beatIdx % Math.max(1, eng.beatsPerBar) === 0);
+            }
+          }
+
+          // Auto-Accompaniment & Demo mode playback
+          for (const n of eng.notes) {
+            if (n.autoPlayed) continue;
+            const shouldAuto =
+              eng.mode === 'demo' ||
+              (eng.autoAccomp && n.role === 'accompaniment');
+            if (shouldAuto && n.time <= eng.time && n.time >= prevTime - 0.08) {
+              n.autoPlayed = true;
+              const p = effectivePitch(n.pitch, eng.layout);
+              const isAcc = n.role === 'accompaniment';
+              const vel = isAcc
+                ? Math.min(0.75, n.velocity || 0.62)
+                : Math.max(0.45, n.velocity || 0.85);
+              backend.noteOn(p, vel, isAcc);
+
+              const keyEl = keyElementsRef.current.get(p);
+              if (keyEl && !isAcc) {
+                keyEl.classList.add('pressed');
+                spawnBeam(p);
+              }
+
+              const releaseMs = Math.max(110, (n.dur / eng.speed) * 1000 * 0.9);
+              const timerId = window.setTimeout(() => {
+                eng.autoTimers.delete(timerId);
+                backend.noteOff(p, isAcc);
+                if (keyEl && !isAcc && !eng.pressedPitches.has(p)) {
+                  keyEl.classList.remove('pressed');
+                }
+              }, releaseMs);
+              eng.autoTimers.add(timerId);
+            }
+          }
+
+          // Periodic progress saving (every 10% milestone or end of song)
+          if (eng.songId && eng.totalTime > 0 && eng.mode !== 'demo') {
+            const pct = Math.min(100, Math.round((eng.time / eng.totalTime) * 100));
+            if (pct >= eng.lastSavedProgressPct + 10 || pct >= 99) {
+              eng.lastSavedProgressPct = pct;
+              const sid = eng.songId;
+              void backend.saveProgress(sid, pct);
+              setSongs((prev) =>
+                prev.map((s) =>
+                  s.id === sid ? { ...s, progress_pct: Math.max(s.progress_pct, pct) } : s,
+                ),
+              );
+            }
+          }
+
+          if (eng.time >= eng.totalTime) {
+            eng.playing = false;
+            setPlaying(false);
+          }
+        }
+      }
+
+      // Throttled scrubber DOM sync (zero redundant DOM writes per frame)
+      const curSec = Math.max(0, Math.floor(eng.time));
+      if (curSec !== prevTimeSecRef.current) {
+        prevTimeSecRef.current = curSec;
+        if (timeCurRef.current) {
+          timeCurRef.current.textContent = fmtTime(eng.time);
+        }
+      }
+      if (eng.totalTime > 0) {
+        const seekVal = Math.min(1000, Math.max(0, Math.round((eng.time / eng.totalTime) * 1000)));
+        if (seekVal !== prevSeekValRef.current) {
+          prevSeekValRef.current = seekVal;
+          if (seekRef.current) {
+            seekRef.current.value = String(seekVal);
+          }
+        }
+      }
+
+      // Diff-based target key highlight (only touches DOM when target keys actually change!)
+      const nextTargets = new Set<number>();
+      const targetWindow = eng.mode === 'wait' ? 0.1 : 0.16;
+      for (const n of eng.notes) {
+        if (n.hit) continue;
+        if (eng.autoAccomp && n.role === 'accompaniment') continue;
+        if (n.time >= eng.time - 0.06 && n.time <= eng.time + targetWindow) {
+          nextTargets.add(effectivePitch(n.pitch, eng.layout));
+        }
+      }
+      const prevTargets = prevTargetPitchesRef.current;
+      prevTargets.forEach((p) => {
+        if (!nextTargets.has(p)) {
+          keyElementsRef.current.get(p)?.classList.remove('target');
+        }
+      });
+      nextTargets.forEach((p) => {
+        if (!prevTargets.has(p)) {
+          keyElementsRef.current.get(p)?.classList.add('target');
+        }
+      });
+      prevTargetPitchesRef.current = nextTargets;
+
+      // Live sustain pedal cue + optional Auto-Pedal per measure (diffed, zero React churn!)
+      const nextPedalCue = eng.playing
+        ? getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar)
+        : 'idle';
+      if (nextPedalCue !== prevPedalCueRef.current) {
+        prevPedalCueRef.current = nextPedalCue;
+        setPedalCue(nextPedalCue);
+        if (eng.autoPedal || eng.mode === 'demo') {
+          setPedal(nextPedalCue === 'hold');
+        }
+      }
+
+      // Canvas draw using cached context & dimensions (zero layout reflow!)
+      const ctx = canvasCtxRef.current;
+      const { width, height } = canvasSizeRef.current;
+      if (ctx && width > 0 && height > 0) {
+        drawWaterfall({
+          ctx,
+          width,
+          height,
+          dt,
+          time: eng.time,
+          totalTime: eng.totalTime,
+          lookahead: eng.lookahead,
+          bpm: eng.bpm,
+          beatsPerBar: eng.beatsPerBar,
+          notes: eng.notes,
+          beams: eng.beams,
+          layout: eng.layout,
+          autoAccomp: eng.autoAccomp,
+          showAccompBars: eng.showAccompBars,
+          ergoOverlap: eng.ergoOverlap,
+          lastMelodyPitch: eng.lastMelodyPitch,
+          pedalDown: eng.pedalDown,
+        });
+      }
+
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    rafId = window.requestAnimationFrame(loop);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      clearAutoTimers();
+    };
+  }, [clearAutoTimers, getWaitingNotes, spawnBeam]);
+
+  // Derived data for PianoDeck & HUD
+  const usedBlackPitches = useMemo(() => {
+    const set = new Set<number>();
+    if (!loadedSong) return set;
+    for (const n of loadedSong.timeline.notes) {
+      if (n.role === 'melody' && n.is_black) {
+        set.add(n.pitch);
+      }
+    }
+    return set;
+  }, [loadedSong]);
+
+  const effectiveBpm = Math.round((loadedSong?.timeline.bpm ?? 90) * speed);
+  const totalTimeFormatted = useMemo(() => {
+    if (!loadedSong) return '0:00';
+    return fmtTime(PREROLL_SEC + loadedSong.timeline.total_ms / 1000);
+  }, [loadedSong]);
+
+  // Handlers
+  const handleModeChange = (nextMode: PlayMode) => {
+    setMode(nextMode);
+    engineRef.current.mode = nextMode;
+    if (nextMode === 'demo') {
+      restartSong(true);
+    }
+  };
+
+  const handleTogglePlay = () => {
+    const eng = engineRef.current;
+    if (eng.time >= eng.totalTime - 0.1) {
+      restartSong(true);
+    } else {
+      eng.playing = !eng.playing;
+      setPlaying(eng.playing);
+      if (!eng.playing) {
+        clearAutoTimers();
+        backend.allNotesOff();
+      }
+    }
+  };
+
+  const handleSeek = (ratio: number) => {
+    const eng = engineRef.current;
+    clearAutoTimers();
+    backend.allNotesOff();
+    eng.time = Math.max(0, Math.min(1, ratio)) * eng.totalTime;
+    eng.notes.forEach((n) => {
+      n.hit = n.time < eng.time;
+      n.autoPlayed = n.time < eng.time;
+    });
+  };
+
+  const handleAudioSettingsChange = (next: AudioSettings) => {
+    setAudioSettings(next);
+    backend.updateAudioSettings(next);
+  };
+
+  const handleToggleLayout = () => {
+    const nextLayout: LayoutMode = layout === '36' ? '21' : '36';
+    setLayout(nextLayout);
+    engineRef.current.layout = nextLayout;
+    if (loadedSong) {
+      void loadSongById(loadedSong.id, nextLayout, selectedTrack, false);
+    }
+  };
+
+  const handleSelectTrack = (trackIndex: number | null) => {
+    setSelectedTrack(trackIndex);
+    if (loadedSong) {
+      void loadSongById(loadedSong.id, layout, trackIndex, false);
+    }
+  };
+
+  const handleSelectSong = (song: SongSummary) => {
+    setSelectedTrack(null);
+    void loadSongById(song.id, layout, null, false);
+  };
+
+  const handleDeleteSong = async (song: SongSummary) => {
+    try {
+      await backend.deleteSong(song.id);
+      const list = await refreshSongList();
+      if (loadedSong?.id === song.id && list.length > 0) {
+        setSelectedTrack(null);
+        await loadSongById(list[0].id, layout, null, false);
+      }
+      showToast(`已删除：${song.title}`);
+    } catch (err) {
+      showToast(
+        `删除失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
+  };
+
+  const handleImportMidi = async () => {
+    if (!backend.isTauri()) {
+      showToast('MIDI 导入需要在桌面客户端（Tauri）中运行', true);
+      return;
+    }
+    try {
+      const path = await backend.pickMidiDialog();
+      if (path) {
+        await handlePathsImport([path], preset);
+      }
+    } catch (err) {
+      showToast(
+        `打开文件选择器失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
+  };
+
+  const handlePickAudioTranscribe = async () => {
+    if (!backend.isTauri()) {
+      showToast('音频 AI 扒谱需要在桌面客户端（Tauri）中运行', true);
+      return;
+    }
+    try {
+      const path = await backend.pickAudioDialog();
+      if (path) {
+        await handlePathsImport([path], preset);
+      }
+    } catch (err) {
+      showToast(
+        `打开音频选择器失败：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
+  };
+
+  return (
+    <div className="app">
+      <TopBar
+        mode={mode}
+        onModeChange={handleModeChange}
+        autoAccomp={autoAccomp}
+        onToggleAutoAccomp={() => setAutoAccomp((v) => !v)}
+        metronome={metronome}
+        onToggleMetronome={() => setMetronome((v) => !v)}
+        playing={playing}
+        onTogglePlay={handleTogglePlay}
+        onRestart={() => restartSong(mode === 'demo')}
+        onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+        speed={speed}
+        onSpeedChange={setSpeed}
+        lookahead={lookahead}
+        onLookaheadChange={setLookahead}
+        audioSettings={audioSettings}
+        onAudioSettingsChange={handleAudioSettingsChange}
+        layout={layout}
+        onToggleLayout={handleToggleLayout}
+        ergoOverlap={ergoOverlap}
+        onToggleErgoOverlap={() => setErgoOverlap((v) => !v)}
+        showAccompBars={showAccompBars}
+        onToggleShowAccompBars={() => setShowAccompBars((v) => !v)}
+        forgivingWait={forgivingWait}
+        onToggleForgivingWait={() => setForgivingWait((v) => !v)}
+        autoPedal={autoPedal}
+        onToggleAutoPedal={() => setAutoPedal((v) => !v)}
+        tracks={loadedSong?.timeline.tracks ?? []}
+        selectedTrack={selectedTrack}
+        onSelectTrack={handleSelectTrack}
+      />
+
+      <div className="main">
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          songs={songs}
+          activeSongId={loadedSong?.id ?? null}
+          onSelectSong={handleSelectSong}
+          onDeleteSong={handleDeleteSong}
+          onImportMidi={handleImportMidi}
+          onPickAudioTranscribe={handlePickAudioTranscribe}
+          preset={preset}
+          onPresetChange={setPreset}
+          transcribing={transcribing}
+        />
+
+        <main className="stage">
+          <WaterfallStage
+            wrapRef={wrapRef}
+            canvasRef={canvasRef}
+            timeCurRef={timeCurRef}
+            seekRef={seekRef}
+            title={loadedSong?.title ?? 'LaptopPiano Studio'}
+            subtitle={loadedSong?.subtitle ?? '正在加载曲库...'}
+            effectiveBpm={effectiveBpm}
+            combo={combo}
+            judgeText={judgeText}
+            totalTimeFormatted={totalTimeFormatted}
+            onSeek={handleSeek}
+          />
+
+          <PianoDeck
+            layout={layout}
+            ergoOverlap={ergoOverlap}
+            usedBlackPitches={usedBlackPitches}
+            keyElementsRef={keyElementsRef}
+            onPressPitch={triggerUserPress}
+            onReleasePitch={triggerUserRelease}
+            isPitchPressed={isPitchPressed}
+          />
+
+          <PedalFooter
+            pedalDown={pedalDown}
+            pedalCue={pedalCue}
+            autoPedal={autoPedal}
+            onPedalChange={setPedal}
+            layout={layout}
+            audioStatus={audioStatus}
+          />
+        </main>
+      </div>
+
+      {draggingOver && (
+        <div className="drop-overlay">
+          <div className="drop-card">
+            <UploadDropIcon />
+            <h3>松开即可导入曲目</h3>
+            <p>支持 .mid / .midi 乐谱，或 .mp3 / .wav / .flac 音频 AI 扒谱</p>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`toast${toast.error ? ' error' : ''}`}>
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

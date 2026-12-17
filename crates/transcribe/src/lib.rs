@@ -13,11 +13,14 @@ mod notes;
 
 use std::path::Path;
 
-use laptoppiano_mapper::{midi::write_midi, Note};
+use laptoppiano_mapper::{midi::write_midi_with_tempo, Note};
 use tract_onnx::prelude::*;
 
 pub use audio::{decode_file, resample};
-pub use notes::{decode_notes, NoteEvent};
+pub use notes::{
+    amplitude_to_velocity, decode_notes, decode_notes_with_options, estimate_bpm,
+    filter_low_amplitude, suppress_harmonics, DecodeOptions, NoteEvent, TranscribePreset,
+};
 
 /// Basic Pitch works on 22.05 kHz mono audio.
 pub const SAMPLE_RATE: u32 = 22_050;
@@ -152,14 +155,24 @@ fn row(data: &[f32], t: usize) -> [f32; PITCHES] {
     r
 }
 
-/// Whole pipeline: audio file → notes → MIDI file bytes (one track, 10 ticks per frame).
-pub fn transcribe_file(path: &Path, mut progress: impl FnMut(f32)) -> Result<Vec<u8>, Error> {
+/// Whole pipeline using the default (`SoloPiano`) preset: audio file → notes → MIDI file bytes.
+pub fn transcribe_file(path: &Path, progress: impl FnMut(f32)) -> Result<Vec<u8>, Error> {
+    transcribe_file_with_preset(path, TranscribePreset::SoloPiano, progress)
+}
+
+/// Whole pipeline with an explicit [`TranscribePreset`]: audio file → notes → MIDI file bytes.
+pub fn transcribe_file_with_preset(
+    path: &Path,
+    preset: TranscribePreset,
+    mut progress: impl FnMut(f32),
+) -> Result<Vec<u8>, Error> {
     let (samples, rate) = decode_file(path)?;
     progress(0.02);
     let audio = resample(&samples, rate, SAMPLE_RATE);
     progress(0.05);
     let act = infer(&audio, |p| progress(0.05 + 0.9 * p))?;
-    let events = decode_notes(&act);
+    let opts = DecodeOptions::from_preset(preset);
+    let events = decode_notes_with_options(&act, &opts);
     progress(1.0);
     if events.is_empty() {
         return Err(Error::NoNotes);
@@ -167,18 +180,64 @@ pub fn transcribe_file(path: &Path, mut progress: impl FnMut(f32)) -> Result<Vec
     Ok(events_to_midi(&events))
 }
 
-/// Ticks per output frame in the MIDI we write; with 480 ticks per beat that's ~120 bpm.
-const TICKS_PER_FRAME: u64 = 10;
+const TICKS_PER_BEAT: u16 = 480;
 
+/// Convert detected note events into a single-track Standard MIDI File using the estimated BPM
+/// and realistic per-note velocities.
 pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
+    let bpm = estimate_bpm(events);
+    let ticks_per_frame =
+        (f64::from(TICKS_PER_BEAT) * f64::from(bpm)) / (60.0 * FRAMES_PER_SECOND as f64);
+
     let notes: Vec<Note> = events
         .iter()
-        .map(|e| Note {
-            start: e.start as u64 * TICKS_PER_FRAME,
-            end: e.end as u64 * TICKS_PER_FRAME,
-            pitch: e.pitch,
-            track: 0,
+        .map(|e| {
+            let start = (e.start as f64 * ticks_per_frame).round() as u64;
+            let end = ((e.end as f64 * ticks_per_frame).round() as u64).max(start + 1);
+            Note {
+                start,
+                end,
+                pitch: e.pitch,
+                track: 0,
+                velocity: amplitude_to_velocity(e.amplitude),
+            }
         })
         .collect();
-    write_midi(&notes, 480)
+    write_midi_with_tempo(&notes, TICKS_PER_BEAT, bpm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laptoppiano_mapper::parse_midi;
+
+    #[test]
+    fn events_to_midi_preserves_tempo_timing_and_velocity() {
+        // 90 BPM quarter-note train (frames_per_beat = 86 * 60 / 90 = 57.333)
+        let fpb = FRAMES_PER_SECOND as f32 * 60.0 / 90.0;
+        let events: Vec<NoteEvent> = (0..12)
+            .map(|i| {
+                let start = (i as f32 * fpb).round() as usize;
+                NoteEvent {
+                    start,
+                    end: start + 25,
+                    pitch: 60 + (i % 4) as u8,
+                    amplitude: if i % 2 == 0 { 0.90 } else { 0.40 },
+                }
+            })
+            .collect();
+
+        let bytes = events_to_midi(&events);
+        let score = parse_midi(&bytes).expect("valid midi");
+        assert!((score.initial_bpm() - 90.0).abs() <= 2.0, "bpm={}", score.initial_bpm());
+        assert_eq!(score.notes.len(), events.len());
+        // Stronger even notes have higher velocity than softer odd notes, all within 45..=115.
+        for n in &score.notes {
+            assert!((45..=115).contains(&n.velocity), "vel={}", n.velocity);
+        }
+        assert!(score.notes[0].velocity > score.notes[1].velocity);
+        // Real-time position of beat 4 (index 4) should be ~4 * (60/90) s = 2667 ms.
+        let t4_ms = score.tick_to_ms(score.notes[4].start);
+        assert!((t4_ms - 2666.7).abs() < 40.0, "t4_ms={t4_ms}");
+    }
 }

@@ -1,3 +1,8 @@
 target/
+src-tauri/target/
+ui/node_modules/
+ui/dist/
 *.wav
+*.msi
+*-setup.exe
 

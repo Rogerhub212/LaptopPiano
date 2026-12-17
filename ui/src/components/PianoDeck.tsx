@@ -1,0 +1,96 @@
+import React, { useEffect } from 'react';
+import { BLACK_KEYS, WHITE_KEYS } from '../constants/keyboard';
+import type { LayoutMode } from '../types/music';
+
+interface PianoDeckProps {
+  layout: LayoutMode;
+  ergoOverlap: boolean;
+  usedBlackPitches: Set<number>;
+  keyElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
+  onPressPitch: (pitch: number) => void;
+  onReleasePitch: (pitch: number) => void;
+  isPitchPressed: (pitch: number) => boolean;
+}
+
+export const PianoDeck: React.FC<PianoDeckProps> = ({
+  layout,
+  ergoOverlap,
+  usedBlackPitches,
+  keyElementsRef,
+  onPressPitch,
+  onReleasePitch,
+  isPitchPressed,
+}) => {
+  // Keep ref map clean on unmount
+  useEffect(() => {
+    const map = keyElementsRef.current;
+    return () => {
+      map.clear();
+    };
+  }, [keyElementsRef]);
+
+  const registerKey = (pitch: number) => (el: HTMLDivElement | null) => {
+    if (el) {
+      keyElementsRef.current.set(pitch, el);
+    } else {
+      keyElementsRef.current.delete(pitch);
+    }
+  };
+
+  return (
+    <div className="piano-deck">
+      <div className="felt-strip" />
+      <div className="keyboard">
+        {WHITE_KEYS.map((wk) => (
+          <div
+            key={wk.pitch}
+            ref={registerKey(wk.pitch)}
+            className={`wkey zone-${wk.zone}`}
+            data-pitch={wk.pitch}
+            onMouseDown={() => onPressPitch(wk.pitch)}
+            onMouseUp={() => onReleasePitch(wk.pitch)}
+            onMouseLeave={() => {
+              if (isPitchPressed(wk.pitch)) onReleasePitch(wk.pitch);
+            }}
+          >
+            <div className="zone-dot-key" />
+            {ergoOverlap && wk.altLabel && (
+              <div className="keycap-alt">{wk.altLabel}</div>
+            )}
+            <div className="keycap">{wk.label}</div>
+            <div className="jianpu">{wk.deg}</div>
+          </div>
+        ))}
+
+        {BLACK_KEYS.map((bk) => {
+          const dimmed = layout === '21' || !usedBlackPitches.has(bk.pitch);
+          const leftPct = ((bk.whiteIndex + 0.67) / WHITE_KEYS.length) * 100;
+          const widthPct = (0.62 / WHITE_KEYS.length) * 100;
+
+          return (
+            <div
+              key={bk.pitch}
+              ref={registerKey(bk.pitch)}
+              className={`bkey${dimmed ? ' dimmed' : ''}`}
+              data-pitch={bk.pitch}
+              style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                onPressPitch(bk.pitch);
+              }}
+              onMouseUp={(e) => {
+                e.stopPropagation();
+                onReleasePitch(bk.pitch);
+              }}
+              onMouseLeave={() => {
+                if (isPitchPressed(bk.pitch)) onReleasePitch(bk.pitch);
+              }}
+            >
+              <div className="bcap">{bk.label}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

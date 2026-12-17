@@ -7,3 +7,4 @@ description = "Turns a MIDI file into a sequence of laptop-keyboard keys to pres
 
 [dependencies]
 midly = "0.5"
+serde = { version = "1", features = ["derive"] }

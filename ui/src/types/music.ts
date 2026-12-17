@@ -1,0 +1,85 @@
+export type PlayMode = 'wait' | 'follow' | 'demo';
+export type LayoutMode = '21' | '36';
+export type TranscribePreset = 'piano' | 'vocal' | 'full';
+export type NoteRole = 'melody' | 'accompaniment';
+
+export interface SongSummary {
+  id: string;
+  title: string;
+  subtitle: string;
+  source_type: 'builtin' | 'midi' | 'transcribed';
+  bpm: number;
+  beats_per_bar: number;
+  progress_pct: number;
+}
+
+export interface TrackInfo {
+  index: number;
+  name: string;
+  note_count: number;
+}
+
+export interface TimelineNote {
+  id: number;
+  time_ms: number;
+  duration_ms: number;
+  beat: number;
+  pitch: number;
+  original_pitch: number;
+  velocity: number;
+  role: NoteRole;
+  is_black: boolean;
+}
+
+export interface TimelineMapped {
+  notes: TimelineNote[];
+  bpm: number;
+  beats_per_bar: number;
+  total_ms: number;
+  transpose: number;
+  snapped: number;
+  folded: number;
+  uses_black_keys: boolean;
+  tracks: TrackInfo[];
+}
+
+export interface LoadedSong {
+  id: string;
+  title: string;
+  subtitle: string;
+  timeline: TimelineMapped;
+}
+
+export interface RuntimeNote extends TimelineNote {
+  /** Time in seconds including PREROLL_SEC */
+  time: number;
+  /** Duration in seconds */
+  dur: number;
+  hit: boolean;
+  autoPlayed: boolean;
+}
+
+export interface AudioSettings {
+  reverb: number;
+  natural_tail_ms: number;
+  master_volume: number;
+  accomp_volume: number;
+}
+
+export interface TranscribeProgress {
+  title: string;
+  progress: number;
+}
+
+export interface TranscribeDone {
+  ok: boolean;
+  song?: SongSummary | null;
+  error?: string | null;
+}
+
+export interface BeamEffect {
+  x: number;
+  w: number;
+  color: string;
+  life: number;
+}
