@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "laptoppiano"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "cpal",
  "eframe",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "laptoppiano-mapper"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "midly",
  "serde",
@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "laptoppiano-transcribe"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "laptoppiano-mapper",
  "symphonia",

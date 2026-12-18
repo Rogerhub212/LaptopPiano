@@ -1,5 +1,7 @@
 import React from 'react';
+import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
+  LayoutMode,
   SongSummary,
   TranscribePreset,
   TranscribeProgress,
@@ -7,6 +9,8 @@ import type {
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
 
 interface SidebarProps {
+  locale: Locale;
+  layout: LayoutMode;
   collapsed: boolean;
   songs: SongSummary[];
   activeSongId: string | null;
@@ -19,13 +23,11 @@ interface SidebarProps {
   transcribing: TranscribeProgress | null;
 }
 
-const PRESETS: { id: TranscribePreset; label: string }[] = [
-  { id: 'piano', label: '钢琴独奏' },
-  { id: 'vocal', label: '人声清唱' },
-  { id: 'full', label: '完整歌曲' },
-];
+const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  locale,
+  layout,
   collapsed,
   songs,
   activeSongId,
@@ -37,6 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPresetChange,
   transcribing,
 }) => {
+  const t = STRINGS[locale];
   const builtinSongs = songs.filter((s) => s.source_type === 'builtin');
   const importedSongs = songs.filter((s) => s.source_type !== 'builtin');
 
@@ -48,32 +51,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             className="side-action-btn"
             onClick={onImportMidi}
-            title="导入本地 .mid / .midi 文件"
+            title={t.importMidiTitle}
           >
             <ImportMidiIcon />
-            <span>导入 MIDI</span>
+            <span>{t.importMidi}</span>
           </button>
           <button
             type="button"
             className="side-action-btn"
             onClick={onPickAudioTranscribe}
             disabled={transcribing !== null}
-            title="选择 MP3 / WAV / FLAC 音频进行 AI 扒谱"
+            title={t.aiTranscribeTitle}
           >
             <WaveformIcon />
-            <span>音频扒谱</span>
+            <span>{t.aiTranscribe}</span>
           </button>
         </div>
 
-        <div className="preset-row" title="音频扒谱预设">
-          {PRESETS.map((p) => (
+        <div className="preset-row" title={t.presetRowTitle}>
+          {PRESET_IDS.map((pId) => (
             <button
-              key={p.id}
+              key={pId}
               type="button"
-              className={`preset-chip${preset === p.id ? ' active' : ''}`}
-              onClick={() => onPresetChange(p.id)}
+              className={`preset-chip${preset === pId ? ' active' : ''}`}
+              onClick={() => onPresetChange(pId)}
             >
-              {p.label}
+              {t.presets[pId]}
             </button>
           ))}
         </div>
@@ -82,7 +85,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {transcribing && (
         <div className="transcribe-card">
           <div className="transcribe-head">
-            <span className="transcribe-title">正在扒谱 · {transcribing.title}</span>
+            <span className="transcribe-title">
+              {t.transcribing} · {transcribing.title}
+            </span>
             <span>{Math.round(transcribing.progress * 100)}%</span>
           </div>
           <div className="transcribe-track">
@@ -95,42 +100,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div className="side-scroll">
-        <div className="side-title">Repertoire · 精选曲目</div>
+        <div className="side-title">{t.repertoireHeading}</div>
         <div className="song-list">
-          {builtinSongs.map((s) => (
-            <div
-              key={s.id}
-              role="button"
-              tabIndex={0}
-              className={`song-item${s.id === activeSongId ? ' active' : ''}`}
-              onClick={() => onSelectSong(s)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onSelectSong(s);
-                }
-              }}
-            >
-              <div className="song-top-row">
-                <div className="song-name">{s.title}</div>
+          {builtinSongs.map((s) => {
+            const loc = localizeSong(s.title, s.subtitle, locale);
+            return (
+              <div
+                key={s.id}
+                role="button"
+                tabIndex={0}
+                className={`song-item${s.id === activeSongId ? ' active' : ''}`}
+                onClick={() => onSelectSong(s)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectSong(s);
+                  }
+                }}
+              >
+                <div className="song-top-row">
+                  <div className="song-name">{loc.title}</div>
+                </div>
+                <div className="song-sub">
+                  <span>{Math.round(s.bpm)} BPM</span>
+                  {s.progress_pct > 0 ? (
+                    <span className="song-progress">{Math.round(s.progress_pct)}%</span>
+                  ) : (
+                    <span>{s.beats_per_bar}/4</span>
+                  )}
+                </div>
               </div>
-              <div className="song-sub">
-                <span>{Math.round(s.bpm)} BPM</span>
-                {s.progress_pct > 0 ? (
-                  <span className="song-progress">{Math.round(s.progress_pct)}%</span>
-                ) : (
-                  <span>{s.beats_per_bar}/4</span>
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
-        <div className="side-title">Imported · 我的曲库</div>
+        <div className="side-title">{t.importedHeading}</div>
         {importedSongs.length === 0 ? (
-          <div className="side-empty">
-            拖入 MIDI 或音频文件至窗口即可快速导入并自动编配键位
-          </div>
+          <div className="side-empty">{t.emptyDropHint}</div>
         ) : (
           <div className="song-list">
             {importedSongs.map((s) => (
@@ -152,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     type="button"
                     className="song-delete"
-                    title="删除曲目"
+                    title={t.deleteSongTitle}
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteSong(s);
@@ -175,26 +181,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <div className="side-guide">
-        <div className="side-guide-head">顺手键位说明</div>
-        <div>
-          <span className="zone-dot" style={{ background: 'var(--high)' }} />
-          高音：<b>Q–U</b>（1&#x0307; 2&#x0307; 亦可按 <b>K / L</b>）
+      {layout === 'flow' ? (
+        <div className="side-guide">
+          <div className="side-guide-head">{t.guideFlowHead}</div>
+          <div>
+            <span className="zone-dot" style={{ background: 'var(--low)' }} />
+            {t.guideFlowLeft}
+            <b>A S D F</b>
+          </div>
+          <div>
+            <span className="zone-dot" style={{ background: 'var(--mid)' }} />
+            {t.guideFlowRight}
+            <b>J K L ;</b>
+          </div>
+          <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
+            {t.guideFlowHintLine1Prefix}
+            <b>Space</b>
+            {t.guideFlowHintLine1Suffix}
+            <br />
+            {t.guideFlowHintLine2}
+          </div>
         </div>
-        <div>
-          <span className="zone-dot" style={{ background: 'var(--mid)' }} />
-          中音：<b>A–J</b>（主力指区）
+      ) : (
+        <div className="side-guide">
+          <div className="side-guide-head">{t.guidePianoHead}</div>
+          <div>
+            <span className="zone-dot" style={{ background: 'var(--high)' }} />
+            {t.guideHighPrefix}
+            <b>Q–U</b>
+            {t.guideHighAltPrefix}
+            <b>K / L</b>
+            {t.guideHighAltSuffix}
+          </div>
+          <div>
+            <span className="zone-dot" style={{ background: 'var(--mid)' }} />
+            {t.guideMidPrefix}
+            <b>A–J</b>
+            {t.guideMidSuffix}
+          </div>
+          <div>
+            <span className="zone-dot" style={{ background: 'var(--low)' }} />
+            {t.guideLowPrefix}
+            <b>Z–M</b>
+          </div>
+          <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
+            {t.guidePianoHintLine1Prefix}
+            <b>Space</b>
+            {t.guidePianoHintLine1Suffix}
+            <br />
+            <b>G → K</b>
+            {t.guidePianoHintLine2Suffix}
+          </div>
         </div>
-        <div>
-          <span className="zone-dot" style={{ background: 'var(--low)' }} />
-          低音：<b>Z–M</b>
-        </div>
-        <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
-          按住 <b>Space</b> 踩延音踏板
-          <br />
-          <b>G → K</b> 无缝跨八度，音条主次同显
-        </div>
-      </div>
+      )}
     </aside>
   );
 };

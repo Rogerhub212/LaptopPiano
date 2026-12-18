@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **LaptopPiano** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-18
+
+### Initial Studio Release
+
+#### Highlights
+- **Tauri v2 + React + 60fps Canvas Desktop App** for Windows (x64 NSIS installer) and macOS (Universal Apple Silicon + Intel DMG).
+- **Bilingual Studio UI**: Complete **English** and **简体中文** interface with one-click switcher and automatic locale detection.
+
+#### Musicality & Playability
+- **8-Key Ergonomic Flow Mode (`A S D F` | `J K L ;`)**: Unbound from fixed pitches; maps any melody along its natural contour onto the typing home row while playing 100% authentic 88-key pitches.
+- **21-Key Beginner & 36-Key Chromatic Modes**: Fixed-pitch layouts with ergonomic `K / L` octave bridging, phrase-level debounce, and progressive disclosure of black keys.
+- **Smart Harmony Engine**: Automatic Krumhansl-Schmuckler key detection, clash-free diatonic harmony layering (`Off / Soft / Rich`), and auto-generated broken-chord piano accompaniment for solo melodies.
+- **Real Rhythm Waterfall**: Preserves MIDI tempo maps, time signatures, durations, and velocities across **Wait**, **Follow**, and **Preview** modes, with adjustable playback speed (`0.5x–1.35x`), fall speed, pre-roll lead-in, forgiving auto-advance, and zero-latency metronome.
+- **10 Built-in Public-Domain Pieces**: Rewritten with authentic rhythms, expressive durations, tempos, and left-hand accompaniment.
+
+#### Audio & Transcription
+- **Full-Band 25-Instrument + Drums SoundFont (`assets/band.sf2`)**: Parses GM `ProgramChange` and channel 10 drums, with a one-click **Full Band / Solo Piano** accompaniment switch.
+- **Concert-Hall Audio Polish**: Low-latency `cpal` + RustySynth engine with custom stereo Schroeder hall reverb, warm soft-knee limiter, adjustable natural release tail, and real MIDI `CC 64` sustain pedal (`Spacebar`) with left-edge `PED` visual guidance.
+- **Offline AI Audio-to-MIDI (`crates/transcribe`)**: Spotify Basic Pitch ONNX inference with confidence filtering, octave/12th overtone ghost suppression, autocorrelation BPM estimation, and three source presets (`Solo Piano`, `Vocals`, `Full Mix`).

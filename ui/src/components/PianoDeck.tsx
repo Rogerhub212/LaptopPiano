@@ -1,8 +1,10 @@
 import React, { useEffect } from 'react';
 import { BLACK_KEYS, FLOW_KEYS, WHITE_KEYS } from '../constants/keyboard';
+import { STRINGS, type Locale } from '../i18n';
 import type { LayoutMode } from '../types/music';
 
 interface PianoDeckProps {
+  locale: Locale;
   layout: LayoutMode;
   ergoOverlap: boolean;
   usedBlackPitches: Set<number>;
@@ -17,6 +19,7 @@ interface PianoDeckProps {
 }
 
 export const PianoDeck: React.FC<PianoDeckProps> = ({
+  locale,
   layout,
   ergoOverlap,
   usedBlackPitches,
@@ -29,6 +32,8 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   onReleaseFlowLane,
   isFlowLanePressed,
 }) => {
+  const t = STRINGS[locale];
+
   useEffect(() => {
     const map = keyElementsRef.current;
     const fmap = flowElementsRef.current;
@@ -70,7 +75,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
               >
                 <div className="zone-dot-key" />
                 <div className="flow-cap">{fk.label}</div>
-                <div className="flow-hand-tag">左手</div>
+                <div className="flow-hand-tag">{t.leftHand}</div>
               </div>
             ))}
           </div>
@@ -92,7 +97,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
               >
                 <div className="zone-dot-key" />
                 <div className="flow-cap">{fk.label}</div>
-                <div className="flow-hand-tag">右手</div>
+                <div className="flow-hand-tag">{t.rightHand}</div>
               </div>
             ))}
           </div>

@@ -16,6 +16,13 @@ import {
   effectivePitch,
   flowFreePitch,
 } from './constants/keyboard';
+import {
+  STRINGS,
+  detectInitialLocale,
+  localizeSong,
+  saveLocale,
+  type Locale,
+} from './i18n';
 import type {
   AudioSettings,
   BeamEffect,
@@ -81,6 +88,22 @@ interface PlaybackEngineState {
 }
 
 export const App: React.FC = () => {
+  const [locale, setLocale] = useState<Locale>(() => detectInitialLocale());
+  const t = STRINGS[locale];
+  const localeRef = useRef<Locale>(locale);
+  useEffect(() => {
+    localeRef.current = locale;
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  const handleToggleLocale = useCallback(() => {
+    setLocale((prev) => {
+      const next: Locale = prev === 'zh' ? 'en' : 'zh';
+      saveLocale(next);
+      return next;
+    });
+  }, []);
+
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [songs, setSongs] = useState<SongSummary[]>([]);
   const [loadedSong, setLoadedSong] = useState<LoadedSong | null>(null);
@@ -347,7 +370,9 @@ export const App: React.FC = () => {
         if (seekRef.current) seekRef.current.value = '0';
       } catch (err) {
         showToast(
-          `加载曲目失败：${err instanceof Error ? err.message : String(err)}`,
+          STRINGS[localeRef.current].toastLoadFailed(
+            err instanceof Error ? err.message : String(err),
+          ),
           true,
         );
       }
@@ -362,7 +387,9 @@ export const App: React.FC = () => {
       return list;
     } catch (err) {
       showToast(
-        `读取曲库失败：${err instanceof Error ? err.message : String(err)}`,
+        STRINGS[localeRef.current].toastListFailed(
+          err instanceof Error ? err.message : String(err),
+        ),
         true,
       );
       return [];
@@ -442,10 +469,12 @@ export const App: React.FC = () => {
             await refreshSongList();
             setSelectedTrack(null);
             await loadSongById(added.id, engineRef.current.layout, null, false);
-            showToast(`已导入 MIDI：${added.title}`);
+            showToast(STRINGS[localeRef.current].toastImportedMidi(added.title));
           } catch (err) {
             showToast(
-              `MIDI 导入失败：${err instanceof Error ? err.message : String(err)}`,
+              STRINGS[localeRef.current].toastImportMidiFailed(
+                err instanceof Error ? err.message : String(err),
+              ),
               true,
             );
           }
@@ -457,12 +486,14 @@ export const App: React.FC = () => {
           } catch (err) {
             setTranscribing(null);
             showToast(
-              `音频扒谱启动失败：${err instanceof Error ? err.message : String(err)}`,
+              STRINGS[localeRef.current].toastTranscribeStartFailed(
+                err instanceof Error ? err.message : String(err),
+              ),
               true,
             );
           }
         } else {
-          showToast(`不支持的文件格式：${ext || path}`, true);
+          showToast(STRINGS[localeRef.current].toastUnsupportedFormat(ext || path), true);
         }
       }
     },
@@ -492,9 +523,10 @@ export const App: React.FC = () => {
             setSelectedTrack(null);
             void loadSongById(song.id, engineRef.current.layout, null, false);
           });
-          showToast(`扒谱完成：${song.title}`);
+          showToast(STRINGS[localeRef.current].toastTranscribeDone(song.title));
         } else {
-          showToast(`扒谱失败：${payload.error ?? '未知错误'}`, true);
+          const cur = STRINGS[localeRef.current];
+          showToast(cur.toastTranscribeFailed(payload.error ?? cur.unknownError), true);
         }
       });
       unlistenDrop = await backend.onTauriDragDrop((paths) => {
@@ -531,7 +563,7 @@ export const App: React.FC = () => {
       dragCounter = 0;
       setDraggingOver(false);
       if (!backend.isTauri()) {
-        showToast('拖拽导入 MIDI / 音频文件需要在桌面客户端（Tauri）中运行', true);
+        showToast(STRINGS[localeRef.current].toastDragDropDesktopOnly, true);
       }
     };
 
@@ -598,9 +630,9 @@ export const App: React.FC = () => {
             waiting[0].hit = true;
             eng.playing = true;
             setPlaying(true);
-            if (expectedLabel) showJudge(`应按 ${expectedLabel}`);
+            if (expectedLabel) showJudge(STRINGS[localeRef.current].judgeTry(expectedLabel));
           } else if (expectedLabel) {
-            showJudge(`请按 ${expectedLabel}`);
+            showJudge(STRINGS[localeRef.current].judgePress(expectedLabel));
           }
         }
       } else if (eng.mode === 'follow' && eng.playing) {
@@ -679,9 +711,9 @@ export const App: React.FC = () => {
             waiting[0].hit = true;
             eng.playing = true;
             setPlaying(true);
-            if (expLbl) showJudge(`应按 ${expLbl}`);
+            if (expLbl) showJudge(STRINGS[localeRef.current].judgeTry(expLbl));
           } else if (expLbl) {
-            showJudge(`请按 ${expLbl}`);
+            showJudge(STRINGS[localeRef.current].judgePress(expLbl));
           }
         }
       } else if (eng.mode === 'follow' && eng.playing) {
@@ -1156,10 +1188,10 @@ export const App: React.FC = () => {
         setSelectedTrack(null);
         await loadSongById(list[0].id, layout, null, false);
       }
-      showToast(`已删除：${song.title}`);
+      showToast(t.toastDeleted(song.title));
     } catch (err) {
       showToast(
-        `删除失败：${err instanceof Error ? err.message : String(err)}`,
+        t.toastDeleteFailed(err instanceof Error ? err.message : String(err)),
         true,
       );
     }
@@ -1167,7 +1199,7 @@ export const App: React.FC = () => {
 
   const handleImportMidi = async () => {
     if (!backend.isTauri()) {
-      showToast('MIDI 导入需要在桌面客户端（Tauri）中运行', true);
+      showToast(t.toastMidiDesktopOnly, true);
       return;
     }
     try {
@@ -1177,7 +1209,7 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       showToast(
-        `打开文件选择器失败：${err instanceof Error ? err.message : String(err)}`,
+        t.toastFilePickerFailed(err instanceof Error ? err.message : String(err)),
         true,
       );
     }
@@ -1185,7 +1217,7 @@ export const App: React.FC = () => {
 
   const handlePickAudioTranscribe = async () => {
     if (!backend.isTauri()) {
-      showToast('音频 AI 扒谱需要在桌面客户端（Tauri）中运行', true);
+      showToast(t.toastAudioDesktopOnly, true);
       return;
     }
     try {
@@ -1195,15 +1227,21 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       showToast(
-        `打开音频选择器失败：${err instanceof Error ? err.message : String(err)}`,
+        t.toastAudioPickerFailed(err instanceof Error ? err.message : String(err)),
         true,
       );
     }
   };
 
+  const localizedActiveSong = loadedSong
+    ? localizeSong(loadedSong.title, loadedSong.subtitle, locale)
+    : null;
+
   return (
     <div className="app">
       <TopBar
+        locale={locale}
+        onToggleLocale={handleToggleLocale}
         mode={mode}
         onModeChange={handleModeChange}
         autoAccomp={autoAccomp}
@@ -1239,6 +1277,8 @@ export const App: React.FC = () => {
 
       <div className="main">
         <Sidebar
+          locale={locale}
+          layout={layout}
           collapsed={sidebarCollapsed}
           songs={songs}
           activeSongId={loadedSong?.id ?? null}
@@ -1253,12 +1293,13 @@ export const App: React.FC = () => {
 
         <main className="stage">
           <WaterfallStage
+            locale={locale}
             wrapRef={wrapRef}
             canvasRef={canvasRef}
             timeCurRef={timeCurRef}
             seekRef={seekRef}
-            title={loadedSong?.title ?? 'LaptopPiano Studio'}
-            subtitle={loadedSong?.subtitle ?? '正在加载曲库...'}
+            title={localizedActiveSong?.title ?? 'LaptopPiano Studio'}
+            subtitle={localizedActiveSong?.subtitle ?? t.loadingLibrary}
             effectiveBpm={effectiveBpm}
             combo={combo}
             judgeText={judgeText}
@@ -1267,6 +1308,7 @@ export const App: React.FC = () => {
           />
 
           <PianoDeck
+            locale={locale}
             layout={layout}
             ergoOverlap={ergoOverlap}
             usedBlackPitches={usedBlackPitches}
@@ -1281,6 +1323,7 @@ export const App: React.FC = () => {
           />
 
           <PedalFooter
+            locale={locale}
             pedalDown={pedalDown}
             pedalCue={pedalCue}
             autoPedal={autoPedal}
@@ -1295,8 +1338,8 @@ export const App: React.FC = () => {
         <div className="drop-overlay">
           <div className="drop-card">
             <UploadDropIcon />
-            <h3>松开即可导入曲目</h3>
-            <p>支持 .mid / .midi 乐谱，或 .mp3 / .wav / .flac 音频 AI 扒谱</p>
+            <h3>{t.dropTitle}</h3>
+            <p>{t.dropDesc}</p>
           </div>
         </div>
       )}

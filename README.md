@@ -1,58 +1,139 @@
-# LaptopPiano 键盘钢琴
+<div align="center">
+  <img src="assets/icon-256.png" alt="LaptopPiano Icon" width="96" height="96" />
 
-用笔记本键盘弹钢琴。每个字母键固定对应一个音，按一个键响一个音。导入一首歌的 MIDI 后，屏幕只提示**下一个该按哪个键**，按对了就跳到下一个。不放歌、没有时间轴、不计分，快慢全由你自己决定。
+  <h1>LaptopPiano</h1>
 
-## 键位
+  <p>
+    <strong>A concert-grade desktop piano for your laptop keyboard — with real rhythm waterfalls, ergonomic 8-key Flow mode, Smart Harmony, full-band MIDI accompaniment, and offline AI audio transcription.</strong>
+  </p>
 
-| 键盘行 | 按键 | 对应 |
-|---|---|---|
-| 上行 | Q W E R T Y U | 高音 do re mi fa sol la si |
-| 中行 | A S D F G H J | 中音 do re mi fa sol la si |
-| 下行 | Z X C V B N M | 低音 do re mi fa sol la si |
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  </p>
 
-按的是物理键位，不受输入法影响（建议切到英文输入法）。`Backspace` 退一步，`F5` 重新开始。点顶部的「⌨ 键位」可以把任何一个音改到别的键上。
+  <p>
+    <a href="https://github.com/Rogerhub212/LaptopPiano/releases/latest">
+      <img src="https://img.shields.io/github/v/release/Rogerhub212/LaptopPiano?style=flat-square&color=d6a957" alt="Release" />
+    </a>
+    <a href="https://github.com/Rogerhub212/LaptopPiano/actions/workflows/ci.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/Rogerhub212/LaptopPiano/ci.yml?style=flat-square&label=CI" alt="CI Status" />
+    </a>
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-555?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%20v2%20%2B%20React-2a2e3a?style=flat-square" alt="Tech Stack" />
+    <a href="LICENSE-MIT">
+      <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3b82f6?style=flat-square" alt="License" />
+    </a>
+  </p>
+</div>
 
-## 曲库
+---
 
-左边是曲库：内置 10 首公版曲（小星星、两只老虎、欢乐颂、致爱丽丝、新年好、生日快乐、铃儿响叮当、茉莉花、送别、卡农），下面是你导入的 MIDI。每首歌都会自动记住弹到了哪一步，下次打开接着弹。
+## Why LaptopPiano?
 
-曲库和设置保存在 `%APPDATA%\LaptopPiano\`（Mac 是 `~/Library/Application Support/LaptopPiano/`），导入的 MIDI 会复制一份进去。
+Most laptop piano apps feel like typing tests: flat sounds that cut off the instant you lift a finger, cramped key layouts that force awkward jumps across the keyboard, and zero sense of musical rhythm.
 
-## 安装
+**LaptopPiano** is engineered from the ground up in **Rust + Tauri v2 + HTML5 Canvas** to feel like a real studio instrument:
 
-在 GitHub Release 下载 `LaptopPiano-x.y.z-setup.exe`，双击安装（只装给当前用户，不需要管理员权限），也可以下载 portable.zip 解压直接运行。安装后可以在 .mid 文件上右键「打开方式」选 LaptopPiano。打 `v*` tag 会自动构建 Release。
+- **Ergonomic 8-Key Flow Mode (`A S D F` | `J K L ;`)** — Keep your hands naturally on the typing home row. A contour-aware solver maps any melody onto 8 smooth ivory lanes while playing **100% authentic 88-key pitches** (preserving every sharp, flat, and modulation).
+- **21-Key Beginner & 36-Key Authentic Piano Modes** — Prefer fixed-pitch piano layouts? Switch in one click between **21 white keys** (`Q–U / A–J / Z–M`, with ergonomic `K / L` overlap) and **36 chromatic keys** (`Shift + white key`, with progressive disclosure for unused black keys).
+- **Smart Harmony Engine** — Automatically detects the song's key and layers soft, clash-free diatonic harmonies (3rds/6ths or concert octaves) with subtle human roll timing, plus automatic broken-chord accompaniment for solo melodies.
+- **Full-Band MIDI & Solo Piano Accompaniment** — Ships with a curated 25-instrument General MIDI + drum kit SoundFont (`assets/band.sf2`). Play the melody on a concert grand while strings, guitars, bass, and drums follow the original MIDI — or toggle **Solo Piano** in one click.
+- **Concert Hall Audio & Sustain Pedal** — Low-latency `cpal` + RustySynth engine with a custom stereo Schroeder hall reverb, warm soft-knee limiter, adjustable natural release tail, and real MIDI **CC 64 Sustain Pedal** (`Spacebar`) with visual left-edge `PED` guidance.
+- **100% Offline AI Audio-to-MIDI Transcription** — Drag and drop any `.mp3`, `.wav`, `.flac`, `.ogg`, or `.m4a` file. Powered locally by Spotify's **Basic Pitch** ONNX model (`tract-onnx`) with confidence filtering, harmonic overtone suppression, and automatic BPM estimation.
+- **Bilingual Studio UI** — Native **English** & **简体中文** interface switchable with one click.
 
-## 导入 MIDI 时发生了什么
+---
 
-`crates/mapper` 把 MIDI 变成一串按键：
+## Download & Install
 
-1. **取音**：只弹旋律时，每个时刻取最高的音（被更高的长音盖住的伴奏音会跳过）；带和弦时保留同时开始的音，最多 3 个。
-2. **移调**：整首歌移到半音最少的调。
-3. **半音吸附**：剩下的半音归到相邻白键。
-4. **八度挪移**：超出 3 个八度的音按八度挪进来。
+Grab the latest prebuilt installer from [**GitHub Releases**](https://github.com/Rogerhub212/LaptopPiano/releases/latest):
 
-可以直接把 `.mid` 文件拖进窗口。
+| Platform | Package | Notes |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `LaptopPiano_0.1.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
+| **macOS (Universal)** | `LaptopPiano_0.1.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
 
-## 没有曲谱的歌：扒谱
+> **macOS First Launch**: Builds are currently unsigned. If macOS Gatekeeper blocks the first launch, open **System Settings → Privacy & Security** and click **Open Anyway**.
 
-点「🎧 扒谱…」选一个 mp3 / wav / flac / ogg / m4a，或者直接把音频拖进窗口。程序在本机用 Spotify 的 Basic Pitch 模型把它转成音符（不联网），转好的歌会进曲库，标题后面带「（扒谱）」。一首 3 分钟的歌大约 20–40 秒。
+---
 
-单一乐器或清唱效果最好；整首带伴奏的流行歌也能抓到主旋律，但会有杂音符，可以用「只弹旋律」模式。细节见 `docs/adr/0002-offline-transcription.md`。
+## Keyboard Modes & Controls
 
-## 音色
+| Mode | Keys | Best For |
+| :--- | :--- | :--- |
+| **Flow 8-Key** *(default)* | Left: `A S D F` · Right: `J K L ;` | Zero awkward jumps, typing muscle memory, 100% authentic 88-key sound |
+| **21-Key Beginner** | High: `Q–U` · Mid: `A–J` · Low: `Z–M` (`K / L` bridge) | Learning 3-octave diatonic positions with auto-transposition |
+| **36-Key Authentic** | White keys + `Shift` for sharps/flats | Full chromatic 3-octave keyboard with zero note snapping |
 
-程序自带一个钢琴采样音色（从 GeneralUser GS 里裁出的大钢琴，2 MB，见 `assets/README.md`）。想换别的音色，把 SoundFont 命名为 `piano.sf2` 放在程序旁边，或用环境变量 `LAPTOPPIANO_SF2` 指定路径。万一音色加载失败，会退回到内置的合成钢琴。
+**Global Shortcuts**
+- **`Space`** (hold): Sustain Pedal (`CC 64`), guided by the left-edge `PED` ribbon
+- **`F5`**: Restart current piece
+- **Drag & Drop**: Drop any `.mid` / `.midi` or audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.aac`) anywhere on the window
 
-## 开发
+---
 
-```bash
-cargo run -p laptoppiano          # 运行
-cargo test --workspace            # 测试
-cargo run -p laptoppiano -- --render-wav demo.wav   # 用当前音色把《小星星》渲染成 wav
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["ui/ (React 19 + TypeScript + 60fps Canvas)"]
+    Tauri["src-tauri/ (Tauri v2 IPC + cpal + RustySynth + Hall Reverb)"]
+    Mapper["crates/mapper (Timeline, Key Detection, Smart Harmony, Flow Solver)"]
+    Transcribe["crates/transcribe (Basic Pitch ONNX + Overtones Filter + BPM)"]
+
+    UI <--> Tauri
+    Tauri --> Mapper
+    Tauri --> Transcribe
 ```
 
-- `crates/mapper`：纯逻辑（MIDI 解析、映射、跟弹进度），不依赖界面和音频。
-- `crates/transcribe`：音频 → MIDI（symphonia 解码，Basic Pitch 模型 + tract 推理）。`cargo run --release -p laptoppiano-transcribe --example transcribe -- 歌.mp3 out.mid`
-- `crates/app`：界面（egui/eframe）、发声（cpal + RustySynth / 内置合成器）、曲库。
+| Directory | Responsibility |
+| :--- | :--- |
+| [`crates/mapper`](crates/mapper) | Pure Rust music engine: MIDI parsing (tempo map, velocity, GM programs, drums, `CC 64` pedal), key detection, melody/accompaniment separation, Smart Harmony, and 8-key Flow lane solver |
+| [`crates/transcribe`](crates/transcribe) | Fully offline audio-to-MIDI pipeline using `symphonia` + `tract-onnx` (Basic Pitch), amplitude/harmonic ghost filtering, and autocorrelation BPM estimation |
+| [`src-tauri`](src-tauri) | Tauri v2 desktop shell, low-latency `cpal` audio thread, multi-channel SoundFont synth, stereo concert-hall reverb, soft limiter, metronome, and local library persistence |
+| [`ui`](ui) | Vite + React + TypeScript studio frontend with zero-reflow 60fps Canvas waterfall, ivory/ebony piano deck, and EN/ZH i18n |
 
-依赖都是 MIT / Apache-2.0 / Unlicense 等宽松许可；音频解码库 symphonia 是 MPL-2.0（未修改，不影响本项目的许可）。
+---
+
+## Custom SoundFonts
+
+LaptopPiano embeds a curated 25-instrument + drum kit SoundFont (`assets/band.sf2`, subset from [GeneralUser GS](assets/README.md)). To use your own `.sf2` SoundFont:
+- Place a `piano.sf2` file next to the executable, **or**
+- Set the `LAPTOPPIANO_SF2` environment variable to your `.sf2` path.
+
+---
+
+## Building from Source
+
+### Prerequisites
+- [Rust](https://rustup.rs/) (stable, 1.85+)
+- [Node.js](https://nodejs.org/) (20+) & [pnpm](https://pnpm.io/) (10+)
+- Platform Tauri v2 prerequisites (Windows: WebView2 + MSVC Build Tools; macOS: Xcode Command Line Tools)
+
+### Commands
+
+```bash
+# Run Rust unit & integration tests
+cargo test -p laptoppiano-mapper -p laptoppiano-transcribe
+
+# Install frontend dependencies
+pnpm --dir ui install
+
+# Run in development mode (hot-reload UI + Rust backend)
+pnpm dlx @tauri-apps/cli@2 dev
+
+# Build production installer (NSIS on Windows, DMG on macOS)
+pnpm dlx @tauri-apps/cli@2 build
+```
+
+---
+
+## Acknowledgments
+
+- [GeneralUser GS](https://schristiancollins.com/generaluser.php) by S. Christian Collins — SoundFont samples
+- [Basic Pitch](https://github.com/spotify/basic-pitch) by Spotify (Apache-2.0) — offline audio-to-MIDI neural model
+- [Tauri](https://tauri.app/), [RustySynth](https://github.com/sinshu/rustysynth), [cpal](https://github.com/RustAudio/cpal), [tract](https://github.com/sonos/tract), and [Symphonia](https://github.com/pdeljanov/Symphonia)
+
+## License
+
+Dual-licensed under either [**MIT**](LICENSE-MIT) or [**Apache-2.0**](LICENSE-APACHE), at your option.

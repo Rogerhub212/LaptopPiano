@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { STRINGS, type Locale } from '../i18n';
 import type { AudioSettings, HarmonyMode, LayoutMode, PlayMode, TrackInfo } from '../types/music';
 import {
   AccompIcon,
@@ -10,6 +11,8 @@ import {
 } from './Icons';
 
 interface TopBarProps {
+  locale: Locale;
+  onToggleLocale: () => void;
   mode: PlayMode;
   onModeChange: (mode: PlayMode) => void;
   autoAccomp: boolean;
@@ -43,13 +46,11 @@ interface TopBarProps {
   onSelectTrack: (trackIndex: number | null) => void;
 }
 
-const MODE_LABELS: { id: PlayMode; label: string }[] = [
-  { id: 'wait', label: '等待模式' },
-  { id: 'follow', label: '跟随节奏' },
-  { id: 'demo', label: '原曲试听' },
-];
+const MODE_IDS: PlayMode[] = ['wait', 'follow', 'demo'];
 
 export const TopBar: React.FC<TopBarProps> = ({
+  locale,
+  onToggleLocale,
   mode,
   onModeChange,
   autoAccomp,
@@ -82,6 +83,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   selectedTrack,
   onSelectTrack,
 }) => {
+  const t = STRINGS[locale];
   const [settingsOpen, setSettingsOpen] = useState(false);
   const popRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -103,14 +105,19 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => document.removeEventListener('mousedown', handleClick);
   }, [settingsOpen]);
 
-  const flowTag = lookahead >= 4.4 ? '从容' : lookahead >= 3.6 ? '舒缓' : '紧凑';
+  const flowTag =
+    lookahead >= 4.4
+      ? t.flowTags.relaxed
+      : lookahead >= 3.6
+        ? t.flowTags.smooth
+        : t.flowTags.compact;
 
   return (
     <header className="topbar">
       <button
         type="button"
         className="ctrl-btn"
-        title="曲库"
+        title={t.toggleSidebarTitle}
         onClick={onToggleSidebar}
       >
         <MenuIcon />
@@ -126,14 +133,14 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="v-sep" />
 
       <div className="tabs">
-        {MODE_LABELS.map((m) => (
+        {MODE_IDS.map((mId) => (
           <button
-            key={m.id}
+            key={mId}
             type="button"
-            className={`tab-btn${mode === m.id ? ' active' : ''}`}
-            onClick={() => onModeChange(m.id)}
+            className={`tab-btn${mode === mId ? ' active' : ''}`}
+            onClick={() => onModeChange(mId)}
           >
-            {m.label}
+            {t.modes[mId]}
           </button>
         ))}
       </div>
@@ -143,51 +150,43 @@ export const TopBar: React.FC<TopBarProps> = ({
       <button
         type="button"
         className={`ctrl-btn${layout === 'flow' ? ' active' : ''}`}
-        title="点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声"
+        title={t.layoutCycleTitle}
         onClick={() => {
           const next: LayoutMode =
             layout === 'flow' ? '21' : layout === '21' ? '36' : 'flow';
           onLayoutChange(next);
         }}
       >
-        <span>
-          {layout === 'flow' ? '顺手 8 键' : layout === '36' ? '36 键原声' : '21 键入门'}
-        </span>
+        <span>{t.layouts[layout]}</span>
       </button>
 
       <button
         type="button"
         className={`ctrl-btn${harmonyMode !== 'off' ? ' active' : ''}`}
-        title="智能合音：按下主旋律时自动叠柔和协和和音，点击切换 关闭 / 柔和 / 丰满八度"
+        title={t.harmonyCycleTitle}
         onClick={() => {
           const next: HarmonyMode =
             harmonyMode === 'soft' ? 'rich' : harmonyMode === 'rich' ? 'off' : 'soft';
           onHarmonyModeChange(next);
         }}
       >
-        <span>
-          {harmonyMode === 'rich'
-            ? '合音：丰满'
-            : harmonyMode === 'soft'
-              ? '合音：柔和'
-              : '合音：关'}
-        </span>
+        <span>{t.harmonyShort[harmonyMode]}</span>
       </button>
 
       <button
         type="button"
         className={`ctrl-btn${autoAccomp ? ' active' : ''}`}
-        title="左手和弦/背景伴奏由系统同步弹奏"
+        title={t.autoAccompTitle}
         onClick={onToggleAutoAccomp}
       >
         <AccompIcon />
-        <span>自动伴奏</span>
+        <span>{t.autoAccomp}</span>
       </button>
 
       <button
         type="button"
         className={`ctrl-btn${audioSettings.accomp_mode === 'band' ? ' active' : ''}`}
-        title="一键切换原曲多乐器乐队伴奏（弦乐/吉他/贝斯/鼓组）或纯净钢琴伴奏"
+        title={t.accompModeTitle}
         onClick={() =>
           onAudioSettingsChange({
             ...audioSettings,
@@ -195,17 +194,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           })
         }
       >
-        <span>{audioSettings.accomp_mode === 'band' ? '原曲乐队' : '纯钢琴伴奏'}</span>
+        <span>{audioSettings.accomp_mode === 'band' ? t.accompBand : t.accompPiano}</span>
       </button>
 
       <button
         type="button"
         className={`ctrl-btn${metronome ? ' active' : ''}`}
-        title="节拍器"
+        title={t.metronome}
         onClick={onToggleMetronome}
       >
         <MetronomeIcon />
-        <span>节拍器</span>
+        <span>{t.metronome}</span>
       </button>
 
       <div className="popover-anchor">
@@ -216,14 +215,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={() => setSettingsOpen((prev) => !prev)}
         >
           <SlidersIcon />
-          <span>键位与音效</span>
+          <span>{t.studioSettings}</span>
         </button>
 
         {settingsOpen && (
           <div ref={popRef} className="popover">
             <div className="pop-row">
               <div className="pop-head">
-                <span>演奏速度</span>
+                <span>{t.playbackSpeed}</span>
                 <strong>{speed.toFixed(2)}x</strong>
               </div>
               <input
@@ -238,7 +237,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>自然尾音长度</span>
+                <span>{t.naturalTail}</span>
                 <strong>{Math.round(audioSettings.natural_tail_ms)}ms</strong>
               </div>
               <input
@@ -258,7 +257,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>大厅混响强度</span>
+                <span>{t.hallReverb}</span>
                 <strong>{Math.round(audioSettings.reverb * 100)}%</strong>
               </div>
               <input
@@ -278,7 +277,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>伴奏音量</span>
+                <span>{t.accompVolume}</span>
                 <strong>{Math.round(audioSettings.accomp_volume * 100)}%</strong>
               </div>
               <input
@@ -298,7 +297,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>瀑布流下落速度</span>
+                <span>{t.fallSpeed}</span>
                 <strong>
                   {flowTag} ({lookahead.toFixed(1)}s)
                 </strong>
@@ -317,52 +316,40 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>键位布局</span>
-                <strong>
-                  {layout === 'flow'
-                    ? '顺手律动 8 键'
-                    : layout === '36'
-                      ? '36 键原声'
-                      : '21 键入门'}
-                </strong>
+                <span>{t.keyboardLayout}</span>
+                <strong>{t.layoutLong[layout]}</strong>
               </div>
               <select
                 className="pop-select"
                 value={layout}
                 onChange={(e) => onLayoutChange(e.target.value as LayoutMode)}
               >
-                <option value="flow">顺手律动 8 键（ASDF · JKL; 肌肉记忆 + 100% 原音）</option>
-                <option value="21">21 键入门（Q–U / A–J / Z–M 纯白键）</option>
-                <option value="36">36 键原声（含黑键 Shift+白键）</option>
+                <option value="flow">{t.layoutOptions.flow}</option>
+                <option value="21">{t.layoutOptions['21']}</option>
+                <option value="36">{t.layoutOptions['36']}</option>
               </select>
             </div>
 
             <div className="pop-row">
               <div className="pop-head">
-                <span>智能合音（和声润色）</span>
-                <strong>
-                  {harmonyMode === 'rich'
-                    ? '丰满八度'
-                    : harmonyMode === 'soft'
-                      ? '柔和三度/六度'
-                      : '关闭'}
-                </strong>
+                <span>{t.smartHarmony}</span>
+                <strong>{t.harmonyLong[harmonyMode]}</strong>
               </div>
               <select
                 className="pop-select"
                 value={harmonyMode}
                 onChange={(e) => onHarmonyModeChange(e.target.value as HarmonyMode)}
               >
-                <option value="soft">柔和和音（主旋律自动叠柔和协和三/六度，推荐）</option>
-                <option value="rich">丰满八度（叠柔和三/六度 + 温暖低八度，音乐厅感）</option>
-                <option value="off">关闭合音（纯单音旋律）</option>
+                <option value="soft">{t.harmonyOptions.soft}</option>
+                <option value="rich">{t.harmonyOptions.rich}</option>
+                <option value="off">{t.harmonyOptions.off}</option>
               </select>
             </div>
 
             <div className="pop-toggle">
               <div>
-                顺手双键位（K / L 承接高音 1&#x0307; 2&#x0307;）
-                <small>从 G/H/J 过渡到高音 1&#x0307;/2&#x0307; 时推荐按 K/L，主次同显 + 乐句防抖</small>
+                {t.ergoOverlapTitle}
+                <small>{t.ergoOverlapDesc}</small>
               </div>
               <button
                 type="button"
@@ -375,8 +362,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-toggle">
               <div>
-                按错自动继续（流畅练习）
-                <small>等待模式下按错键时提示正确键位并平滑推进，避免卡死打断节奏</small>
+                {t.forgivingWaitTitle}
+                <small>{t.forgivingWaitDesc}</small>
               </div>
               <button
                 type="button"
@@ -389,8 +376,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-toggle">
               <div>
-                自动延音踏板
-                <small>按小节自动踩踏与换踏板；关闭时可跟随左缘提示按住 Space 手动踩踏</small>
+                {t.autoPedalTitle}
+                <small>{t.autoPedalDesc}</small>
               </div>
               <button
                 type="button"
@@ -403,8 +390,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <div className="pop-toggle">
               <div>
-                显示自动伴奏音条
-                <small>开启后极淡展示伴奏；关闭则隐藏伴奏音条，画面更纯净</small>
+                {t.showAccompBarsTitle}
+                <small>{t.showAccompBarsDesc}</small>
               </div>
               <button
                 type="button"
@@ -420,8 +407,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <div className="pop-divider" />
                 <div className="pop-row">
                   <div className="pop-head">
-                    <span>主旋律音轨</span>
-                    <strong>{tracks.length} 轨</strong>
+                    <span>{t.melodyTrack}</span>
+                    <strong>{t.trackCount(tracks.length)}</strong>
                   </div>
                   <select
                     className="pop-select"
@@ -431,10 +418,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                       onSelectTrack(val === 'auto' ? null : Number(val));
                     }}
                   >
-                    <option value="auto">智能推荐主旋律（自动）</option>
-                    {tracks.map((t) => (
-                      <option key={t.index} value={String(t.index)}>
-                        轨 {t.index + 1} · {t.name || '未命名'} ({t.note_count} 音)
+                    <option value="auto">{t.smartAutoMelody}</option>
+                    {tracks.map((tr) => (
+                      <option key={tr.index} value={String(tr.index)}>
+                        {t.trackOption(tr.index, tr.name, tr.note_count)}
                       </option>
                     ))}
                   </select>
@@ -445,12 +432,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
+      <button
+        type="button"
+        className="ctrl-btn lang-btn"
+        title={t.langSwitchTitle}
+        onClick={onToggleLocale}
+      >
+        {t.langSwitchLabel}
+      </button>
+
       <div className="v-sep" />
 
       <button
         type="button"
         className="ctrl-btn"
-        title="重新开始 (F5)"
+        title={t.restartTitle}
         onClick={onRestart}
       >
         <RestartIcon />
@@ -461,7 +457,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         className="ctrl-btn play"
         onClick={onTogglePlay}
       >
-        {playing ? '暂停' : '开始'}
+        {playing ? t.pause : t.play}
       </button>
     </header>
   );

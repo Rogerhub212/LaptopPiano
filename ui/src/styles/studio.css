@@ -158,6 +158,21 @@ body,
   background: #ffffff;
 }
 
+.ctrl-btn.lang-btn {
+  min-width: 34px;
+  justify-content: center;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  border-color: var(--line);
+}
+
+.ctrl-btn.lang-btn:hover {
+  border-color: rgba(214, 169, 87, 0.35);
+  color: var(--gold);
+}
+
 .ctrl-btn svg {
   width: 14px;
   height: 14px;

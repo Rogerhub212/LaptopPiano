@@ -1,6 +1,8 @@
 import React from 'react';
+import { STRINGS, type Locale } from '../i18n';
 
 interface WaterfallStageProps {
+  locale: Locale;
   wrapRef: React.RefObject<HTMLDivElement | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   timeCurRef: React.RefObject<HTMLSpanElement | null>;
@@ -15,6 +17,7 @@ interface WaterfallStageProps {
 }
 
 export const WaterfallStage: React.FC<WaterfallStageProps> = ({
+  locale,
   wrapRef,
   canvasRef,
   timeCurRef,
@@ -27,6 +30,8 @@ export const WaterfallStage: React.FC<WaterfallStageProps> = ({
   totalTimeFormatted,
   onSeek,
 }) => {
+  const t = STRINGS[locale];
+
   return (
     <>
       <div className="waterfall-wrap" ref={wrapRef}>
@@ -41,11 +46,11 @@ export const WaterfallStage: React.FC<WaterfallStageProps> = ({
           <div className="hud-right">
             <div className={`metric combo${combo >= 2 ? ' visible' : ''}`}>
               <span className="num">{combo}</span>
-              <span className="unit">Combo</span>
+              <span className="unit">{t.comboUnit}</span>
             </div>
             <div className="metric">
               <span className="num">{effectiveBpm}</span>
-              <span className="unit">BPM</span>
+              <span className="unit">{t.bpmUnit}</span>
             </div>
           </div>
         </div>
