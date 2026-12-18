@@ -1,11 +1,20 @@
 import type { AudioSettings } from '../types/music';
-import audio from '../constants/audio.json';
+import audio from '../constants/audio.json' with { type: 'json' };
+
+type VoiceGroupKey = 'melody' | 'accomp';
 
 interface ActiveVoice {
   oscs: OscillatorNode[];
   gain: GainNode;
   released: boolean;
 }
+
+interface VoiceGroup {
+  activeVoices: Map<number, ActiveVoice[]>;
+  heldKeys: Set<number>;
+}
+
+const MAX_RETRIGGER_VOICES = 2;
 
 /**
  * Warm studio concert piano Web Audio fallback for plain browser preview
@@ -16,9 +25,15 @@ export class WebPianoAudio {
   private master: GainNode | null = null;
   private reverb: ConvolverNode | null = null;
   private wetGain: GainNode | null = null;
-  private activeVoices = new Map<number, ActiveVoice[]>();
-  private heldKeys = new Set<number>();
+  private voiceGroups: Record<VoiceGroupKey, VoiceGroup> = {
+    melody: { activeVoices: new Map(), heldKeys: new Set() },
+    accomp: { activeVoices: new Map(), heldKeys: new Set() },
+  };
   private pedalDown = false;
+
+  private getVoiceGroup(isAccomp: boolean): VoiceGroup {
+    return isAccomp ? this.voiceGroups.accomp : this.voiceGroups.melody;
+  }
 
   private settings: AudioSettings = {
     ...audio.levels,
@@ -143,21 +158,22 @@ export class WebPianoAudio {
     osc3.start(now);
 
     const voice: ActiveVoice = { oscs: [osc1, osc2, osc3], gain: voiceGain, released: false };
-    const list = this.activeVoices.get(pitch) ?? [];
-    while (list.length >= 2) {
+    const group = this.getVoiceGroup(isAccomp);
+    const list = group.activeVoices.get(pitch) ?? [];
+    while (list.length >= MAX_RETRIGGER_VOICES) {
       const old = list.shift();
       if (old) this.releaseVoice(old, 0.09);
     }
     list.push(voice);
-    this.activeVoices.set(pitch, list);
-
-    if (!isAccomp) this.heldKeys.add(pitch);
+    group.activeVoices.set(pitch, list);
+    group.heldKeys.add(pitch);
   }
 
   noteOff(pitch: number, isAccomp = false) {
-    if (!isAccomp) this.heldKeys.delete(pitch);
+    const group = this.getVoiceGroup(isAccomp);
+    group.heldKeys.delete(pitch);
     if (this.pedalDown && !isAccomp) return;
-    const list = this.activeVoices.get(pitch);
+    const list = group.activeVoices.get(pitch);
     if (!list) return;
     const tailSec = Math.max(0.15, this.settings.natural_tail_ms / 1000);
     const tail = isAccomp ? Math.max(0.45, tailSec) : tailSec;
@@ -165,15 +181,20 @@ export class WebPianoAudio {
       const v = list.shift();
       if (v) this.releaseVoice(v, tail);
     }
+    group.activeVoices.delete(pitch);
   }
 
   allNotesOff() {
-    this.heldKeys.clear();
-    for (const [, list] of this.activeVoices.entries()) {
-      while (list.length > 0) {
-        const v = list.shift();
-        if (v) this.releaseVoice(v, 0.12);
+    this.pedalDown = false;
+    for (const group of Object.values(this.voiceGroups)) {
+      group.heldKeys.clear();
+      for (const list of group.activeVoices.values()) {
+        while (list.length > 0) {
+          const v = list.shift();
+          if (v) this.releaseVoice(v, 0.12);
+        }
       }
+      group.activeVoices.clear();
     }
   }
 
@@ -182,19 +203,28 @@ export class WebPianoAudio {
     this.pedalDown = down;
     if (!down) {
       const tailSec = Math.min(0.4, Math.max(0.15, this.settings.natural_tail_ms / 1000));
-      for (const [pitch, list] of this.activeVoices.entries()) {
-        if (!this.heldKeys.has(pitch)) {
-          while (list.length > 0) {
-            const v = list.shift();
-            if (v) this.releaseVoice(v, tailSec);
+      for (const group of Object.values(this.voiceGroups)) {
+        for (const [pitch, list] of group.activeVoices.entries()) {
+          if (!group.heldKeys.has(pitch)) {
+            while (list.length > 0) {
+              const v = list.shift();
+              if (v) this.releaseVoice(v, tailSec);
+            }
+            group.activeVoices.delete(pitch);
           }
         }
       }
     }
   }
 
-  hasActiveVoice(pitch: number): boolean {
-    return (this.activeVoices.get(pitch)?.length ?? 0) > 0;
+  hasActiveVoice(pitch: number, isAccomp?: boolean): boolean {
+    if (isAccomp === undefined) {
+      return (
+        (this.voiceGroups.melody.activeVoices.get(pitch)?.length ?? 0) > 0 ||
+        (this.voiceGroups.accomp.activeVoices.get(pitch)?.length ?? 0) > 0
+      );
+    }
+    return (this.getVoiceGroup(isAccomp).activeVoices.get(pitch)?.length ?? 0) > 0;
   }
 
   playMetronome(accent: boolean) {
