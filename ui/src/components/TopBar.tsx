@@ -41,6 +41,10 @@ interface TopBarProps {
   onToggleForgivingWait: () => void;
   autoPedal: boolean;
   onToggleAutoPedal: () => void;
+  flowKeyLabels: string[];
+  capturingFlowLane: number | null;
+  onStartCaptureFlowLane: (lane: number | null) => void;
+  onResetFlowKeys: () => void;
   tracks: TrackInfo[];
   selectedTrack: number | null;
   onSelectTrack: (trackIndex: number | null) => void;
@@ -79,6 +83,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleForgivingWait,
   autoPedal,
   onToggleAutoPedal,
+  flowKeyLabels,
+  capturingFlowLane,
+  onStartCaptureFlowLane,
+  onResetFlowKeys,
   tracks,
   selectedTrack,
   onSelectTrack,
@@ -329,6 +337,36 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <option value="36">{t.layoutOptions['36']}</option>
               </select>
             </div>
+
+            {layout === 'flow' && (
+              <div className="pop-row">
+                <div className="pop-head">
+                  <span>{t.customKeys}</span>
+                  <button
+                    type="button"
+                    className="pop-link-btn"
+                    onClick={onResetFlowKeys}
+                  >
+                    {t.resetKeys}
+                  </button>
+                </div>
+                <div className="keybind-grid">
+                  {flowKeyLabels.map((lbl, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className={`keybind-slot${capturingFlowLane === idx ? ' capturing' : ''}${idx === 4 ? ' split-right' : ''}`}
+                      onClick={() =>
+                        onStartCaptureFlowLane(capturingFlowLane === idx ? null : idx)
+                      }
+                      title={t.pressAnyKey}
+                    >
+                      {capturingFlowLane === idx ? '…' : lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="pop-row">
               <div className="pop-head">

@@ -10,7 +10,6 @@ import {
   ALL_KEYS_BY_PITCH,
   FLOW_KEYS,
   KEY_TO_BLACK,
-  KEY_TO_FLOW_LANE,
   KEY_TO_WHITE,
   PREROLL_SEC,
   effectivePitch,
@@ -46,6 +45,30 @@ import {
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
+const FLOW_KEYS_STORAGE = 'laptoppiano_flow_keys';
+const DEFAULT_FLOW_KEYS = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
+const HOLD_MIN_DUR_SEC = 0.55;
+
+function loadFlowKeys(): string[] {
+  try {
+    const raw = window.localStorage.getItem(FLOW_KEYS_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length === 8 && parsed.every((k) => typeof k === 'string')) {
+        return parsed.map((k) => k.toLowerCase());
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [...DEFAULT_FLOW_KEYS];
+}
+
+function formatKeyLabel(k: string): string {
+  if (k === ';') return ';';
+  if (k === ' ') return 'SPC';
+  return k.length === 1 ? k.toUpperCase() : k.slice(0, 3).toUpperCase();
+}
 
 function extOf(path: string): string {
   const idx = path.lastIndexOf('.');
@@ -79,6 +102,9 @@ interface PlaybackEngineState {
   pressedPitches: Set<number>;
   pressedPitchHarmonies: Map<number, number[]>;
   pressedFlowLanes: Map<number, number[]>;
+  activeHoldByLane: Map<number, RuntimeNote>;
+  activeHoldByPitch: Map<number, RuntimeNote>;
+  flowKeyBindings: string[];
   sustainedPitches: Set<number>;
   pedalDown: boolean;
   beams: BeamEffect[];
@@ -109,8 +135,15 @@ export const App: React.FC = () => {
   const [loadedSong, setLoadedSong] = useState<LoadedSong | null>(null);
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
 
-  const [mode, setMode] = useState<PlayMode>('wait');
+  const [mode, setMode] = useState<PlayMode>('follow');
   const [layout, setLayout] = useState<LayoutMode>('flow');
+  const [flowKeys, setFlowKeys] = useState<string[]>(() => loadFlowKeys());
+  const [capturingFlowLane, setCapturingFlowLane] = useState<number | null>(null);
+  const capturingFlowLaneRef = useRef<number | null>(null);
+  useEffect(() => {
+    capturingFlowLaneRef.current = capturingFlowLane;
+  }, [capturingFlowLane]);
+  const flowKeyLabels = useMemo(() => flowKeys.map(formatKeyLabel), [flowKeys]);
   const [harmonyMode, setHarmonyMode] = useState<HarmonyMode>('soft');
   const [ergoOverlap, setErgoOverlap] = useState(true);
   const [autoAccomp, setAutoAccomp] = useState(true);
@@ -162,7 +195,7 @@ export const App: React.FC = () => {
     bpm: 90,
     beatsPerBar: 4,
     songId: null,
-    mode: 'wait',
+    mode: 'follow',
     layout: 'flow',
     harmonyMode: 'soft',
     scaleTonic: 0,
@@ -182,6 +215,9 @@ export const App: React.FC = () => {
     pressedPitches: new Set<number>(),
     pressedPitchHarmonies: new Map<number, number[]>(),
     pressedFlowLanes: new Map<number, number[]>(),
+    activeHoldByLane: new Map<number, RuntimeNote>(),
+    activeHoldByPitch: new Map<number, RuntimeNote>(),
+    flowKeyBindings: loadFlowKeys(),
     sustainedPitches: new Set<number>(),
     pedalDown: false,
     beams: [],
@@ -308,7 +344,11 @@ export const App: React.FC = () => {
       eng.notes.forEach((n) => {
         n.hit = false;
         n.autoPlayed = false;
+        n.holdState = 'idle';
+        n.holdProgress = 0;
       });
+      eng.activeHoldByLane.clear();
+      eng.activeHoldByPitch.clear();
       eng.pedalEvents.forEach((p) => {
         p.fired = false;
       });
@@ -329,13 +369,19 @@ export const App: React.FC = () => {
         backend.allNotesOff();
 
         const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
-          .map((n) => ({
-            ...n,
-            time: PREROLL_SEC + n.time_ms / 1000,
-            dur: Math.max(0.08, n.duration_ms / 1000),
-            hit: false,
-            autoPlayed: false,
-          }))
+          .map((n) => {
+            const dur = Math.max(0.08, n.duration_ms / 1000);
+            return {
+              ...n,
+              time: PREROLL_SEC + n.time_ms / 1000,
+              dur,
+              isHold: n.role === 'melody' && !n.is_drum && dur >= HOLD_MIN_DUR_SEC,
+              hit: false,
+              autoPlayed: false,
+              holdState: 'idle' as const,
+              holdProgress: 0,
+            };
+          })
           .sort((a, b) => a.time - b.time || a.pitch - b.pitch);
 
         const totalSec = Math.max(
@@ -408,6 +454,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     engineRef.current.harmonyMode = harmonyMode;
   }, [harmonyMode]);
+
+  useEffect(() => {
+    engineRef.current.flowKeyBindings = flowKeys;
+    try {
+      window.localStorage.setItem(FLOW_KEYS_STORAGE, JSON.stringify(flowKeys));
+    } catch {
+      // ignore
+    }
+  }, [flowKeys]);
 
   useEffect(() => {
     engineRef.current.ergoOverlap = ergoOverlap;
@@ -653,7 +708,13 @@ export const App: React.FC = () => {
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
-          showJudge(bestDiff < 0.12 ? 'PERFECT' : 'GOOD');
+          if (best.isHold) {
+            best.holdState = 'holding';
+            best.holdProgress = 0;
+            eng.activeHoldByPitch.set(pitch, best);
+          } else {
+            showJudge(bestDiff < 0.12 ? 'PERFECT' : 'GOOD');
+          }
         }
       }
 
@@ -667,16 +728,32 @@ export const App: React.FC = () => {
     [getWaitingNotes, playWithSmartHarmony, showJudge, spawnBeam],
   );
 
-  const triggerUserRelease = useCallback((pitch: number) => {
-    const eng = engineRef.current;
-    eng.pressedPitches.delete(pitch);
-    const sounded = eng.pressedPitchHarmonies.get(pitch) ?? [pitch];
-    eng.pressedPitchHarmonies.delete(pitch);
-    for (const sp of sounded) {
-      backend.noteOff(sp, false, 0, false);
-    }
-    keyElementsRef.current.get(pitch)?.classList.remove('pressed');
-  }, []);
+  const triggerUserRelease = useCallback(
+    (pitch: number) => {
+      const eng = engineRef.current;
+      eng.pressedPitches.delete(pitch);
+      const heldNote = eng.activeHoldByPitch.get(pitch);
+      if (heldNote) {
+        eng.activeHoldByPitch.delete(pitch);
+        if (heldNote.holdState === 'holding') {
+          if ((heldNote.holdProgress ?? 0) < 0.65) {
+            heldNote.holdState = 'short';
+            showJudge(STRINGS[localeRef.current].judgeHoldShort);
+          } else {
+            heldNote.holdState = 'completed';
+            showJudge('PERFECT');
+          }
+        }
+      }
+      const sounded = eng.pressedPitchHarmonies.get(pitch) ?? [pitch];
+      eng.pressedPitchHarmonies.delete(pitch);
+      for (const sp of sounded) {
+        backend.noteOff(sp, false, 0, false);
+      }
+      keyElementsRef.current.get(pitch)?.classList.remove('pressed');
+    },
+    [showJudge],
+  );
 
   /** 8-key Home-Row Flow Mode press: plays 100% authentic original 88-key pitch + Smart Harmony! */
   const triggerFlowPress = useCallback(
@@ -733,7 +810,13 @@ export const App: React.FC = () => {
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
-          showJudge(bestDiff < 0.13 ? 'PERFECT' : 'GOOD');
+          if (best.isHold) {
+            best.holdState = 'holding';
+            best.holdProgress = 0;
+            eng.activeHoldByLane.set(lane, best);
+          } else {
+            showJudge(bestDiff < 0.13 ? 'PERFECT' : 'GOOD');
+          }
         }
       }
 
@@ -746,17 +829,33 @@ export const App: React.FC = () => {
     [getWaitingNotes, playWithSmartHarmony, showJudge, spawnFlowBeam],
   );
 
-  const triggerFlowRelease = useCallback((lane: number) => {
-    const eng = engineRef.current;
-    const sounded = eng.pressedFlowLanes.get(lane);
-    eng.pressedFlowLanes.delete(lane);
-    if (sounded) {
-      for (const sp of sounded) {
-        backend.noteOff(sp, false, 0, false);
+  const triggerFlowRelease = useCallback(
+    (lane: number) => {
+      const eng = engineRef.current;
+      const heldNote = eng.activeHoldByLane.get(lane);
+      if (heldNote) {
+        eng.activeHoldByLane.delete(lane);
+        if (heldNote.holdState === 'holding') {
+          if ((heldNote.holdProgress ?? 0) < 0.65) {
+            heldNote.holdState = 'short';
+            showJudge(STRINGS[localeRef.current].judgeHoldShort);
+          } else {
+            heldNote.holdState = 'completed';
+            showJudge('PERFECT');
+          }
+        }
       }
-    }
-    flowElementsRef.current.get(lane)?.classList.remove('pressed');
-  }, []);
+      const sounded = eng.pressedFlowLanes.get(lane);
+      eng.pressedFlowLanes.delete(lane);
+      if (sounded) {
+        for (const sp of sounded) {
+          backend.noteOff(sp, false, 0, false);
+        }
+      }
+      flowElementsRef.current.get(lane)?.classList.remove('pressed');
+    },
+    [showJudge],
+  );
 
   const isFlowLanePressed = useCallback((lane: number) => {
     return engineRef.current.pressedFlowLanes.has(lane);
@@ -786,9 +885,33 @@ export const App: React.FC = () => {
 
       const k = e.key.toLowerCase();
       const eng = engineRef.current;
+
+      // Custom keybinding capture for Flow 8-key slots
+      const capLane = capturingFlowLaneRef.current;
+      if (capLane !== null) {
+        e.preventDefault();
+        if (e.key === 'Escape') {
+          setCapturingFlowLane(null);
+          return;
+        }
+        if (k.length === 1 && k !== ' ') {
+          setFlowKeys((prev) => {
+            const next = [...prev];
+            const existingIdx = next.indexOf(k);
+            if (existingIdx !== -1 && existingIdx !== capLane) {
+              next[existingIdx] = next[capLane];
+            }
+            next[capLane] = k;
+            return next;
+          });
+          setCapturingFlowLane(null);
+        }
+        return;
+      }
+
       if (eng.layout === 'flow') {
-        const flowLane = KEY_TO_FLOW_LANE.get(k);
-        if (flowLane !== undefined) {
+        const flowLane = eng.flowKeyBindings.indexOf(k);
+        if (flowLane !== -1) {
           triggerFlowPress(flowLane);
         }
         return;
@@ -814,8 +937,8 @@ export const App: React.FC = () => {
         return;
       }
       const k = e.key.toLowerCase();
-      const flowLane = KEY_TO_FLOW_LANE.get(k);
-      if (flowLane !== undefined && engineRef.current.pressedFlowLanes.has(flowLane)) {
+      const flowLane = engineRef.current.flowKeyBindings.indexOf(k);
+      if (flowLane !== -1 && engineRef.current.pressedFlowLanes.has(flowLane)) {
         triggerFlowRelease(flowLane);
       }
       const bk = KEY_TO_BLACK.get(k);
@@ -1050,6 +1173,24 @@ export const App: React.FC = () => {
         prevTargetPitchesRef.current = nextTargets;
       }
 
+      // Update live hold progress for active long-hold notes
+      if (eng.playing) {
+        const updateHold = (map: Map<number, RuntimeNote>) => {
+          map.forEach((note, key) => {
+            if (note.holdState !== 'holding') return;
+            const prog = Math.min(1, Math.max(0, (eng.time - note.time) / Math.max(0.2, note.dur)));
+            note.holdProgress = prog;
+            if (prog >= 0.82) {
+              note.holdState = 'completed';
+              map.delete(key);
+              showJudge(STRINGS[localeRef.current].judgeHoldPerfect);
+            }
+          });
+        };
+        updateHold(eng.activeHoldByLane);
+        updateHold(eng.activeHoldByPitch);
+      }
+
       // Live sustain pedal cue + optional Auto-Pedal per measure (when MIDI has no explicit CC 64)
       const nextPedalCue = eng.playing
         ? getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar)
@@ -1085,6 +1226,8 @@ export const App: React.FC = () => {
           ergoOverlap: eng.ergoOverlap,
           lastMelodyPitch: eng.lastMelodyPitch,
           pedalDown: eng.pedalDown,
+          flowKeyLabels: eng.flowKeyBindings.map(formatKeyLabel),
+          holdTag: STRINGS[localeRef.current].holdTag,
         });
       }
 
@@ -1270,6 +1413,13 @@ export const App: React.FC = () => {
         onToggleForgivingWait={() => setForgivingWait((v) => !v)}
         autoPedal={autoPedal}
         onToggleAutoPedal={() => setAutoPedal((v) => !v)}
+        flowKeyLabels={flowKeyLabels}
+        capturingFlowLane={capturingFlowLane}
+        onStartCaptureFlowLane={setCapturingFlowLane}
+        onResetFlowKeys={() => {
+          setFlowKeys([...DEFAULT_FLOW_KEYS]);
+          setCapturingFlowLane(null);
+        }}
         tracks={loadedSong?.timeline.tracks ?? []}
         selectedTrack={selectedTrack}
         onSelectTrack={handleSelectTrack}
@@ -1311,6 +1461,7 @@ export const App: React.FC = () => {
             locale={locale}
             layout={layout}
             ergoOverlap={ergoOverlap}
+            flowKeyLabels={flowKeyLabels}
             usedBlackPitches={usedBlackPitches}
             keyElementsRef={keyElementsRef}
             flowElementsRef={flowElementsRef}

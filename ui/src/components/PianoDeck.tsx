@@ -7,6 +7,7 @@ interface PianoDeckProps {
   locale: Locale;
   layout: LayoutMode;
   ergoOverlap: boolean;
+  flowKeyLabels: string[];
   usedBlackPitches: Set<number>;
   keyElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
   flowElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
@@ -22,6 +23,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   locale,
   layout,
   ergoOverlap,
+  flowKeyLabels,
   usedBlackPitches,
   keyElementsRef,
   flowElementsRef,
@@ -74,7 +76,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
                 }}
               >
                 <div className="zone-dot-key" />
-                <div className="flow-cap">{fk.label}</div>
+                <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
                 <div className="flow-hand-tag">{t.leftHand}</div>
               </div>
             ))}
@@ -96,7 +98,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
                 }}
               >
                 <div className="zone-dot-key" />
-                <div className="flow-cap">{fk.label}</div>
+                <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
                 <div className="flow-hand-tag">{t.rightHand}</div>
               </div>
             ))}

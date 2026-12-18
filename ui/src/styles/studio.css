@@ -1077,6 +1077,48 @@ canvas.waterfall-canvas {
   color: rgba(17, 19, 24, 0.65);
 }
 
+/* ==================== CUSTOM KEYBINDING GRID ==================== */
+.pop-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--gold);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  opacity: 0.85;
+}
+.pop-link-btn:hover { opacity: 1; text-decoration: underline; }
+
+.keybind-grid {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.keybind-slot {
+  flex: 1;
+  height: 30px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.keybind-slot:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(214, 169, 87, 0.45);
+}
+.keybind-slot.capturing {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.keybind-slot.split-right {
+  margin-left: 8px;
+}
+
 /* ==================== DRAG & DROP OVERLAY & TOAST ==================== */
 .drop-overlay {
   position: fixed;

@@ -123,6 +123,8 @@ export interface DrawWaterfallParams {
   ergoOverlap: boolean;
   lastMelodyPitch: number | null;
   pedalDown: boolean;
+  flowKeyLabels: string[];
+  holdTag: string;
 }
 
 const PHRASE_GAP_SEC = 2.2;
@@ -147,6 +149,8 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     ergoOverlap,
     lastMelodyPitch,
     pedalDown,
+    flowKeyLabels,
+    holdTag,
   } = params;
 
   if (w <= 0 || h <= 0) return;
@@ -262,7 +266,10 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w) : laneXAndW(p, w);
     const yBottom = hitY - (n.time - time) * pxPerSec;
     const yTop = hitY - (endT - time) * pxPerSec;
-    const barH = Math.max(layout === 'flow' ? 28 : 22, yBottom - yTop - 6);
+    const rawH = yBottom - yTop - 6;
+    const tapH = layout === 'flow' ? 28 : 22;
+    const isHoldNote = n.isHold && rawH > tapH + 14;
+    const barH = isHoldNote ? rawH : tapH;
     const drawY = yBottom - barH;
     const radius = Math.min(layout === 'flow' ? 8 : 6, lane.w * 0.22, barH * 0.35);
 
@@ -270,7 +277,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       const aw = Math.max(6, lane.w * 0.48);
       const ax = lane.x + (lane.w - aw) * 0.5;
       ctx.globalAlpha = n.hit ? 0.1 : 0.6;
-      traceRoundRect(ctx, ax, drawY, aw, barH, Math.min(4, aw * 0.4));
+      traceRoundRect(ctx, ax, drawY, aw, Math.max(16, rawH), Math.min(4, aw * 0.4));
       ctx.fillStyle = 'rgba(215, 222, 236, 0.09)';
       ctx.fill();
       ctx.strokeStyle = 'rgba(215, 222, 236, 0.14)';
@@ -281,6 +288,105 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     }
 
     const isImminent = n.time <= time + 0.16 && !n.hit;
+    const isHolding = n.holdState === 'holding';
+    const isShortRelease = n.holdState === 'short';
+    const isHoldCompleted = n.holdState === 'completed';
+
+    if (isHoldNote) {
+      // === LONG-HOLD NOTE: Distinct translucent sustain ribbon + rounded top release cap + strike head ===
+      const headH = tapH;
+      const headY = Math.min(hitY - headH, yBottom - headH);
+      const tailW = Math.max(10, lane.w * 0.44);
+      const tailX = lane.x + (lane.w - tailW) * 0.5;
+      const tailTop = yTop;
+      const tailBottom = isHolding ? hitY : yBottom - headH * 0.5;
+      const tailH = Math.max(6, tailBottom - tailTop);
+
+      ctx.globalAlpha = isHoldCompleted ? 0.24 : 1;
+
+      // Sustain ribbon body (changes to coral-rose if released too early!)
+      traceRoundRect(ctx, tailX, tailTop, tailW, tailH, tailW * 0.42);
+      if (isShortRelease) {
+        ctx.fillStyle = 'rgba(224, 114, 114, 0.36)';
+        ctx.strokeStyle = 'rgba(240, 140, 140, 0.65)';
+      } else {
+        const tg = ctx.createLinearGradient(0, tailTop, 0, tailBottom);
+        tg.addColorStop(0, 'rgba(214, 169, 87, 0.18)');
+        tg.addColorStop(1, 'rgba(232, 194, 118, 0.46)');
+        ctx.fillStyle = tg;
+        ctx.strokeStyle = isHolding ? 'rgba(244, 212, 138, 0.85)' : 'rgba(214, 169, 87, 0.42)';
+      }
+      ctx.fill();
+      ctx.lineWidth = isHolding ? 1.2 : 0.85;
+      ctx.stroke();
+
+      // Live golden fill while user holds the key!
+      const prog = Math.max(0, Math.min(1, n.holdProgress ?? 0));
+      if ((isHolding || isHoldCompleted || isShortRelease) && prog > 0.01) {
+        const fillH = Math.max(4, tailH * prog);
+        const fillY = tailBottom - fillH;
+        traceRoundRect(ctx, tailX + 1, fillY, tailW - 2, fillH, tailW * 0.36);
+        ctx.fillStyle = isShortRelease
+          ? 'rgba(214, 169, 87, 0.48)'
+          : 'rgba(242, 206, 126, 0.88)';
+        ctx.fill();
+      }
+
+      // Crisp rounded release cap at top of sustain ribbon (exact release moment!)
+      traceRoundRect(ctx, tailX - 2, tailTop - 2, tailW + 4, 5, 2.5);
+      ctx.fillStyle = isShortRelease ? '#e88a8a' : '#f2d99d';
+      ctx.fill();
+
+      // Strike head cap at bottom (stays pinned at hitY while holding!)
+      if (!isHoldCompleted && headY + headH > 0) {
+        const hg = ctx.createLinearGradient(0, headY, 0, headY + headH);
+        if (isHolding || isImminent) {
+          hg.addColorStop(0, '#fdf5e4');
+          hg.addColorStop(1, '#e5c174');
+        } else {
+          hg.addColorStop(0, '#f2f4f8');
+          hg.addColorStop(1, '#d2d7e2');
+        }
+        traceRoundRect(ctx, lane.x, headY, lane.w, headH, radius);
+        ctx.fillStyle = hg;
+        ctx.fill();
+        ctx.strokeStyle = isHolding ? 'rgba(244, 212, 138, 0.95)' : 'rgba(214, 169, 87, 0.65)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        // Micro "HOLD / 长按" tag just above the head
+        if (tailH >= 28) {
+          ctx.fillStyle = isShortRelease ? '#f2a4a4' : 'rgba(242, 217, 157, 0.82)';
+          ctx.font = '600 8.5px "Inter", -apple-system, sans-serif';
+          ctx.fillText(holdTag, lane.x + lane.w * 0.5, headY - 8);
+        }
+      }
+
+      // Draw keycap letter inside the strike head
+      if (!isHoldCompleted) {
+        const cx = lane.x + lane.w * 0.5;
+        const cy = headY + headH * 0.5 + 0.5;
+        ctx.fillStyle = '#181a22';
+        if (layout === 'flow') {
+          const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+          ctx.font = '700 14px "Inter", -apple-system, sans-serif';
+          ctx.fillText(keyLbl, cx, cy);
+        } else {
+          const lbl = ALL_KEYS_BY_PITCH.get(p)?.label ?? '';
+          ctx.font = '700 11.5px "Inter", -apple-system, sans-serif';
+          ctx.fillText(lbl, cx, cy);
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      if (n.role === 'melody') {
+        prevMelPitch = p;
+        prevMelTime = n.time;
+      }
+      continue;
+    }
+
+    // === SHORT TAP NOTE: Crisp compact ivory/ebony key tile ===
     ctx.globalAlpha = n.hit ? 0.18 : 1;
 
     if (layout !== 'flow' && lane.isBlack) {
@@ -300,7 +406,6 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.lineWidth = isImminent ? 1.2 : 0.9;
       ctx.stroke();
     } else {
-      // Sculpted Satin-Ivory Tile (shared luxury language with the piano keys below!)
       if (isImminent) {
         traceRoundRect(ctx, lane.x - 3, drawY - 2, lane.w + 6, barH + 4, radius + 2);
         ctx.fillStyle = 'rgba(226, 184, 98, 0.25)';
@@ -320,19 +425,16 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.fillStyle = ig;
       ctx.fill();
 
-      // Subtle top bevel sheen
       ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
       ctx.fillRect(lane.x + radius * 0.6, drawY + 0.8, Math.max(0, lane.w - radius * 1.2), 1.2);
 
-      // Minimalist 2.5px hand/octave accent hairline at the top
       ctx.fillStyle = ZONE_ACCENTS[lane.zone];
       ctx.fillRect(lane.x + 6, drawY + 3.5, Math.max(6, lane.w - 12), 2.5);
 
-      // Subtle harmony shimmer dot when Smart Harmony is active for this note
-      if (harmonyMode !== 'off' && (n.harmony_pitches?.length ?? 0) > 0 && barH >= 28) {
+      if (harmonyMode !== 'off' && (n.harmony_pitches?.length ?? 0) > 0 && barH >= 24) {
         ctx.fillStyle = 'rgba(182, 134, 48, 0.55)';
         ctx.beginPath();
-        ctx.arc(lane.x + lane.w - 8, drawY + 11, 2, 0, Math.PI * 2);
+        ctx.arc(lane.x + lane.w - 8, drawY + 10, 2, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -342,19 +444,18 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.stroke();
     }
 
-    // Direct clean engraved typography
     let promoted = prevPromotedErgo;
     if (layout === 'flow') {
       const cx = lane.x + lane.w * 0.5;
-      const keyLbl = FLOW_KEYS[flowIdx]?.label ?? 'A';
-      if (barH >= 42) {
+      const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+      if (barH >= 38) {
         ctx.fillStyle = 'rgba(24, 26, 34, 0.42)';
         ctx.font = '500 9.5px "Inter", -apple-system, sans-serif';
-        ctx.fillText(pitchToName(n.sound_pitch ?? n.pitch), cx, drawY + barH - 27);
+        ctx.fillText(pitchToName(n.sound_pitch ?? n.pitch), cx, drawY + barH - 25);
       }
       ctx.fillStyle = '#181a22';
       ctx.font = '700 14px "Inter", -apple-system, sans-serif';
-      ctx.fillText(keyLbl, cx, drawY + barH - 13);
+      ctx.fillText(keyLbl, cx, drawY + barH * 0.5 + 2);
     } else if (barH >= 20) {
       const samePhrase = n.time - prevMelTime <= PHRASE_GAP_SEC;
       const { primary, secondary, promotedErgo } = smartDisplayKeys(

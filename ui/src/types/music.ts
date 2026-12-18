@@ -72,8 +72,12 @@ export interface RuntimeNote extends TimelineNote {
   time: number;
   /** Duration in seconds */
   dur: number;
+  /** True when note requires holding (>= 0.55s) rather than a quick tap */
+  isHold: boolean;
   hit: boolean;
   autoPlayed: boolean;
+  holdState?: 'idle' | 'holding' | 'completed' | 'short';
+  holdProgress?: number;
 }
 
 export interface AudioSettings {

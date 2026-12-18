@@ -99,6 +99,9 @@ export interface Strings {
   autoPedalDesc: string;
   showAccompBarsTitle: string;
   showAccompBarsDesc: string;
+  customKeys: string;
+  pressAnyKey: string;
+  resetKeys: string;
   melodyTrack: string;
   trackCount: (count: number) => string;
   smartAutoMelody: string;
@@ -161,6 +164,9 @@ export interface Strings {
   bpmUnit: string;
   judgeTry: (keyLabel: string) => string;
   judgePress: (keyLabel: string) => string;
+  judgeHoldShort: string;
+  judgeHoldPerfect: string;
+  holdTag: string;
   dropTitle: string;
   dropDesc: string;
   unknownError: string;
@@ -226,34 +232,37 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: '键位布局',
     layoutLong: {
-      flow: '顺手律动 8 键',
-      '21': '21 键入门',
-      '36': '36 键原声',
+      flow: '8 键演奏',
+      '21': '21 键白键',
+      '36': '36 键全音',
     },
     layoutOptions: {
-      flow: '顺手律动 8 键（ASDF · JKL; 肌肉记忆 + 100% 原音）',
-      '21': '21 键入门（Q–U / A–J / Z–M 纯白键）',
-      '36': '36 键原声（含黑键 Shift+白键）',
+      flow: '8 键演奏（单排顺手）',
+      '21': '21 键白键（Q–U / A–J / Z–M）',
+      '36': '36 键全音（含黑键）',
     },
-    smartHarmony: '智能合音（和声润色）',
+    smartHarmony: '智能合音',
     harmonyLong: {
-      soft: '柔和三度/六度',
+      soft: '柔和和声',
       rich: '丰满八度',
       off: '关闭',
     },
     harmonyOptions: {
-      soft: '柔和和音（主旋律自动叠柔和协和三/六度，推荐）',
-      rich: '丰满八度（叠柔和三/六度 + 温暖低八度，音乐厅感）',
-      off: '关闭合音（纯单音旋律）',
+      soft: '柔和和声',
+      rich: '丰满八度',
+      off: '关闭',
     },
-    ergoOverlapTitle: '顺手双键位（K / L 承接高音 1\u0307 2\u0307）',
-    ergoOverlapDesc: '从 G/H/J 过渡到高音 1\u0307/2\u0307 时推荐按 K/L，主次同显 + 乐句防抖',
-    forgivingWaitTitle: '按错自动继续（流畅练习）',
-    forgivingWaitDesc: '等待模式下按错键时提示正确键位并平滑推进，避免卡死打断节奏',
+    ergoOverlapTitle: 'K / L 跨区衔接',
+    ergoOverlapDesc: '中音右侧就近按 K / L 弹高音',
+    forgivingWaitTitle: '等待模式按错跳过',
+    forgivingWaitDesc: '按错时提示并自动继续',
     autoPedalTitle: '自动延音踏板',
-    autoPedalDesc: '按小节自动踩踏与换踏板；关闭时可跟随左缘提示按住 Space 手动踩踏',
-    showAccompBarsTitle: '显示自动伴奏音条',
-    showAccompBarsDesc: '开启后极淡展示伴奏；关闭则隐藏伴奏音条，画面更纯净',
+    autoPedalDesc: '随小节自动踩踏与换踏板',
+    showAccompBarsTitle: '显示伴奏音条',
+    showAccompBarsDesc: '在瀑布流中展示伴奏音符',
+    customKeys: '自定义键位',
+    pressAnyKey: '请按任意键…',
+    resetKeys: '恢复默认',
     melodyTrack: '主旋律音轨',
     trackCount: (count) => `${count} 轨`,
     smartAutoMelody: '智能推荐主旋律（自动）',
@@ -313,6 +322,9 @@ export const STRINGS: Record<Locale, Strings> = {
     bpmUnit: 'BPM',
     judgeTry: (keyLabel) => `应按 ${keyLabel}`,
     judgePress: (keyLabel) => `请按 ${keyLabel}`,
+    judgeHoldShort: '松早了 · 需长按',
+    judgeHoldPerfect: '长按完美',
+    holdTag: '长按',
     dropTitle: '松开即可导入曲目',
     dropDesc: '支持 .mid / .midi 乐谱，或 .mp3 / .wav / .flac 音频 AI 扒谱',
     unknownError: '未知错误',
@@ -377,34 +389,37 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: 'Keyboard Layout',
     layoutLong: {
-      flow: 'Flow 8-Key',
+      flow: '8-Key Flow',
       '21': '21-Key',
       '36': '36-Key',
     },
     layoutOptions: {
-      flow: 'Flow 8-Key (ASDF · JKL; muscle memory + 100% original pitch)',
-      '21': '21-Key (Q–U / A–J / Z–M white keys only)',
-      '36': '36-Key (chromatic with Shift + white keys)',
+      flow: '8-Key Flow (Home Row)',
+      '21': '21-Key White Keys',
+      '36': '36-Key Chromatic',
     },
     smartHarmony: 'Smart Harmony',
     harmonyLong: {
-      soft: 'Soft 3rd / 6th',
-      rich: 'Rich Octave',
+      soft: 'Soft Harmony',
+      rich: 'Concert Octave',
       off: 'Off',
     },
     harmonyOptions: {
-      soft: 'Soft Harmony (gentle consonant 3rds/6ths, recommended)',
-      rich: 'Rich Octave (3rds/6ths + warm lower octave, concert hall)',
-      off: 'Off (pure single-note melody)',
+      soft: 'Soft Harmony',
+      rich: 'Concert Octave',
+      off: 'Off',
     },
-    ergoOverlapTitle: 'Ergonomic K / L Overlap',
-    ergoOverlapDesc: 'Use K/L to bridge G/H/J into high C5/D5 smoothly with phrase stabilization',
-    forgivingWaitTitle: 'Auto-Advance on Mistake',
-    forgivingWaitDesc: 'Show the expected key and advance smoothly on mistypes in Wait mode',
-    autoPedalTitle: 'Auto Sustain Pedal',
-    autoPedalDesc: 'Automatically press and refresh sustain per measure; disable for manual Space pedal',
-    showAccompBarsTitle: 'Show Accompaniment Bars',
-    showAccompBarsDesc: 'Subtly display backing notes in the waterfall, or hide for a cleaner stage',
+    ergoOverlapTitle: 'K / L Octave Bridge',
+    ergoOverlapDesc: 'Reach upper C / D from home row',
+    forgivingWaitTitle: 'Skip on Mistake',
+    forgivingWaitDesc: 'Keep moving in Wait mode',
+    autoPedalTitle: 'Auto Sustain',
+    autoPedalDesc: 'Pedal automatically per measure',
+    showAccompBarsTitle: 'Show Accompaniment',
+    showAccompBarsDesc: 'Display backing notes in waterfall',
+    customKeys: 'Key Bindings',
+    pressAnyKey: 'Press a key…',
+    resetKeys: 'Reset',
     melodyTrack: 'Melody Track',
     trackCount: (count) => `${count} tracks`,
     smartAutoMelody: 'Smart Auto Melody',
@@ -464,6 +479,9 @@ export const STRINGS: Record<Locale, Strings> = {
     bpmUnit: 'BPM',
     judgeTry: (keyLabel) => `Try ${keyLabel}`,
     judgePress: (keyLabel) => `Press ${keyLabel}`,
+    judgeHoldShort: 'HELD TOO SHORT',
+    judgeHoldPerfect: 'HOLD PERFECT',
+    holdTag: 'HOLD',
     dropTitle: 'Drop to Import',
     dropDesc: 'Supports .mid / .midi scores, or .mp3 / .wav / .flac audio for AI transcription',
     unknownError: 'Unknown error',
@@ -486,57 +504,25 @@ export const STRINGS: Record<Locale, Strings> = {
 };
 
 const BUILTIN_SONG_EN: Record<string, { title: string; subtitle: string }> = {
-  '卡农（主题）': {
+  '月光奏鸣曲': {
+    title: 'Moonlight Sonata',
+    subtitle: 'Beethoven · C# Minor · 56 BPM',
+  },
+  '圣诞快乐，劳伦斯先生': {
+    title: 'Merry Christmas Mr. Lawrence',
+    subtitle: 'Ryuichi Sakamoto · F Major · 96 BPM',
+  },
+  '卡农': {
     title: 'Canon in C',
-    subtitle: 'C Major · Lyrical tempo · Ideal for sustain pedal',
+    subtitle: 'Pachelbel · C Major · 72 BPM',
   },
-  '卡农 · Canon in C': {
-    title: 'Canon in C',
-    subtitle: 'C Major · Lyrical tempo · Ideal for sustain pedal',
-  },
-  '致爱丽丝（开头）': {
+  '致爱丽丝': {
     title: 'Für Elise',
-    subtitle: 'A Minor · 3/8 time · Authentic D# / G# accidentals',
-  },
-  '致爱丽丝 · Für Elise': {
-    title: 'Für Elise',
-    subtitle: 'A Minor · 3/8 time · Authentic D# / G# accidentals',
+    subtitle: 'Beethoven · A Minor · 92 BPM',
   },
   '小星星': {
     title: 'Twinkle Twinkle Little Star',
-    subtitle: 'C Major · Pure white-key beginner classic',
-  },
-  '小星星 · Twinkle Variations': {
-    title: 'Twinkle Twinkle Little Star',
-    subtitle: 'C Major · Pure white-key beginner classic',
-  },
-  '送别': {
-    title: 'Farewell',
-    subtitle: 'C Major · Expressive slow ballad',
-  },
-  '欢乐颂': {
-    title: 'Ode to Joy',
-    subtitle: 'C Major · Beethoven Symphony No. 9 theme',
-  },
-  '茉莉花（前半段）': {
-    title: 'Jasmine Flower',
-    subtitle: 'C Pentatonic · Traditional Chinese folk melody',
-  },
-  '两只老虎': {
-    title: 'Frère Jacques',
-    subtitle: 'C Major · Playful 4/4 rhythm',
-  },
-  '生日快乐': {
-    title: 'Happy Birthday',
-    subtitle: 'C Major · 3/4 waltz feel',
-  },
-  '铃儿响叮当': {
-    title: 'Jingle Bells',
-    subtitle: 'C Major · Lively dotted & eighth-note rhythm',
-  },
-  '新年好': {
-    title: 'Happy New Year',
-    subtitle: 'C Major · 3/4 waltz',
+    subtitle: 'Mozart · C Major · 96 BPM',
   },
 };
 
