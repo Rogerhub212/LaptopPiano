@@ -805,7 +805,13 @@ fn populate_smart_harmony(
             .map(|&(_, _, pc)| pc)
             .collect();
 
-        let clashes_accomp = |cand: u8| -> bool {
+        // A retained chord tone already sounds on the player's channel.
+        let first = mel_indices.partition_point(|&i| notes[i].time_ms < time_ms - 25.0);
+        let end = mel_indices.partition_point(|&i| notes[i].time_ms <= time_ms + 25.0);
+        let clashes = |cand: u8| -> bool {
+            if mel_indices[first..end].iter().any(|&i| cand.abs_diff(notes[i].sound_pitch) <= 1) {
+                return true;
+            }
             let cpc = cand % 12;
             active_pcs.iter().any(|&apc| {
                 let d = (cpc + 12 - apc) % 12;
@@ -828,7 +834,7 @@ fn populate_smart_harmony(
                 continue;
             }
             let c = cand_i as u8;
-            if clashes_accomp(c) {
+            if clashes(c) {
                 continue;
             }
             let cpc = c % 12;
@@ -890,7 +896,7 @@ fn populate_smart_harmony(
         let mut soft_harm = best_harm.map(|(c, _)| c);
         if soft_harm.is_none() && sp >= 52 {
             let c = sp - 4;
-            if !clashes_accomp(c) {
+            if !clashes(c) {
                 soft_harm = Some(c);
             }
         }
@@ -906,7 +912,7 @@ fn populate_smart_harmony(
         if (is_strong_beat || duration_ms >= 320.0) && sp >= 60 {
             let oct = sp - 12;
             let clashes_soft = soft_harm.is_some_and(|h| (i32::from(oct) - i32::from(h)).abs() <= 1);
-            if !harms.contains(&oct) && !clashes_soft && !clashes_accomp(oct) {
+            if !harms.contains(&oct) && !clashes_soft && !clashes(oct) {
                 harms.push(oct);
             }
         }
@@ -1890,5 +1896,21 @@ mod tests {
         let repeated = score(vec![n(0, 120, 60), n(120, 240, 60)]);
         let mapped = map_timeline(&repeated, &TimelineOptions::default());
         assert_eq!(mapped.notes[0].pitch, mapped.notes[1].pitch);
+    }
+
+    #[test]
+    fn smart_harmony_avoids_played_chord_tones_and_their_neighbors() {
+        for middle in [63, 64, 65] {
+            let input = score(vec![n(0, 480, 60), n(12, 480, middle), n(0, 480, 67)]);
+            let mapped = map_timeline(&input, &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
+                ..Default::default()
+            });
+            let top = mapped.notes.iter().find(|n| n.sound_pitch == 67).unwrap();
+            assert!(top.harmony_pitches.contains(&55));
+            for &h in &top.harmony_pitches {
+                assert!([60, middle, 67].iter().all(|&p| h.abs_diff(p) > 1));
+            }
+        }
     }
 }
