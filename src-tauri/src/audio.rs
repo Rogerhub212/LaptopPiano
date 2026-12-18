@@ -1,13 +1,17 @@
-//! Concert Piano Audio Engine for LaptopPiano 2.0 Studio.
+//! Concert Grand Piano Audio Engine for LaptopPiano Studio.
 //!
 //! Features:
-//! - Low-latency `cpal` output stream with embedded SoundFont (`assets/piano.sf2`) via RustySynth,
-//!   user-dropped `piano.sf2` / `LAPTOPPIANO_SF2` override, and additive `Piano` fallback.
-//! - Real MIDI sustain pedal (CC 64) on channel 0.
-//! - Natural Release Tail (自然尾音) for laptop keyboard ergonomics: deferred `note_off` on channel 0
-//!   so short laptop key taps ring with a lush piano tail even without holding Spacebar.
-//! - Dedicated accompaniment channel (channel 1) with independent `accomp_volume` scaling.
-//! - Configurable Reverb (CC 91), subtle Chorus (CC 93), and master volume.
+//! - Dual-SoundFont architecture on a low-latency `cpal` output stream:
+//!   1. Dedicated 5-velocity-layer 44.1 kHz Yamaha Disklavier Pro Concert Grand Piano
+//!      (`assets/grand_piano.sf2`, unlooped natural acoustic decay, zero chorus/muddy internal reverb).
+//!   2. Curated 25-instrument General MIDI Band + Drum Kit (`assets/band.sf2`) for full-band accompaniment.
+//!   3. User-dropped `piano.sf2` / `LAPTOPPIANO_SF2` override, plus additive `Piano` fallback.
+//! - Expressive Touch & Humanization engine for laptop keyboards (inter-onset phrasing + subtle
+//!   organic micro-dynamics + register balance so every note breathes across all 5 velocity layers).
+//! - Register-aware Natural Release Tail (自然尾音): bass rings warmer/longer, treble decays crisply.
+//! - True Stereo Studio Concert Hall Reverb (22 ms pre-delay + 8 parallel Freeverb combs + 4 allpass
+//!   diffusers per channel) preserving natural left-to-right soundboard imaging and crisp hammer attacks.
+//! - Clean gain staging with DC blocker, subtle wooden body warmth, and transparent soft-knee limiter.
 //! - Zero-latency woody metronome click synthesized directly inside the audio callback.
 
 use std::f32::consts::TAU;
@@ -24,10 +28,16 @@ use crate::piano::Piano;
 /// Frames per audio buffer we request for low latency (~5.3 ms at 48 kHz).
 const TARGET_BUFFER: u32 = 256;
 
-/// Base master gain for RustySynth (balanced headroom for full-band polyphony + soft limiter).
-const SOUNDFONT_BASE_VOLUME: f32 = 1.45;
+/// Base master gain for the dedicated Concert Grand Piano SoundFont (clean headroom for dynamics).
+const PIANO_BASE_VOLUME: f32 = 1.25;
 
-/// Curated band + concert grand piano + drums SoundFont embedded directly in the binary.
+/// Base master gain for the accompaniment band SoundFont.
+const BAND_BASE_VOLUME: f32 = 1.20;
+
+/// 5-velocity-layer 44.1 kHz Yamaha Disklavier Pro Concert Grand Piano SoundFont.
+const EMBEDDED_GRAND_PIANO: &[u8] = include_bytes!("../../assets/grand_piano.sf2");
+
+/// Curated 25-instrument band + drum kit SoundFont for non-piano accompaniment tracks.
 const EMBEDDED_BAND: &[u8] = include_bytes!("../../assets/band.sf2");
 
 /// Map any GM program (0..=127) to the closest curated preset included in `assets/band.sf2`.
@@ -61,22 +71,22 @@ fn nearest_band_program(program: u8) -> i32 {
     }
 }
 
-/// Smooth soft-knee studio limiter: transparent below 0.72, warm saturation above (zero harsh clipping!).
+/// Smooth soft-knee studio limiter: transparent below 0.82, gentle saturation above (zero harsh clipping).
 #[inline]
 fn soft_limit(x: f32) -> f32 {
     let ax = x.abs();
-    if ax <= 0.72 {
+    if ax <= 0.82 {
         x
     } else {
-        let excess = (ax - 0.72) / 0.28;
-        let shaped = 0.72 + 0.26 * excess.tanh();
+        let excess = (ax - 0.82) / 0.18;
+        let shaped = 0.82 + 0.16 * excess.tanh();
         shaped.copysign(x)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioSettings {
-    /// Reverb send depth in `0.0..=1.0` (mapped to hall reverb + MIDI CC 91).
+    /// Reverb send depth in `0.0..=1.0` (mapped to true stereo concert hall reverb).
     pub reverb: f32,
     /// Natural release tail in milliseconds for player notes when sustain pedal is up.
     pub natural_tail_ms: u32,
@@ -96,8 +106,8 @@ fn default_accomp_mode() -> String {
 impl Default for AudioSettings {
     fn default() -> Self {
         AudioSettings {
-            reverb: 0.48,
-            natural_tail_ms: 1100,
+            reverb: 0.36,
+            natural_tail_ms: 420,
             master_volume: 1.0,
             accomp_volume: 0.68,
             accomp_mode: "band".to_string(),
@@ -141,7 +151,6 @@ impl AudioHandle {
         let (status_tx, status_rx) = channel();
         let (msg_tx, msg_rx) = channel();
 
-        // Keep the cpal::Stream alive on a dedicated background thread so AudioHandle is Send + Sync.
         std::thread::Builder::new()
             .name("laptoppiano-audio".into())
             .spawn(move || {
@@ -149,7 +158,6 @@ impl AudioHandle {
                 match result {
                     Ok((_stream, status)) => {
                         let _ = status_tx.send(status);
-                        // Keep `_stream` alive for the lifetime of the application.
                         loop {
                             std::thread::park();
                         }
@@ -168,6 +176,83 @@ impl AudioHandle {
 
     pub fn send(&self, msg: Msg) {
         let _ = self.tx.send(msg);
+    }
+}
+
+/// Expressive Touch & Humanization processor for laptop keyboard input.
+/// Gives live notes organic velocity shading across the 5 recorded piano hammer layers.
+struct TouchHumanizer {
+    rng_state: u32,
+    sample_clock: u64,
+    last_player_sample: u64,
+}
+
+impl TouchHumanizer {
+    fn new() -> Self {
+        TouchHumanizer {
+            rng_state: 0x5EED_CAFE,
+            sample_clock: 0,
+            last_player_sample: 0,
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self, frames: u32) {
+        self.sample_clock = self.sample_clock.wrapping_add(u64::from(frames));
+    }
+
+    /// Fast xorshift32 returning a value in `[-1.0, 1.0]`.
+    #[inline]
+    fn next_bipolar(&mut self) -> f32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng_state = x;
+        ((x >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0
+    }
+
+    /// Shape a player note's velocity based on phrasing speed, register, and subtle human micro-touch.
+    fn shape_player_velocity(&mut self, pitch: u8, raw_vel: u8, sample_rate: u32) -> i32 {
+        let elapsed_samples = self.sample_clock.saturating_sub(self.last_player_sample);
+        let ioi_ms = (elapsed_samples as f32) * 1000.0 / (sample_rate.max(1) as f32);
+
+        // Only update phrase clock for distinct keystrokes (ignore simultaneous chord / Smart Harmony hits).
+        let phrase_scale = if self.last_player_sample == 0 {
+            1.02
+        } else if ioi_ms < 28.0 {
+            // Simultaneous chord tone or Smart Harmony voice: keep its intended voicing cleanly.
+            1.0
+        } else if ioi_ms < 140.0 {
+            // Fast melodic runs: slightly lighter & pearly like nimble fingers.
+            0.89 + (ioi_ms - 28.0) / 112.0 * 0.08
+        } else if ioi_ms > 380.0 {
+            // Deliberate landing after a breath/pause: fuller, singing attack.
+            1.05
+        } else {
+            1.0
+        };
+
+        if ioi_ms >= 28.0 || self.last_player_sample == 0 {
+            self.last_player_sample = self.sample_clock;
+        }
+
+        // Gentle register balance across the 88 keys:
+        // - Deep bass slightly controlled so wound strings stay rich rather than boomy
+        // - Singing mid-treble (C4..C6) natural and clear
+        // - Extreme upper treble gently tamed so it sparkles without harshness
+        let register_scale = if pitch < 45 {
+            0.93 + (f32::from(pitch.saturating_sub(21)) / 24.0) * 0.07
+        } else if pitch > 86 {
+            1.0 - (f32::from(pitch - 86) / 22.0) * 0.10
+        } else {
+            1.0
+        };
+
+        // Subtle organic micro-variation (±4.5 velocity) so repeated keys never sound identical.
+        let jitter = self.next_bipolar() * 4.5;
+        let shaped = f32::from(raw_vel) * phrase_scale * register_scale + jitter;
+        (shaped.round() as i32).clamp(18, 126)
     }
 }
 
@@ -228,16 +313,50 @@ impl ClickVoice {
 }
 
 enum SynthBackend {
-    SoundFont {
-        synth: Box<rustysynth::Synthesizer>,
-        left: Vec<f32>,
-        right: Vec<f32>,
+    DualSoundFont {
+        piano_synth: Box<rustysynth::Synthesizer>,
+        band_synth: Option<Box<rustysynth::Synthesizer>>,
+        piano_l: Vec<f32>,
+        piano_r: Vec<f32>,
+        band_l: Vec<f32>,
+        band_r: Vec<f32>,
     },
     Builtin(Piano),
 }
 
-/// Lightweight, warm Schroeder/Freeverb-style stereo concert hall reverb.
-/// Smoothly dissolves damper releases so no note ever cuts off abruptly.
+/// Simple stereo pre-delay ring buffer (22 ms) so dry hammer transients arrive crisp & clear
+/// before the concert hall reflections bloom.
+struct StereoPreDelay {
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    idx: usize,
+}
+
+impl StereoPreDelay {
+    fn new(sample_rate: u32, ms: f32) -> Self {
+        let len = (((sample_rate as f32) * ms / 1000.0).round() as usize).max(16);
+        StereoPreDelay {
+            buf_l: vec![0.0; len],
+            buf_r: vec![0.0; len],
+            idx: 0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
+        let out_l = self.buf_l[self.idx];
+        let out_r = self.buf_r[self.idx];
+        self.buf_l[self.idx] = in_l;
+        self.buf_r[self.idx] = in_r;
+        self.idx += 1;
+        if self.idx >= self.buf_l.len() {
+            self.idx = 0;
+        }
+        (out_l, out_r)
+    }
+}
+
+/// Damped comb filter with denormal protection.
 struct CombFilter {
     buf: Vec<f32>,
     idx: usize,
@@ -262,8 +381,12 @@ impl CombFilter {
     #[inline]
     fn process(&mut self, input: f32) -> f32 {
         let out = self.buf[self.idx];
-        self.filter_store = out * self.damp2 + self.filter_store * self.damp1;
-        self.buf[self.idx] = input + self.filter_store * self.feedback;
+        let mut store = out * self.damp2 + self.filter_store * self.damp1;
+        if store.abs() < 1e-20 {
+            store = 0.0;
+        }
+        self.filter_store = store;
+        self.buf[self.idx] = input + store * self.feedback;
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -289,7 +412,8 @@ impl AllpassFilter {
     fn process(&mut self, input: f32) -> f32 {
         let buf_out = self.buf[self.idx];
         let out = -input + buf_out;
-        self.buf[self.idx] = input + buf_out * 0.5;
+        let next = input + buf_out * 0.5;
+        self.buf[self.idx] = if next.abs() < 1e-20 { 0.0 } else { next };
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -298,35 +422,31 @@ impl AllpassFilter {
     }
 }
 
+/// True Stereo Studio Concert Hall Reverb (Freeverb 8-comb + 4-allpass per channel + 22 ms pre-delay).
+/// Preserves left-to-right soundboard stereo image and crisp hammer attacks with warm air damping.
 struct HallReverb {
-    combs_l: [CombFilter; 4],
-    combs_r: [CombFilter; 4],
-    allpass_l: [AllpassFilter; 2],
-    allpass_r: [AllpassFilter; 2],
+    pre_delay: StereoPreDelay,
+    combs_l: [CombFilter; 8],
+    combs_r: [CombFilter; 8],
+    allpass_l: [AllpassFilter; 4],
+    allpass_r: [AllpassFilter; 4],
 }
 
 impl HallReverb {
     fn new(sample_rate: u32) -> Self {
         let scale = sample_rate as f32 / 44100.0;
         let s = |n: usize| ((n as f32) * scale).round() as usize;
-        // Tuned concert-hall prime-ish delay lengths with stereo spread (+23 samples on R)
-        let fb = 0.855;
-        let damp = 0.36;
+        // Jezar Freeverb prime-ish lengths tuned for warm wood concert hall (no metallic ringing).
+        let fb = 0.815;
+        let damp = 0.44;
+        let comb_lens = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+        let ap_lens = [556, 441, 341, 225];
         HallReverb {
-            combs_l: [
-                CombFilter::new(s(1116), fb, damp),
-                CombFilter::new(s(1277), fb, damp),
-                CombFilter::new(s(1422), fb, damp),
-                CombFilter::new(s(1617), fb, damp),
-            ],
-            combs_r: [
-                CombFilter::new(s(1139), fb, damp),
-                CombFilter::new(s(1300), fb, damp),
-                CombFilter::new(s(1445), fb, damp),
-                CombFilter::new(s(1640), fb, damp),
-            ],
-            allpass_l: [AllpassFilter::new(s(556)), AllpassFilter::new(s(441))],
-            allpass_r: [AllpassFilter::new(s(579)), AllpassFilter::new(s(464))],
+            pre_delay: StereoPreDelay::new(sample_rate, 22.0),
+            combs_l: comb_lens.map(|n| CombFilter::new(s(n), fb, damp)),
+            combs_r: comb_lens.map(|n| CombFilter::new(s(n + 23), fb, damp)),
+            allpass_l: ap_lens.map(|n| AllpassFilter::new(s(n))),
+            allpass_r: ap_lens.map(|n| AllpassFilter::new(s(n + 23))),
         }
     }
 
@@ -335,14 +455,18 @@ impl HallReverb {
         if wet <= 0.001 {
             return (in_l, in_r);
         }
-        let mono = (in_l + in_r) * 0.16;
+        let (pd_l, pd_r) = self.pre_delay.process(in_l, in_r);
+        // Gentle stereo cross-feed (78% same side, 22% opposite side) preserves wide grand piano staging.
+        let tank_l = (pd_l * 0.78 + pd_r * 0.22) * 0.095;
+        let tank_r = (pd_r * 0.78 + pd_l * 0.22) * 0.095;
+
         let mut out_l = 0.0;
         let mut out_r = 0.0;
         for c in &mut self.combs_l {
-            out_l += c.process(mono);
+            out_l += c.process(tank_l);
         }
         for c in &mut self.combs_r {
-            out_r += c.process(mono);
+            out_r += c.process(tank_r);
         }
         for ap in &mut self.allpass_l {
             out_l = ap.process(out_l);
@@ -350,9 +474,69 @@ impl HallReverb {
         for ap in &mut self.allpass_r {
             out_r = ap.process(out_r);
         }
-        let mix = wet * 0.42;
-        (in_l + out_l * mix, in_r + out_r * mix)
+
+        let wet_mix = wet * 0.34;
+        // Slight dry trim at high wet levels so output loudness stays balanced across reverb slider range.
+        let dry_mix = 1.0 - wet * 0.12;
+        (in_l * dry_mix + out_l * wet_mix, in_r * dry_mix + out_r * wet_mix)
     }
+}
+
+/// Subtle stereo DC blocker + warm wooden soundboard shelf filter.
+/// Removes sub-20 Hz rumble and adds gentle low-mid acoustic body (+1.4 dB below ~240 Hz)
+/// so laptop speakers still convey rich wooden piano resonance.
+struct SoundboardPolish {
+    dc_x_l: f32,
+    dc_y_l: f32,
+    dc_x_r: f32,
+    dc_y_r: f32,
+    dc_r: f32,
+    lp_l: f32,
+    lp_r: f32,
+    lp_alpha: f32,
+}
+
+impl SoundboardPolish {
+    fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000) as f32;
+        // 18 Hz DC blocker pole
+        let dc_r = 1.0 - (TAU * 18.0 / sr).min(0.05);
+        // 240 Hz 1-pole low-pass for subtle wooden body shelf (+1.4 dB -> ~0.16 additive blend)
+        let lp_alpha = (TAU * 240.0 / sr).clamp(0.005, 0.25);
+        SoundboardPolish {
+            dc_x_l: 0.0,
+            dc_y_l: 0.0,
+            dc_x_r: 0.0,
+            dc_y_r: 0.0,
+            dc_r,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            lp_alpha,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
+        let y_l = in_l - self.dc_x_l + self.dc_r * self.dc_y_l;
+        self.dc_x_l = in_l;
+        self.dc_y_l = if y_l.abs() < 1e-20 { 0.0 } else { y_l };
+
+        let y_r = in_r - self.dc_x_r + self.dc_r * self.dc_y_r;
+        self.dc_x_r = in_r;
+        self.dc_y_r = if y_r.abs() < 1e-20 { 0.0 } else { y_r };
+
+        self.lp_l += self.lp_alpha * (y_l - self.lp_l);
+        self.lp_r += self.lp_alpha * (y_r - self.lp_r);
+
+        (y_l + self.lp_l * 0.14, y_r + self.lp_r * 0.14)
+    }
+}
+
+/// Which synthesizer owns a given deferred `note_off` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetSynth {
+    Piano,
+    Band,
 }
 
 struct Engine {
@@ -360,14 +544,20 @@ struct Engine {
     sample_rate: u32,
     settings: AudioSettings,
     pedal_down: bool,
-    /// Current GM program loaded on each MIDI channel 0..16.
-    channel_programs: [i32; 16],
-    /// Pending deferred `note_off` events for Natural Release Tail: `(channel, pitch, frames_left)`.
-    deferred_offs: Vec<(i32, u8, u32)>,
+    /// Current GM program loaded on each MIDI channel 0..16 of `band_synth`.
+    band_programs: [i32; 16],
+    /// Tracks whether each accompaniment channel is currently routed to `piano_synth` or `band_synth`.
+    channel_target: [TargetSynth; 16],
+    /// Pending deferred `note_off` events for Natural Release Tail: `(target, channel, pitch, frames_left)`.
+    deferred_offs: Vec<(TargetSynth, i32, u8, u32)>,
+    /// Expressive touch humanizer for live laptop keyboard notes.
+    humanizer: TouchHumanizer,
     /// Active metronome click voices mixed directly into output.
     clicks: Vec<ClickVoice>,
-    /// Smooth stereo concert-hall reverb tail.
+    /// True stereo concert-hall reverb tail.
     hall_reverb: HallReverb,
+    /// Gentle acoustic soundboard warmth + DC blocker.
+    polish: SoundboardPolish,
 }
 
 impl Engine {
@@ -378,10 +568,13 @@ impl Engine {
             sample_rate,
             settings: settings.clone(),
             pedal_down: false,
-            channel_programs: [-1; 16],
+            band_programs: [-1; 16],
+            channel_target: [TargetSynth::Piano; 16],
             deferred_offs: Vec::with_capacity(64),
+            humanizer: TouchHumanizer::new(),
             clicks: Vec::with_capacity(4),
             hall_reverb: HallReverb::new(sample_rate),
+            polish: SoundboardPolish::new(sample_rate),
         };
         engine.apply_settings(settings);
         engine
@@ -391,20 +584,23 @@ impl Engine {
         let mode_changed = self.settings.accomp_mode != settings.accomp_mode;
         self.settings = settings.clone();
         let master = settings.master_volume.clamp(0.0, 2.0);
-        let reverb_cc = (settings.reverb.clamp(0.0, 1.0) * 90.0).round() as i32;
         match &mut self.backend {
-            SynthBackend::SoundFont { synth, .. } => {
-                synth.set_master_volume(SOUNDFONT_BASE_VOLUME * master);
-                for ch in 0..16i32 {
-                    if ch == 9 {
-                        synth.process_midi_message(9, 0xB0, 91, reverb_cc / 3);
-                    } else {
-                        synth.process_midi_message(ch, 0xB0, 91, reverb_cc);
-                        synth.process_midi_message(ch, 0xB0, 93, 14);
+            SynthBackend::DualSoundFont {
+                piano_synth,
+                band_synth,
+                ..
+            } => {
+                piano_synth.set_master_volume(PIANO_BASE_VOLUME * master);
+                if let Some(band) = band_synth {
+                    band.set_master_volume(BAND_BASE_VOLUME * master);
+                    // Keep band internal reverb/chorus subtle since master HallReverb handles room ambience.
+                    for ch in 0..16i32 {
+                        band.process_midi_message(ch, 0xB0, 91, 0);
+                        band.process_midi_message(ch, 0xB0, 93, if ch == 9 { 0 } else { 8 });
                     }
                 }
                 if mode_changed {
-                    self.channel_programs = [-1; 16];
+                    self.band_programs = [-1; 16];
                 }
             }
             SynthBackend::Builtin(piano) => {
@@ -426,9 +622,32 @@ impl Engine {
         }
     }
 
-    fn raw_note_off(&mut self, channel: i32, pitch: u8) {
+    /// Acoustic strings decay naturally longer in the bass and crisper in the treble.
+    fn register_tail_ms(&self, base_tail_ms: u32, pitch: u8) -> u32 {
+        if base_tail_ms == 0 {
+            return 0;
+        }
+        let reg = (f32::from(pitch.clamp(21, 108) - 21)) / 87.0;
+        let factor = 1.35 * (1.0 - reg) + 0.62 * reg;
+        ((base_tail_ms as f32) * factor).round().max(40.0) as u32
+    }
+
+    fn raw_note_off(&mut self, target: TargetSynth, channel: i32, pitch: u8) {
         match &mut self.backend {
-            SynthBackend::SoundFont { synth, .. } => synth.note_off(channel, i32::from(pitch)),
+            SynthBackend::DualSoundFont {
+                piano_synth,
+                band_synth,
+                ..
+            } => match target {
+                TargetSynth::Piano => piano_synth.note_off(channel, i32::from(pitch)),
+                TargetSynth::Band => {
+                    if let Some(band) = band_synth {
+                        band.note_off(channel, i32::from(pitch));
+                    } else {
+                        piano_synth.note_off(channel, i32::from(pitch));
+                    }
+                }
+            },
             SynthBackend::Builtin(piano) => piano.note_off(pitch),
         }
     }
@@ -444,29 +663,50 @@ impl Engine {
                 is_drum,
             } => {
                 let base_vel = velocity.clamp(1, 127);
-                let is_band = self.settings.accomp_mode != "piano";
+                let is_band_mode = self.settings.accomp_mode != "piano";
                 if is_accomp {
-                    if (is_drum || channel == 9) && !is_band {
+                    if (is_drum || channel == 9) && !is_band_mode {
                         return;
                     }
                     let ch = Self::resolve_accomp_channel(channel, is_drum);
-                    self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
+                    let target_prog = if is_band_mode && ch != 9 {
+                        nearest_band_program(program)
+                    } else {
+                        0
+                    };
+                    // Route acoustic piano accompaniment (program 0) to the dedicated Concert Grand Piano SF2!
+                    let use_piano_synth = ch != 9 && (!is_band_mode || target_prog == 0);
+                    let target = if use_piano_synth {
+                        TargetSynth::Piano
+                    } else {
+                        TargetSynth::Band
+                    };
+                    self.channel_target[ch as usize] = target;
+                    self.deferred_offs
+                        .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+
                     let vol_scale = if ch == 9 {
-                        (self.settings.accomp_volume * 0.85).clamp(0.0, 1.2)
+                        (self.settings.accomp_volume * 0.82).clamp(0.0, 1.2)
                     } else {
                         self.settings.accomp_volume.clamp(0.0, 1.5)
                     };
                     let scaled = ((f32::from(base_vel) * vol_scale).round() as i32).clamp(1, 127);
+
                     match &mut self.backend {
-                        SynthBackend::SoundFont { synth, .. } => {
-                            if ch != 9 {
-                                let target_prog = if is_band { nearest_band_program(program) } else { 0 };
-                                if self.channel_programs[ch as usize] != target_prog {
-                                    synth.process_midi_message(ch, 0xC0, target_prog, 0);
-                                    self.channel_programs[ch as usize] = target_prog;
+                        SynthBackend::DualSoundFont {
+                            piano_synth,
+                            band_synth,
+                            ..
+                        } => {
+                            if use_piano_synth || band_synth.is_none() {
+                                piano_synth.note_on(ch, i32::from(pitch), scaled);
+                            } else if let Some(band) = band_synth {
+                                if ch != 9 && self.band_programs[ch as usize] != target_prog {
+                                    band.process_midi_message(ch, 0xC0, target_prog, 0);
+                                    self.band_programs[ch as usize] = target_prog;
                                 }
+                                band.note_on(ch, i32::from(pitch), scaled);
                             }
-                            synth.note_on(ch, i32::from(pitch), scaled);
                         }
                         SynthBackend::Builtin(piano) => {
                             if ch != 9 {
@@ -475,17 +715,18 @@ impl Engine {
                         }
                     }
                 } else {
-                    self.deferred_offs.retain(|(ch, p, _)| !(*ch == 0 && *p == pitch));
+                    self.channel_target[0] = TargetSynth::Piano;
+                    self.deferred_offs
+                        .retain(|(t, ch, p, _)| !(*t == TargetSynth::Piano && *ch == 0 && *p == pitch));
+                    let expressive_vel = self
+                        .humanizer
+                        .shape_player_velocity(pitch, base_vel, self.sample_rate);
                     match &mut self.backend {
-                        SynthBackend::SoundFont { synth, .. } => {
-                            if self.channel_programs[0] != 0 {
-                                synth.process_midi_message(0, 0xC0, 0, 0);
-                                self.channel_programs[0] = 0;
-                            }
-                            synth.note_on(0, i32::from(pitch), i32::from(base_vel));
+                        SynthBackend::DualSoundFont { piano_synth, .. } => {
+                            piano_synth.note_on(0, i32::from(pitch), expressive_vel);
                         }
                         SynthBackend::Builtin(piano) => {
-                            piano.note_on(pitch, base_vel);
+                            piano.note_on(pitch, expressive_vel as u8);
                         }
                     }
                 }
@@ -499,48 +740,62 @@ impl Engine {
                 if is_accomp {
                     let ch = Self::resolve_accomp_channel(channel, is_drum);
                     if ch == 9 {
-                        self.raw_note_off(9, pitch);
+                        self.raw_note_off(TargetSynth::Band, 9, pitch);
                         return;
                     }
-                    let prog = self.channel_programs[ch as usize];
-                    let is_sustained_inst = matches!(prog, 16 | 40 | 42 | 48 | 49 | 52 | 56 | 65 | 73 | 88 | 89);
+                    let target = self.channel_target[ch as usize];
+                    let prog = self.band_programs[ch as usize];
+                    let is_sustained_inst =
+                        target == TargetSynth::Band && matches!(prog, 16 | 40 | 42 | 48 | 49 | 52 | 56 | 65 | 73 | 88 | 89);
                     let tail_ms = if is_sustained_inst {
-                        180
+                        140
                     } else {
-                        self.settings.natural_tail_ms.min(650)
+                        self.register_tail_ms(self.settings.natural_tail_ms.min(480), pitch)
                     };
                     if !self.pedal_down && tail_ms > 0 {
                         let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
-                        self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
-                        self.deferred_offs.push((ch, pitch, delay_frames));
+                        self.deferred_offs
+                            .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+                        self.deferred_offs.push((target, ch, pitch, delay_frames));
                     } else {
-                        self.deferred_offs.retain(|(c, p, _)| !(*c == ch && *p == pitch));
-                        self.raw_note_off(ch, pitch);
+                        self.deferred_offs
+                            .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+                        self.raw_note_off(target, ch, pitch);
                     }
                 } else {
-                    let tail_ms = self.settings.natural_tail_ms;
+                    let tail_ms = self.register_tail_ms(self.settings.natural_tail_ms, pitch);
                     if !self.pedal_down && tail_ms > 0 {
                         let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
-                        self.deferred_offs.retain(|(c, p, _)| !(*c == 0 && *p == pitch));
-                        self.deferred_offs.push((0, pitch, delay_frames));
+                        self.deferred_offs
+                            .retain(|(t, c, p, _)| !(*t == TargetSynth::Piano && *c == 0 && *p == pitch));
+                        self.deferred_offs
+                            .push((TargetSynth::Piano, 0, pitch, delay_frames));
                     } else {
-                        self.deferred_offs.retain(|(c, p, _)| !(*c == 0 && *p == pitch));
-                        self.raw_note_off(0, pitch);
+                        self.deferred_offs
+                            .retain(|(t, c, p, _)| !(*t == TargetSynth::Piano && *c == 0 && *p == pitch));
+                        self.raw_note_off(TargetSynth::Piano, 0, pitch);
                     }
                 }
             }
             Msg::Pedal(down) => {
                 self.pedal_down = down;
                 match &mut self.backend {
-                    SynthBackend::SoundFont { synth, .. } => {
+                    SynthBackend::DualSoundFont {
+                        piano_synth,
+                        band_synth,
+                        ..
+                    } => {
                         let val = if down { 127 } else { 0 };
                         for ch in 0..16i32 {
                             if ch == 9 {
                                 continue;
                             }
-                            let prog = self.channel_programs[ch as usize];
-                            if ch == 0 || matches!(prog, -1 | 0 | 4 | 24 | 25 | 27 | 46) {
-                                synth.process_midi_message(ch, 0xB0, 64, val);
+                            piano_synth.process_midi_message(ch, 0xB0, 64, val);
+                            if let Some(band) = band_synth {
+                                let prog = self.band_programs[ch as usize];
+                                if matches!(prog, -1 | 0 | 4 | 24 | 25 | 27 | 46) {
+                                    band.process_midi_message(ch, 0xB0, 64, val);
+                                }
                             }
                         }
                     }
@@ -549,9 +804,13 @@ impl Engine {
                     }
                 }
                 if down && !self.deferred_offs.is_empty() {
-                    let pending: Vec<(i32, u8)> = self.deferred_offs.drain(..).map(|(c, p, _)| (c, p)).collect();
-                    for (c, p) in pending {
-                        self.raw_note_off(c, p);
+                    let pending: Vec<(TargetSynth, i32, u8)> = self
+                        .deferred_offs
+                        .drain(..)
+                        .map(|(t, c, p, _)| (t, c, p))
+                        .collect();
+                    for (t, c, p) in pending {
+                        self.raw_note_off(t, c, p);
                     }
                 }
             }
@@ -559,13 +818,23 @@ impl Engine {
                 self.deferred_offs.clear();
                 self.pedal_down = false;
                 match &mut self.backend {
-                    SynthBackend::SoundFont { synth, .. } => {
+                    SynthBackend::DualSoundFont {
+                        piano_synth,
+                        band_synth,
+                        ..
+                    } => {
                         for ch in 0..16i32 {
                             if ch != 9 {
-                                synth.process_midi_message(ch, 0xB0, 64, 0);
+                                piano_synth.process_midi_message(ch, 0xB0, 64, 0);
+                                if let Some(band) = band_synth {
+                                    band.process_midi_message(ch, 0xB0, 64, 0);
+                                }
                             }
                         }
-                        synth.note_off_all(false);
+                        piano_synth.note_off_all(false);
+                        if let Some(band) = band_synth {
+                            band.note_off_all(false);
+                        }
                     }
                     SynthBackend::Builtin(piano) => {
                         piano.all_off();
@@ -589,17 +858,17 @@ impl Engine {
             return;
         }
         let mut due = Vec::new();
-        self.deferred_offs.retain_mut(|(ch, pitch, rem)| {
+        self.deferred_offs.retain_mut(|(target, ch, pitch, rem)| {
             if *rem <= frames {
-                due.push((*ch, *pitch));
+                due.push((*target, *ch, *pitch));
                 false
             } else {
                 *rem -= frames;
                 true
             }
         });
-        for (ch, pitch) in due {
-            self.raw_note_off(ch, pitch);
+        for (target, ch, pitch) in due {
+            self.raw_note_off(target, ch, pitch);
         }
     }
 
@@ -617,18 +886,39 @@ impl Engine {
 
     fn render<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
         let frames = out.len() / channels;
+        self.humanizer.advance(frames as u32);
         self.tick_deferred_offs(frames as u32);
 
         let wet = self.settings.reverb.clamp(0.0, 1.0);
         match &mut self.backend {
-            SynthBackend::SoundFont { synth, left, right } => {
-                left.resize(frames, 0.0);
-                right.resize(frames, 0.0);
-                synth.render(left, right);
+            SynthBackend::DualSoundFont {
+                piano_synth,
+                band_synth,
+                piano_l,
+                piano_r,
+                band_l,
+                band_r,
+            } => {
+                piano_l.resize(frames, 0.0);
+                piano_r.resize(frames, 0.0);
+                piano_synth.render(piano_l, piano_r);
+
+                let has_band = if let Some(band) = band_synth {
+                    band_l.resize(frames, 0.0);
+                    band_r.resize(frames, 0.0);
+                    band.render(band_l, band_r);
+                    true
+                } else {
+                    false
+                };
+
                 let click_gain = self.settings.master_volume.clamp(0.0, 2.0);
                 let has_clicks = !self.clicks.is_empty();
                 for (i, frame) in out.chunks_mut(channels).enumerate() {
-                    let (rl, rr) = self.hall_reverb.process_stereo(left[i], right[i], wet);
+                    let raw_l = piano_l[i] + if has_band { band_l[i] } else { 0.0 };
+                    let raw_r = piano_r[i] + if has_band { band_r[i] } else { 0.0 };
+                    let (pl, pr) = self.polish.process(raw_l, raw_r);
+                    let (rl, rr) = self.hall_reverb.process_stereo(pl, pr, wet);
                     let click = if has_clicks {
                         let mut c_sum = 0.0;
                         for ck in &mut self.clicks {
@@ -678,39 +968,96 @@ fn user_soundfont_candidates() -> Vec<PathBuf> {
     v
 }
 
-fn soundfont_backend(sf: &Arc<rustysynth::SoundFont>, sample_rate: u32) -> Option<SynthBackend> {
-    let settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
-    let synth = rustysynth::Synthesizer::new(sf, &settings).ok()?;
-    Some(SynthBackend::SoundFont {
-        synth: Box::new(synth),
-        left: Vec::new(),
-        right: Vec::new(),
-    })
+fn make_synth(
+    sf: &Arc<rustysynth::SoundFont>,
+    sample_rate: u32,
+    enable_effects: bool,
+) -> Option<Box<rustysynth::Synthesizer>> {
+    let mut settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
+    settings.enable_reverb_and_chorus = enable_effects;
+    rustysynth::Synthesizer::new(sf, &settings).ok().map(Box::new)
+}
+
+fn load_band_synth(sample_rate: u32) -> Option<Box<rustysynth::Synthesizer>> {
+    let sf = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_BAND)).ok()?;
+    make_synth(&Arc::new(sf), sample_rate, true)
 }
 
 fn make_engine(sample_rate: u32) -> (Engine, String) {
+    let band_synth = load_band_synth(sample_rate);
+
+    // 1. User-supplied SoundFont override (for custom piano banks).
     for path in user_soundfont_candidates() {
         let Ok(mut file) = std::fs::File::open(&path) else {
             continue;
         };
         if let Ok(sf) = rustysynth::SoundFont::new(&mut file) {
-            if let Some(backend) = soundfont_backend(&Arc::new(sf), sample_rate) {
+            if let Some(piano_synth) = make_synth(&Arc::new(sf), sample_rate, false) {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                return (Engine::new(backend, sample_rate), format!("音色：{name}"));
+                return (
+                    Engine::new(
+                        SynthBackend::DualSoundFont {
+                            piano_synth,
+                            band_synth,
+                            piano_l: Vec::new(),
+                            piano_r: Vec::new(),
+                            band_l: Vec::new(),
+                            band_r: Vec::new(),
+                        },
+                        sample_rate,
+                    ),
+                    format!("音色：{name}"),
+                );
             }
         }
     }
-    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_BAND)) {
-        if let Some(backend) = soundfont_backend(&Arc::new(sf), sample_rate) {
+
+    // 2. Embedded 5-velocity-layer 44.1 kHz Yamaha Concert Grand Piano + Band accompaniment.
+    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_GRAND_PIANO)) {
+        if let Some(piano_synth) = make_synth(&Arc::new(sf), sample_rate, false) {
+            let status = if band_synth.is_some() {
+                "音色：Yamaha 音乐厅大钢琴 + 原曲乐队音源".to_string()
+            } else {
+                "音色：Yamaha 音乐厅大钢琴音源".to_string()
+            };
             return (
-                Engine::new(backend, sample_rate),
-                "音色：音乐厅大钢琴 + 原曲乐队音源".to_string(),
+                Engine::new(
+                    SynthBackend::DualSoundFont {
+                        piano_synth,
+                        band_synth,
+                        piano_l: Vec::new(),
+                        piano_r: Vec::new(),
+                        band_l: Vec::new(),
+                        band_r: Vec::new(),
+                    },
+                    sample_rate,
+                ),
+                status,
             );
         }
     }
+
+    // 3. Fallback to band.sf2 piano if grand_piano.sf2 somehow failed.
+    if let Some(piano_synth) = band_synth {
+        return (
+            Engine::new(
+                SynthBackend::DualSoundFont {
+                    piano_synth,
+                    band_synth: None,
+                    piano_l: Vec::new(),
+                    piano_r: Vec::new(),
+                    band_l: Vec::new(),
+                    band_r: Vec::new(),
+                },
+                sample_rate,
+            ),
+            "音色：音乐厅大钢琴 + 原曲乐队音源".to_string(),
+        );
+    }
+
     (
         Engine::new(SynthBackend::Builtin(Piano::new(sample_rate as f32)), sample_rate),
         "音色：内置合成钢琴".to_string(),
@@ -779,4 +1126,63 @@ fn run<T: SizedSample + FromSample<f32> + 'static>(
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_grand_piano_loads_and_renders_dynamics() {
+        let (mut engine, status) = make_engine(44_100);
+        assert!(
+            status.contains("Yamaha"),
+            "expected Yamaha Concert Grand SoundFont to load, got: {status}"
+        );
+
+        // Render a soft note (pp) and measure peak amplitude.
+        engine.handle(Msg::NoteOn {
+            pitch: 60,
+            velocity: 45,
+            is_accomp: false,
+            channel: 0,
+            program: 0,
+            is_drum: false,
+        });
+        let mut soft_buf = vec![0.0f32; 4096 * 2];
+        engine.render(&mut soft_buf, 2);
+        let soft_peak = soft_buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(soft_peak > 0.01, "soft note should produce audible audio, peak={soft_peak}");
+
+        engine.handle(Msg::AllOff);
+        let mut clear_buf = vec![0.0f32; 44_100 * 2];
+        engine.render(&mut clear_buf, 2);
+
+        // Render a fortissimo chord (ff) and verify clear dynamic contrast & no clipping.
+        for &p in &[48u8, 60, 64, 67] {
+            engine.handle(Msg::NoteOn {
+                pitch: p,
+                velocity: 118,
+                is_accomp: false,
+                channel: 0,
+                program: 0,
+                is_drum: false,
+            });
+        }
+        let mut loud_buf = vec![0.0f32; 4096 * 2];
+        engine.render(&mut loud_buf, 2);
+        let loud_peak = loud_buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(
+            loud_peak > soft_peak * 2.0,
+            "loud chord ({loud_peak}) should have strong dynamic contrast over soft note ({soft_peak})"
+        );
+        assert!(loud_peak <= 0.99, "soft limiter should prevent clipping, peak={loud_peak}");
+
+        // Verify stereo separation exists (L and R are not identical).
+        let diff_lr: f32 = loud_buf
+            .chunks_exact(2)
+            .map(|lr| (lr[0] - lr[1]).abs())
+            .sum();
+        assert!(diff_lr > 1.0, "expected true stereo soundstage, diff_lr={diff_lr}");
+    }
 }

@@ -16,10 +16,12 @@ use std::path::Path;
 use laptoppiano_mapper::{midi::write_midi_with_tempo, Note};
 use tract_onnx::prelude::*;
 
-pub use audio::{decode_file, resample};
+pub use audio::{decode_file, high_pass_filter, normalize_loudness, preprocess_audio, resample};
 pub use notes::{
-    amplitude_to_velocity, decode_notes, decode_notes_with_options, estimate_bpm, filter_low_amplitude,
-    suppress_harmonics, DecodeOptions, NoteEvent, TranscribePreset,
+    amplitude_to_velocity, analyze_events, decode_notes, decode_notes_with_options, estimate_bpm,
+    filter_low_amplitude, filter_percussive_bass_blips, filter_short_fragments,
+    merge_sustain_retriggers, soft_quantize_tick, suppress_harmonics, DecodeOptions, NoteEvent,
+    TranscribePreset, TranscriptionMetrics,
 };
 
 /// Basic Pitch works on 22.05 kHz mono audio.
@@ -169,6 +171,7 @@ pub fn transcribe_file_with_preset(
     let (samples, rate) = decode_file(path)?;
     progress(0.02);
     let audio = resample(&samples, rate, SAMPLE_RATE);
+    let audio = preprocess_audio(&audio, SAMPLE_RATE);
     progress(0.05);
     let act = infer(&audio, |p| progress(0.05 + 0.9 * p))?;
     let opts = DecodeOptions::from_preset(preset);
@@ -182,8 +185,8 @@ pub fn transcribe_file_with_preset(
 
 const TICKS_PER_BEAT: u16 = 480;
 
-/// Convert detected note events into a single-track Standard MIDI File using the estimated BPM
-/// and realistic per-note velocities.
+/// Convert detected note events into a single-track Standard MIDI File using the estimated BPM,
+/// soft rhythm-grid quantization, and realistic per-note velocities.
 pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
     let bpm = estimate_bpm(events);
     let ticks_per_frame = (f64::from(TICKS_PER_BEAT) * f64::from(bpm)) / (60.0 * FRAMES_PER_SECOND as f64);
@@ -191,8 +194,10 @@ pub fn events_to_midi(events: &[NoteEvent]) -> Vec<u8> {
     let notes: Vec<Note> = events
         .iter()
         .map(|e| {
-            let start = (e.start as f64 * ticks_per_frame).round() as u64;
-            let end = ((e.end as f64 * ticks_per_frame).round() as u64).max(start + 1);
+            let raw_start = e.start as f64 * ticks_per_frame;
+            let start = soft_quantize_tick(raw_start, TICKS_PER_BEAT);
+            let raw_dur = (e.end.saturating_sub(e.start) as f64 * ticks_per_frame).round() as u64;
+            let end = start.saturating_add(raw_dur.max(1)).max(start + 1);
             Note {
                 start,
                 end,
@@ -240,5 +245,53 @@ mod tests {
         // Real-time position of beat 4 (index 4) should be ~4 * (60/90) s = 2667 ms.
         let t4_ms = score.tick_to_ms(score.notes[4].start);
         assert!((t4_ms - 2666.7).abs() < 40.0, "t4_ms={t4_ms}");
+    }
+
+    #[test]
+    fn events_to_midi_soft_quantizes_jittered_onsets_and_keeps_positive_durations() {
+        // 120 BPM quarter-note train with +/-2 frame (~23 ms) jitter
+        let fpb = FRAMES_PER_SECOND as f32 * 60.0 / 120.0; // 43.0 frames/beat
+        let jitter: [isize; 12] = [0, 2, -2, 2, -2, 2, -1, 2, -2, 1, -2, 2];
+        let events: Vec<NoteEvent> = (0..12)
+            .map(|i| {
+                let base = (i as f32 * fpb).round() as isize;
+                let start = (base + jitter[i]).max(0) as usize;
+                NoteEvent {
+                    start,
+                    end: start + 15,
+                    pitch: 60 + (i % 4) as u8,
+                    amplitude: 0.85,
+                }
+            })
+            .collect();
+
+        let raw_metrics = analyze_events(&events, 120.0);
+        let bytes = events_to_midi(&events);
+        let score = parse_midi(&bytes).expect("valid midi");
+
+        // All notes strictly satisfy end > start.
+        for n in &score.notes {
+            assert!(n.end > n.start, "zero-length note: {:?}", n);
+        }
+
+        // Measure post-quantization mean distance to nearest 16th-note grid (in ms).
+        let sixteenth_ms = 60_000.0 / (f64::from(score.initial_bpm()) * 4.0);
+        let after_offset_ms = score
+            .notes
+            .iter()
+            .map(|n| {
+                let t_ms = score.tick_to_ms(n.start);
+                let nearest = (t_ms / sixteenth_ms).round() * sixteenth_ms;
+                (t_ms - nearest).abs()
+            })
+            .sum::<f64>()
+            / score.notes.len() as f64;
+
+        assert!(
+            after_offset_ms < f64::from(raw_metrics.mean_grid_offset_ms) * 0.5,
+            "expected quantization to reduce grid offset: before={:.2}ms, after={:.2}ms",
+            raw_metrics.mean_grid_offset_ms,
+            after_offset_ms
+        );
     }
 }

@@ -546,6 +546,8 @@ export function localizeAudioStatus(status: string, locale: Locale): string {
     return status;
   }
   return status
+    .replace(/音色：Yamaha\s*音乐厅大钢琴\s*\+\s*原曲乐队音源/g, 'Yamaha Concert Grand + Band SoundFont')
+    .replace(/音色：Yamaha\s*音乐厅大钢琴音源/g, 'Yamaha Concert Grand SoundFont')
     .replace(/音色：音乐厅大钢琴\s*\+\s*原曲乐队音源/g, 'Concert Grand + Band SoundFont')
     .replace(/音色：音乐厅大钢琴音源/g, 'Concert Grand SoundFont')
     .replace(/本地钢琴音源/g, 'Local Piano Engine')

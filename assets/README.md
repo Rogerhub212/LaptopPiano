@@ -1,5 +1,17 @@
 # Assets
 
+## `grand_piano.sf2` (30.1 MB, embedded in LaptopPiano Studio)
+
+Dedicated **Yamaha Disklavier Pro** 5-velocity-layer 44.1 kHz Concert Grand Piano SoundFont (unlooped natural acoustic decay, 30 key zones per layer, 121 unique recordings, natural stereo soundboard panning), built from the FreePats **YDP Grand Piano** (Zenph Studios OLPC multisamples) and tail-trimmed cleanly using `tools/optimize_piano_sf2.py`:
+
+```bash
+curl -LO https://freepats.zenvoid.org/Piano/YDP-GrandPiano/YDP-GrandPiano-SF2-20160804.tar.bz2
+tar -xjf YDP-GrandPiano-SF2-20160804.tar.bz2
+python3 tools/optimize_piano_sf2.py YDP-GrandPiano-SF2-20160804/YDP-GrandPiano-20160804.sf2 assets/grand_piano.sf2
+```
+
+License: **CC BY 3.0** — Original Yamaha Disklavier Pro multisamples by Zenph Studios for OLPC; SoundFont and modifications by Roberto (`roberto@zenvoid.org`) for the FreePats project (`https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html`).
+
 ## `band.sf2` (15.5 MB, embedded in LaptopPiano Studio)
 
 Curated 25-instrument General MIDI bank + Standard Drum Kit (`128:0`) extracted from **GeneralUser GS v2.0.3** by S. Christian Collins using `tools/subset_sf2.py`:

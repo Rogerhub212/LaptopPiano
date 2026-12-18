@@ -355,7 +355,13 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
         );
         out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
     }
-    populate_smart_harmony(&mut out_notes, scale_tonic, scale_is_minor);
+    populate_smart_harmony(
+        &mut out_notes,
+        scale_tonic,
+        scale_is_minor,
+        score.initial_bpm(),
+        score.beats_per_bar,
+    );
     assign_flow_lanes(&mut out_notes);
     for (idx, n) in out_notes.iter_mut().enumerate() {
         n.id = idx;
@@ -440,13 +446,257 @@ fn detect_key(notes: &[TimelineNote]) -> (u8, bool, String) {
     (best_tonic, best_minor, label)
 }
 
-/// Populate consonant diatonic harmony pitches (`[soft_3rd_or_6th, rich_lower_octave]`) for every melody note.
-fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChordChoice {
+    degree: usize,
+    root_pc: u8,
+    third_pc: u8,
+    fifth_pc: u8,
+    seventh_pc: Option<u8>,
+    bass_pc: u8,
+    first_inversion: bool,
+}
+
+fn pc_dist(a: u8, b: u8) -> u8 {
+    let d = (a + 12 - b) % 12;
+    d.min(12 - d)
+}
+
+fn next_pc_above(base: u8, target_pc: u8) -> u8 {
+    let diff = (i32::from(target_pc) - i32::from(base % 12)).rem_euclid(12);
+    let step = if diff == 0 { 12 } else { diff };
+    (i32::from(base) + step).clamp(36, 76) as u8
+}
+
+fn choose_bass_pitch(bass_pc: u8, prev_bass_p: Option<u8>) -> u8 {
+    let candidates: Vec<u8> = (36..=53).filter(|&p| p % 12 == bass_pc).collect();
+    if let Some(prev) = prev_bass_p {
+        *candidates
+            .iter()
+            .min_by_key(|&&p| {
+                let jump = (i32::from(p) - i32::from(prev)).abs();
+                let center_bias = (i32::from(p) - 45).abs() / 4;
+                (jump, center_bias)
+            })
+            .unwrap_or(&(48 + bass_pc))
+    } else {
+        *candidates
+            .iter()
+            .min_by_key(|&&p| (i32::from(p) - 46).abs())
+            .unwrap_or(&(48 + bass_pc))
+    }
+}
+
+fn is_strong_metric_beat(beat: f64, beats_per_bar: u8) -> bool {
+    let bpb = f64::from(beats_per_bar.max(2));
+    let in_bar = beat.rem_euclid(bpb);
+    let beat1 = in_bar < 0.15 || (bpb - in_bar) < 0.15;
+    let beat3 = beats_per_bar >= 4 && (in_bar - 2.0).abs() < 0.15;
+    beat1 || beat3
+}
+
+/// Estimate a smooth diatonic chord progression per half-bar (4/4) or bar (3/4)
+/// using Viterbi DP with functional harmonic transition weights, 7th-chord color,
+/// and 1st-inversion bass smoothing.
+fn estimate_chord_progression(
+    notes: &[TimelineNote],
+    tonic: u8,
+    is_minor: bool,
+    bpm: f32,
+    beats_per_bar: u8,
+) -> (Vec<ChordChoice>, f64) {
+    let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
+    let beat_ms = 60_000.0 / f64::from(bpm.max(40.0));
+    let bpb = beats_per_bar.max(2);
+    let bar_ms = beat_ms * f64::from(bpb);
+    let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
+    let slot_ms = bar_ms / slots_per_bar as f64;
+
+    let mel_notes: Vec<&TimelineNote> = notes
+        .iter()
+        .filter(|n| n.role == NoteRole::Melody && !n.is_drum)
+        .collect();
+    let ref_notes: Vec<&TimelineNote> = if mel_notes.is_empty() {
+        notes.iter().filter(|n| !n.is_drum).collect()
+    } else {
+        mel_notes
+    };
+    let Some(last_ms) = ref_notes.iter().map(|n| n.time_ms).reduce(f64::max) else {
+        return (Vec::new(), slot_ms);
+    };
+
+    let num_slots = ((last_ms / slot_ms).floor() as usize) + 1;
+    const DEGS: [usize; 6] = [0, 1, 2, 3, 4, 5]; // I, ii, iii, IV, V, vi
+    const PRIORS: [f64; 6] = [0.35, 0.10, 0.0, 0.22, 0.28, 0.18];
+
+    let mut emit = vec![[0.0f64; 6]; num_slots];
+    let mut slot_has_seventh = vec![[false; 6]; num_slots];
+
+    for s in 0..num_slots {
+        let win_start = s as f64 * slot_ms - 25.0;
+        let win_end = (s + 1) as f64 * slot_ms - 25.0;
+        let in_win: Vec<&TimelineNote> = ref_notes
+            .iter()
+            .copied()
+            .filter(|n| n.time_ms >= win_start && n.time_ms < win_end)
+            .collect();
+
+        for (ci, &deg) in DEGS.iter().enumerate() {
+            let root = (tonic + scale[deg % 7]) % 12;
+            let third = (tonic + scale[(deg + 2) % 7]) % 12;
+            let fifth = (tonic + scale[(deg + 4) % 7]) % 12;
+            let seventh = (tonic + scale[(deg + 6) % 7]) % 12;
+
+            let mut score = PRIORS[ci];
+            if s == 0 && deg == 0 {
+                score += 1.0;
+            }
+            if s + 1 == num_slots && deg == 0 {
+                score += 1.2;
+            }
+            for n in &in_win {
+                let pc = n.sound_pitch % 12;
+                let metric_w = if is_strong_metric_beat(n.beat, bpb) { 1.5 } else { 1.0 };
+                let dur_w = (n.duration_ms.max(60.0) / 250.0).sqrt().clamp(0.5, 2.2);
+                let w = metric_w * dur_w;
+                if pc == root {
+                    score += 2.4 * w;
+                } else if pc == third {
+                    score += 2.1 * w;
+                } else if pc == fifth {
+                    score += 1.7 * w;
+                } else if pc == seventh && matches!(deg, 1 | 3 | 4 | 5) {
+                    score += 1.1 * w;
+                    slot_has_seventh[s][ci] = true;
+                } else {
+                    score -= 0.45 * w;
+                }
+            }
+            emit[s][ci] = score;
+        }
+    }
+
+    let trans_weight = |prev_deg: usize, curr_deg: usize, same_bar: bool| -> f64 {
+        if prev_deg == curr_deg {
+            return if same_bar { 1.45 } else { 0.35 };
+        }
+        match (prev_deg, curr_deg) {
+            (4, 0) => 2.4,  // V -> I
+            (1, 4) => 2.2,  // ii -> V
+            (3, 4) => 2.0,  // IV -> V
+            (5, 3) => 1.9,  // vi -> IV
+            (0, 3) => 1.7,  // I -> IV
+            (0, 5) => 1.6,  // I -> vi
+            (3, 0) => 1.6,  // IV -> I
+            (5, 1) => 1.6,  // vi -> ii
+            (2, 5) => 1.6,  // iii -> vi
+            (0, 4) => 1.5,  // I -> V
+            (4, 5) => 1.4,  // V -> vi
+            (2, 3) => 1.4,  // iii -> IV
+            (0, 1) => 1.0,  // I -> ii
+            (3, 1) => 0.9,  // IV -> ii
+            (1, 2) => 0.8,  // ii -> iii
+            (4, 3) => -0.6, // discourage V -> IV
+            (1, 0) => -0.4, // discourage ii -> I
+            _ => 0.0,
+        }
+    };
+
+    // Viterbi DP
+    let mut dp = vec![[f64::NEG_INFINITY; 6]; num_slots];
+    let mut back = vec![[0usize; 6]; num_slots];
+    dp[0] = emit[0];
+    for s in 1..num_slots {
+        let same_bar = slots_per_bar > 1 && (s % slots_per_bar != 0);
+        for curr in 0..6 {
+            let mut best_val = f64::NEG_INFINITY;
+            let mut best_prev = 0usize;
+            for prev in 0..6 {
+                let val = dp[s - 1][prev] + trans_weight(DEGS[prev], DEGS[curr], same_bar) + emit[s][curr];
+                if val > best_val {
+                    best_val = val;
+                    best_prev = prev;
+                }
+            }
+            dp[s][curr] = best_val;
+            back[s][curr] = best_prev;
+        }
+    }
+
+    let mut best_ci = vec![0usize; num_slots];
+    best_ci[num_slots - 1] = (0..6)
+        .max_by(|&a, &b| dp[num_slots - 1][a].total_cmp(&dp[num_slots - 1][b]))
+        .unwrap_or(0);
+    for s in (1..num_slots).rev() {
+        best_ci[s - 1] = back[s][best_ci[s]];
+    }
+
+    // Build ChordChoices with 7th color & 1st-inversion bass smoothing
+    let mut chords = Vec::with_capacity(num_slots);
+    let mut prev_bass_pc: Option<u8> = None;
+    let mut prev_deg: Option<usize> = None;
+    let mut prev_inv = false;
+
+    for s in 0..num_slots {
+        let ci = best_ci[s];
+        let deg = DEGS[ci];
+        let root_pc = (tonic + scale[deg % 7]) % 12;
+        let third_pc = (tonic + scale[(deg + 2) % 7]) % 12;
+        let fifth_pc = (tonic + scale[(deg + 4) % 7]) % 12;
+        let sev_pc = (tonic + scale[(deg + 6) % 7]) % 12;
+        let seventh_pc = if deg == 4 || slot_has_seventh[s][ci] {
+            Some(sev_pc)
+        } else {
+            None
+        };
+
+        let first_inversion = if s == 0 || s + 1 == num_slots {
+            false
+        } else if prev_deg == Some(deg) {
+            prev_inv
+        } else if let Some(pb) = prev_bass_pc {
+            let r_dist = pc_dist(pb, root_pc);
+            let t_dist = pc_dist(pb, third_pc);
+            r_dist >= 4 && t_dist <= 2 && t_dist < r_dist
+        } else {
+            false
+        };
+
+        let bass_pc = if first_inversion { third_pc } else { root_pc };
+        prev_bass_pc = Some(bass_pc);
+        prev_deg = Some(deg);
+        prev_inv = first_inversion;
+
+        chords.push(ChordChoice {
+            degree: deg,
+            root_pc,
+            third_pc,
+            fifth_pc,
+            seventh_pc,
+            bass_pc,
+            first_inversion,
+        });
+    }
+
+    (chords, slot_ms)
+}
+
+/// Populate musical Smart Harmony with breathing room (leaving fast passing tones solo)
+/// and smooth voice-leading from the estimated chord progression.
+fn populate_smart_harmony(
+    notes: &mut [TimelineNote],
+    tonic: u8,
+    is_minor: bool,
+    bpm: f32,
+    beats_per_bar: u8,
+) {
     let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
     let in_scale = |pitch: u8| -> bool {
         let rel = (pitch + 12 - tonic) % 12;
         scale.contains(&rel)
     };
+
+    let (chords, slot_ms) = estimate_chord_progression(notes, tonic, is_minor, bpm, beats_per_bar);
 
     // Snapshot accompaniment intervals so we avoid minor-2nd clashes with active chords.
     let accomp_spans: Vec<(f64, f64, u8)> = notes
@@ -455,18 +705,69 @@ fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool)
         .map(|n| (n.time_ms, n.time_ms + n.duration_ms, n.sound_pitch % 12))
         .collect();
 
-    for n in notes.iter_mut() {
-        if n.role != NoteRole::Melody || n.is_drum {
+    // Collect melody note indices in chronological order to detect phrase endings & simultaneous RH chords.
+    let mel_indices: Vec<usize> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.role == NoteRole::Melody && !n.is_drum)
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut prev_harmony_pitch: Option<u8> = None;
+    let mut prev_harmony_time: f64 = -10_000.0;
+
+    for pos in 0..mel_indices.len() {
+        let idx = mel_indices[pos];
+        let time_ms = notes[idx].time_ms;
+        let duration_ms = notes[idx].duration_ms;
+        let beat = notes[idx].beat;
+        let sp = notes[idx].sound_pitch;
+
+        // If this is a lower note of a simultaneous right-hand chord (a higher melody note sounds at the same onset),
+        // leave it unharmonized so we don't stack extra harmony on top of an existing RH chord.
+        let has_higher_simul = mel_indices.iter().any(|&other| {
+            other != idx
+                && (notes[other].time_ms - time_ms).abs() <= 25.0
+                && notes[other].sound_pitch > sp
+        });
+        if has_higher_simul {
+            notes[idx].harmony_pitches.clear();
             continue;
         }
-        let sp = n.sound_pitch;
+
+        // Determine if this note is a phrase ending (last melody note or followed by a rest/gap >= 220ms).
+        let next_mel_start = mel_indices
+            .iter()
+            .skip(pos + 1)
+            .map(|&j| notes[j].time_ms)
+            .find(|&t| t > time_ms + 25.0);
+        let is_phrase_end = match next_mel_start {
+            None => true,
+            Some(next_t) => (next_t - (time_ms + duration_ms)) >= 220.0,
+        };
+
+        let is_strong_beat = is_strong_metric_beat(beat, beats_per_bar);
+        let is_sustained = duration_ms >= 260.0;
+
+        // Leave fast passing tones / short off-beat notes clean and unharmonized so the melody breathes!
+        let should_harmonize = if duration_ms < 240.0 && !is_strong_beat {
+            is_phrase_end && duration_ms >= 160.0
+        } else {
+            is_strong_beat || is_sustained || is_phrase_end
+        };
+
+        if !should_harmonize {
+            notes[idx].harmony_pitches.clear();
+            continue;
+        }
+
         let active_pcs: Vec<u8> = accomp_spans
             .iter()
-            .filter(|&&(s, e, _)| s <= n.time_ms + 30.0 && e >= n.time_ms + 10.0)
+            .filter(|&&(s, e, _)| s <= time_ms + 30.0 && e >= time_ms + 10.0)
             .map(|&(_, _, pc)| pc)
             .collect();
 
-        let clashes = |cand: u8| -> bool {
+        let clashes_accomp = |cand: u8| -> bool {
             let cpc = cand % 12;
             active_pcs.iter().any(|&apc| {
                 let d = (cpc + 12 - apc) % 12;
@@ -474,24 +775,84 @@ fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool)
             })
         };
 
-        // Preferred consonant intervals below melody: diatonic 3rd (-3/-4), 6th (-8/-9), or 5th (-7).
-        let candidates: [i32; 5] = [-3, -4, -8, -9, -7];
-        let mut soft_harm: Option<u8> = None;
-        for delta in candidates {
-            let cand = i32::from(sp) + delta;
-            if !(43..=96).contains(&cand) {
+        let chord = if !chords.is_empty() && slot_ms > 0.0 {
+            let s = ((time_ms / slot_ms).floor().max(0.0) as usize).min(chords.len() - 1);
+            Some(chords[s])
+        } else {
+            None
+        };
+
+        // Score candidate harmony pitches below the melody (3rd..7th below) for chord fit + smooth voice leading.
+        let mut best_harm: Option<(u8, f64)> = None;
+        for delta in [-3i32, -4, -8, -9, -7, -5, -10] {
+            let cand_i = i32::from(sp) + delta;
+            if !(43..=96).contains(&cand_i) {
                 continue;
             }
-            let c = cand as u8;
-            if in_scale(c) && !clashes(c) {
-                soft_harm = Some(c);
-                break;
+            let c = cand_i as u8;
+            if clashes_accomp(c) {
+                continue;
+            }
+            let cpc = c % 12;
+            let interval = (-delta) as u8;
+
+            // Chord-tone & scale consonance score
+            let chord_score = if let Some(ch) = chord {
+                if cpc == ch.root_pc || cpc == ch.third_pc || cpc == ch.fifth_pc {
+                    10.0
+                } else if ch.seventh_pc == Some(cpc) {
+                    6.5
+                } else if in_scale(c) {
+                    2.5
+                } else {
+                    -6.0
+                }
+            } else if in_scale(c) {
+                6.0
+            } else {
+                -4.0
+            };
+
+            // Avoid chromatic non-chord tones unless nothing else fits
+            if chord_score < 0.0 {
+                continue;
+            }
+
+            let interval_score = match interval {
+                3 | 4 => 4.0,  // sweet 3rds
+                5 | 7 => 3.0,  // warm 4th / open 5th
+                8 | 9 => 2.8,  // expressive 6ths
+                10 => 0.8,     // minor 7th
+                _ => 0.0,
+            };
+
+            // Voice-leading score: reward common-tone retention & stepwise motion from previous harmony pitch
+            let vl_score = match prev_harmony_pitch {
+                Some(prev) if (time_ms - prev_harmony_time) <= 2600.0 => {
+                    let dist = (i32::from(c) - i32::from(prev)).abs() as f64;
+                    if dist == 0.0 {
+                        7.0
+                    } else if dist <= 2.0 {
+                        6.0 - dist * 0.5
+                    } else if dist <= 4.0 {
+                        3.0 - (dist - 2.0) * 0.7
+                    } else {
+                        -(dist - 4.0) * 1.6
+                    }
+                }
+                _ => 0.0,
+            };
+
+            let total = chord_score + interval_score + vl_score;
+            if best_harm.is_none_or(|(_, bs)| total > bs) {
+                best_harm = Some((c, total));
             }
         }
+
+        let mut soft_harm = best_harm.map(|(c, _)| c);
         if soft_harm.is_none() && sp >= 52 {
-            // Fallback: gentle diatonic 3rd/4th even if outside strict scale (chromatic passing tone)
             let c = sp - 4;
-            if !clashes(c) {
+            if !clashes_accomp(c) {
                 soft_harm = Some(c);
             }
         }
@@ -499,19 +860,24 @@ fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool)
         let mut harms = Vec::with_capacity(2);
         if let Some(h) = soft_harm {
             harms.push(h);
+            prev_harmony_pitch = Some(h);
+            prev_harmony_time = time_ms;
         }
-        // Rich mode second voice: warm lower octave (only when melody is C4 or above so bass stays clear)
-        if sp >= 60 {
+
+        // Rich mode second voice: tasteful warm lower octave (or lower chord tone) only on strong/sustained notes >= C4
+        if (is_strong_beat || duration_ms >= 320.0) && sp >= 60 {
             let oct = sp - 12;
-            if !harms.contains(&oct) {
+            let clashes_soft = soft_harm.is_some_and(|h| (i32::from(oct) - i32::from(h)).abs() <= 1);
+            if !harms.contains(&oct) && !clashes_soft && !clashes_accomp(oct) {
                 harms.push(oct);
             }
         }
-        n.harmony_pitches = harms;
+        notes[idx].harmony_pitches = harms;
     }
 }
 
-/// For solo-melody scores with zero accompaniment, generate a gentle broken-chord piano bass per bar.
+/// For solo-melody scores with zero accompaniment, generate an expressive, open-voiced
+/// left-hand piano accompaniment driven by the smooth chord-progression estimator.
 fn synthesize_solo_accompaniment(
     notes: &mut Vec<TimelineNote>,
     tonic: u8,
@@ -527,85 +893,148 @@ fn synthesize_solo_accompaniment(
     if melody.len() < 4 {
         return;
     }
-    let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
+
+    let (chords, _slot_ms) = estimate_chord_progression(notes, tonic, is_minor, bpm, beats_per_bar);
+    if chords.is_empty() {
+        return;
+    }
+
+    let bpb = beats_per_bar.max(2);
     let beat_ms = 60_000.0 / f64::from(bpm.max(40.0));
-    let bar_ms = beat_ms * f64::from(beats_per_bar.max(2));
+    let bar_ms = beat_ms * f64::from(bpb);
+    let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
     let last_ms = melody.last().map(|m| m.0).unwrap_or(0.0);
     let num_bars = ((last_ms / bar_ms).floor() as usize) + 1;
 
-    // Candidate diatonic triads (scale degrees I, IV, V, vi, ii)
-    let chord_roots: [usize; 5] = [0, 3, 4, 5, 1];
     let mut generated = Vec::new();
+    let mut prev_bass_p: Option<u8> = None;
+
+    let mut push_note = |t: f64, dur: f64, pitch: u8, vel: u8| {
+        if t > last_ms + beat_ms {
+            return;
+        }
+        let lane_p = pitch.clamp(LOWEST, HIGHEST);
+        generated.push(TimelineNote {
+            id: 0,
+            time_ms: t,
+            duration_ms: dur.max(160.0),
+            beat: t / beat_ms,
+            pitch: lane_p,
+            sound_pitch: pitch,
+            original_pitch: pitch,
+            velocity: vel,
+            role: NoteRole::Accompaniment,
+            is_black: is_black(lane_p),
+            channel: 1,
+            program: 0,
+            is_drum: false,
+            harmony_pitches: Vec::new(),
+            flow_lane: 0,
+        });
+    };
+
+    // Build an open 1-5-10 (or 1st-inversion 3-1-5) left-hand voicing cleanly below the melody.
+    let build_voicing = |ch: ChordChoice, prev_bass: Option<u8>, bar_min_mel: u8| -> (u8, u8, u8) {
+        let mut p1 = choose_bass_pitch(ch.bass_pc, prev_bass);
+        let (mut p5, mut p10) = if ch.first_inversion {
+            // 1st inversion: bass=3rd, mid=root (6th above), top=5th above root
+            let mid = next_pc_above(p1.saturating_add(4), ch.root_pc);
+            let top = next_pc_above(mid, ch.fifth_pc);
+            (mid, top)
+        } else {
+            // Root position: classic open 1 - 5 - 10 (root, 5th, octave+3rd)
+            let fifth = next_pc_above(p1, ch.fifth_pc);
+            let tenth = next_pc_above(fifth, ch.third_pc);
+            (fifth, tenth)
+        };
+        // Keep the upper accompaniment tone underneath the melody without causing a large bass jump
+        if p10 > bar_min_mel {
+            let can_shift_all =
+                p1 >= 48 && prev_bass.is_none_or(|pb| (i32::from(p1 - 12) - i32::from(pb)).abs() <= 5);
+            if can_shift_all {
+                p1 -= 12;
+                p5 -= 12;
+                p10 -= 12;
+            } else if p10 >= p1 + 14 {
+                p10 -= 12;
+            }
+        }
+        (p1, p5, p10)
+    };
 
     for bar in 0..num_bars {
         let bar_start = bar as f64 * bar_ms;
         let bar_end = bar_start + bar_ms;
-        let bar_pcs: Vec<u8> = melody
+        let bar_mel: Vec<u8> = melody
             .iter()
             .filter(|&&(t, _)| t >= bar_start - 20.0 && t < bar_end - 20.0)
-            .map(|&(_, p)| p % 12)
+            .map(|&(_, p)| p)
             .collect();
-        if bar_pcs.is_empty() {
+        if bar_mel.is_empty() {
             continue;
         }
-        // Pick diatonic triad with the most melody-note matches in this bar
-        let mut best_deg = 0usize;
-        let mut best_hits = 0usize;
-        for &deg in &chord_roots {
-            let r = (tonic + scale[deg % 7]) % 12;
-            let t = (tonic + scale[(deg + 2) % 7]) % 12;
-            let f = (tonic + scale[(deg + 4) % 7]) % 12;
-            let hits = bar_pcs.iter().filter(|&&pc| pc == r || pc == t || pc == f).count();
-            if hits > best_hits {
-                best_hits = hits;
-                best_deg = deg;
-            }
-        }
+        let bar_min_mel = bar_mel.iter().copied().min().unwrap_or(64);
 
-        let root_pc = (tonic + scale[best_deg % 7]) % 12;
-        let fifth_pc = (tonic + scale[(best_deg + 4) % 7]) % 12;
-        let third_pc = (tonic + scale[(best_deg + 2) % 7]) % 12;
-        let root_p = 48 + root_pc; // C3..B3
-        let fifth_p = if fifth_pc > root_pc {
-            48 + fifth_pc
-        } else {
-            60 + fifth_pc
-        };
-        let third_p = if third_pc > root_pc {
-            48 + third_pc
-        } else {
-            60 + third_pc
-        };
+        let slot0 = (bar * slots_per_bar).min(chords.len() - 1);
+        let ch0 = chords[slot0];
+        let (p1, p5, p10) = build_voicing(ch0, prev_bass_p, bar_min_mel);
+        prev_bass_p = Some(p1);
 
-        // Gentle arpeggio: root on beat 1, fifth on beat 2, third on beat 3 (if 4/4)
-        let pattern: &[(f64, u8, u8)] = if beats_per_bar >= 4 {
-            &[(0.0, root_p, 60), (1.0, fifth_p, 52), (2.0, third_p, 50)]
-        } else {
-            &[(0.0, root_p, 60), (1.0, fifth_p, 52)]
-        };
-        for &(beat_off, pitch, vel) in pattern {
-            let t = bar_start + beat_off * beat_ms;
-            if t > last_ms + beat_ms {
-                break;
+        if bpb >= 4 {
+            let slot1 = (bar * slots_per_bar + 1).min(chords.len() - 1);
+            let ch1 = chords[slot1];
+            let chord_changes_midbar = ch1.degree != ch0.degree || ch1.bass_pc != ch0.bass_pc;
+
+            if bpm <= 108.0 {
+                // 4/4 lyrical / ballad: flowing 1-5-10 broken-chord arpeggio with natural dynamic curve
+                if !chord_changes_midbar {
+                    push_note(bar_start + 0.0 * beat_ms, beat_ms * 3.6, p1, 66);
+                    push_note(bar_start + 1.0 * beat_ms, beat_ms * 2.4, p5, 48);
+                    push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.8, p10, 56);
+                    push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.95, p5, 44);
+                } else {
+                    // Half-bar harmonic change: gentle 8th-note 1-5-10-5 flow on each half
+                    push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.85, p1, 66);
+                    push_note(bar_start + 0.5 * beat_ms, beat_ms * 1.35, p5, 46);
+                    push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.95, p10, 54);
+                    push_note(bar_start + 1.5 * beat_ms, beat_ms * 0.55, p5, 42);
+
+                    let (q1, q5, q10) = build_voicing(ch1, prev_bass_p, bar_min_mel);
+                    prev_bass_p = Some(q1);
+                    push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.85, q1, 62);
+                    push_note(bar_start + 2.5 * beat_ms, beat_ms * 1.35, q5, 45);
+                    push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.95, q10, 52);
+                    push_note(bar_start + 3.5 * beat_ms, beat_ms * 0.55, q5, 40);
+                }
+            } else {
+                // 4/4 upbeat (BPM > 108): clean bass-root + open mid-chord rhythmic pulse with metric shading
+                push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.7, p1, 68);
+                push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 50);
+                push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 48);
+
+                let (q1, q5, q10) = if chord_changes_midbar {
+                    let v = build_voicing(ch1, prev_bass_p, bar_min_mel);
+                    prev_bass_p = Some(v.0);
+                    v
+                } else {
+                    (p1, p5, p10)
+                };
+                push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.5, q1, 60);
+                push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.8, q5, 46);
+                push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.8, q10, 44);
             }
-            let lane_p = pitch.clamp(LOWEST, HIGHEST);
-            generated.push(TimelineNote {
-                id: 0,
-                time_ms: t,
-                duration_ms: (beat_ms * 1.8).min(bar_end - t).max(200.0),
-                beat: t / beat_ms,
-                pitch: lane_p,
-                sound_pitch: pitch,
-                original_pitch: pitch,
-                velocity: vel,
-                role: NoteRole::Accompaniment,
-                is_black: is_black(lane_p),
-                channel: 1,
-                program: 0,
-                is_drum: false,
-                harmony_pitches: Vec::new(),
-                flow_lane: 0,
-            });
+        } else if bpb == 3 {
+            // 3/4 waltz: expressive 1 - chord - chord (oom-pah-pah)
+            push_note(bar_start + 0.0 * beat_ms, beat_ms * 2.6, p1, 66);
+            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 48);
+            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 46);
+            push_note(bar_start + 2.0 * beat_ms, beat_ms * 0.8, p5, 42);
+            push_note(bar_start + 2.0 * beat_ms, beat_ms * 0.8, p10, 40);
+        } else {
+            // 2/4: warm bass + light off-beat open chord
+            push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.6, p1, 66);
+            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 48);
+            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 46);
         }
     }
     notes.extend(generated);
@@ -775,8 +1204,12 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
     let mut i = 0;
     while i < sorted.len() {
         let onset = sorted[i].start;
+        let onset_ms = score.tick_to_ms(onset);
         let mut j = i;
-        while j < sorted.len() && sorted[j].start <= onset + same_time {
+        while j < sorted.len()
+            && (sorted[j].start <= onset + same_time
+                || (score.tick_to_ms(sorted[j].start) - onset_ms).abs() <= 25.0)
+        {
             j += 1;
         }
         let slice = &sorted[i..j];
@@ -829,11 +1262,43 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
             }
         });
 
+        // Right-hand chord preservation for single-track/unsplit scores:
+        // keep up to 2 simultaneous lower chord tones within a playable right-hand span
+        // (<= 10 semitones below melody, >= C4, within ±25ms onset, same track, non-bass/non-drum).
+        let mut rh_chord_indices: Vec<usize> = Vec::new();
+        if let Some(top_idx) = chosen {
+            let top = slice[top_idx];
+            let top_ms = score.tick_to_ms(top.start);
+            let mut candidates: Vec<(usize, u8)> = slice
+                .iter()
+                .enumerate()
+                .filter(|&(k, n)| {
+                    k != top_idx
+                        && n.track == top.track
+                        && n.channel != DRUM_CHANNEL
+                        && !explicit_accomp.contains(&n.track)
+                        && !(32..=39).contains(&n.program)
+                        && n.pitch >= 60
+                        && n.pitch < top.pitch
+                        && (top.pitch - n.pitch) <= 10
+                        && (score.tick_to_ms(n.start) - top_ms).abs() <= 25.0
+                })
+                .map(|(k, n)| (k, n.pitch))
+                .collect();
+            // Prefer the highest chord tones (closest to melody) and cap at dyad/triad (max 2 extra notes)
+            candidates.sort_by(|a, b| b.1.cmp(&a.1));
+            for (k, _) in candidates.into_iter().take(2) {
+                rh_chord_indices.push(k);
+            }
+        }
+
         for (k, &n) in slice.iter().enumerate() {
             let role = if chosen == Some(k) {
                 prev_melody_pitch = Some(f32::from(n.pitch));
                 active_melody_end = n.end;
                 active_melody_pitch = n.pitch;
+                NoteRole::Melody
+            } else if rh_chord_indices.contains(&k) {
                 NoteRole::Melody
             } else {
                 NoteRole::Accompaniment
@@ -1160,5 +1625,194 @@ mod tests {
         // Ascending melody moves rightward smoothly
         assert!(mel[1].flow_lane > mel[0].flow_lane);
         assert!(mel[2].flow_lane > mel[1].flow_lane);
+    }
+
+    #[test]
+    fn smart_harmony_skips_fast_passing_notes_and_voice_leads_smoothly() {
+        // 4/4 at 120 BPM (480 ticks = 500ms, 144 ticks = 150ms)
+        let notes = vec![
+            n(0, 480, 72),      // Beat 1 (strong, 500ms): C5 -> harmonize
+            n(480, 624, 74),    // Off-beat passing (150ms): D5 -> solo
+            n(624, 768, 76),    // Off-beat passing (150ms): E5 -> solo
+            n(768, 912, 77),    // Off-beat passing (150ms): F5 -> solo
+            n(960, 1920, 79),   // Beat 3 (strong, 1000ms): G5 -> harmonize
+            n(1920, 2880, 77),  // Bar 2 Beat 1 (strong, 1000ms): F5 -> harmonize
+            n(2880, 3840, 76),  // Bar 2 Beat 3 (strong, 1000ms): E5 -> harmonize
+        ];
+        let mapped = map_timeline(
+            &score(notes),
+            &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
+                tracks: None,
+                keep_original_key: true,
+            },
+        );
+        let mel: Vec<_> = mapped.notes.iter().filter(|x| x.role == NoteRole::Melody).collect();
+        assert_eq!(mel.len(), 7);
+
+        // Fast off-beat passing notes must remain clean solo notes
+        assert!(mel[1].harmony_pitches.is_empty(), "passing D5 should be solo");
+        assert!(mel[2].harmony_pitches.is_empty(), "passing E5 should be solo");
+        assert!(mel[3].harmony_pitches.is_empty(), "passing F5 should be solo");
+
+        // Strong / sustained notes must be harmonized
+        assert!(!mel[0].harmony_pitches.is_empty(), "strong beat 1 C5 should be harmonized");
+        assert!(!mel[4].harmony_pitches.is_empty(), "strong beat 3 G5 should be harmonized");
+        assert!(!mel[5].harmony_pitches.is_empty(), "bar 2 beat 1 F5 should be harmonized");
+        assert!(!mel[6].harmony_pitches.is_empty(), "bar 2 beat 3 E5 should be harmonized");
+
+        // Smooth voice leading: consecutive harmony pitches move by small intervals
+        let harm_line: Vec<u8> = [0, 4, 5, 6].iter().map(|&i| mel[i].harmony_pitches[0]).collect();
+        for w in harm_line.windows(2) {
+            let jump = (i32::from(w[1]) - i32::from(w[0])).abs();
+            assert!(
+                jump <= 5,
+                "voice leading jump too large between {:?} -> {:?} ({} semitones)",
+                w[0],
+                w[1],
+                jump
+            );
+        }
+    }
+
+    #[test]
+    fn auto_accompaniment_uses_open_1_5_10_smooth_bass_and_varied_velocities() {
+        // 4/4 lyrical ballad at 84 BPM (us_per_beat = 714_286)
+        // Outlines I (C) -> V (G) -> vi (Am) -> IV (F)
+        let melody_bars: &[[u8; 4]] = &[
+            [72, 76, 79, 76], // C major
+            [71, 74, 79, 74], // G major (V)
+            [69, 72, 76, 72], // A minor (vi)
+            [65, 69, 72, 69], // F major (IV)
+        ];
+        let mut notes = Vec::new();
+        for (bar, pitches) in melody_bars.iter().enumerate() {
+            for (beat, &p) in pitches.iter().enumerate() {
+                let start = (bar * 4 + beat) as u64 * 480;
+                notes.push(n(start, start + 460, p));
+            }
+        }
+        let mut ballad = score(notes.clone());
+        ballad.tempo_map[0].us_per_beat = 714_286; // ~84 BPM
+
+        let mapped = map_timeline(
+            &ballad,
+            &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
+                tracks: None,
+                keep_original_key: true,
+            },
+        );
+        let accomp: Vec<_> = mapped.notes.iter().filter(|x| x.role == NoteRole::Accompaniment).collect();
+        assert!(accomp.len() >= 12, "expected flowing 4-bar accompaniment, got {}", accomp.len());
+
+        // Check open 1-5-10 voicing in bar 0 (beats 0, 1, 2, 3): 10th is at least 15 semitones above root
+        let bar0: Vec<_> = accomp.iter().filter(|x| x.beat < 3.9).collect();
+        assert!(bar0.len() >= 4, "bar 0 should have 4 flowing arpeggio notes");
+        let p1 = bar0[0].sound_pitch;
+        let p5 = bar0[1].sound_pitch;
+        let p10 = bar0[2].sound_pitch;
+        assert!(p5 > p1 && p10 > p5, "expected ascending 1-5-10 arpeggio: {p1}, {p5}, {p10}");
+        assert!(
+            p10 - p1 >= 15,
+            "expected open 10th voicing (>= 15 semitones), got {} ({p1} -> {p10})",
+            p10 - p1
+        );
+
+        // Varied dynamic curve (not flat 60/52/50)
+        let mut vels: Vec<u8> = bar0.iter().map(|x| x.velocity).collect();
+        assert!(bar0[0].velocity > bar0[1].velocity, "beat 1 should be warmer than beat 2");
+        assert!(bar0[2].velocity > bar0[3].velocity, "beat 3 lift should be stronger than delicate beat 4");
+        vels.sort_unstable();
+        vels.dedup();
+        assert!(vels.len() >= 4, "expected varied dynamic curve, got {:?}", vels);
+
+        // Smooth bass line across bar downbeats (no huge jumps)
+        let downbeat_basses: Vec<u8> = (0..4)
+            .filter_map(|bar| {
+                let target = (bar * 4) as f64;
+                accomp
+                    .iter()
+                    .find(|x| (x.beat - target).abs() < 0.05)
+                    .map(|x| x.sound_pitch)
+            })
+            .collect();
+        assert_eq!(downbeat_basses.len(), 4);
+        for w in downbeat_basses.windows(2) {
+            let jump = (i32::from(w[1]) - i32::from(w[0])).abs();
+            assert!(jump <= 5, "bass jumped too far: {:?} ({jump} semitones)", downbeat_basses);
+        }
+
+        // 3/4 waltz pattern: oom-pah-pah (1 bass on beat 1, 2-note chords on beats 2 & 3)
+        let mut waltz = score(notes);
+        waltz.beats_per_bar = 3;
+        waltz.tempo_map[0].us_per_beat = 625_000; // 96 BPM
+        let mapped_waltz = map_timeline(
+            &waltz,
+            &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
+                tracks: None,
+                keep_original_key: true,
+            },
+        );
+        let waltz_bar0: Vec<_> = mapped_waltz
+            .notes
+            .iter()
+            .filter(|x| x.role == NoteRole::Accompaniment && x.beat < 2.9)
+            .collect();
+        assert_eq!(waltz_bar0.len(), 5, "3/4 waltz bar should have 1 bass + 2 + 2 chord notes");
+        assert!(waltz_bar0[0].velocity > waltz_bar0[1].velocity);
+        assert!(waltz_bar0[1].velocity > waltz_bar0[3].velocity);
+    }
+
+    #[test]
+    fn right_hand_chord_preservation_keeps_playable_triad_and_separates_bass() {
+        // Single-track unsplit score:
+        // Beat 0: LH bass C3 (48) + RH C major triad C4 (60), E4 (64), G4 (67)
+        // Beat 1: Wide interval C4 (60) + D5 (74) (14 semitones > 10 -> C4 stays Accompaniment)
+        let notes = vec![
+            n(0, 480, 48),
+            n(0, 480, 60),
+            n(0, 480, 64),
+            n(0, 480, 67),
+            n(480, 960, 60),
+            n(480, 960, 74),
+        ];
+        let mapped = map_timeline(
+            &score(notes),
+            &TimelineOptions {
+                layout: KeyLayout::Chromatic36,
+                tracks: None,
+                keep_original_key: true,
+            },
+        );
+
+        let beat0: Vec<_> = mapped.notes.iter().filter(|x| x.time_ms < 50.0).collect();
+        let beat0_mel: Vec<u8> = beat0
+            .iter()
+            .filter(|x| x.role == NoteRole::Melody)
+            .map(|x| x.original_pitch)
+            .collect();
+        let beat0_acc: Vec<u8> = beat0
+            .iter()
+            .filter(|x| x.role == NoteRole::Accompaniment)
+            .map(|x| x.original_pitch)
+            .collect();
+        assert_eq!(beat0_mel, vec![60, 64, 67], "RH triad should be preserved as Melody");
+        assert_eq!(beat0_acc, vec![48], "LH bass C3 should remain Accompaniment");
+
+        let beat1: Vec<_> = mapped.notes.iter().filter(|x| (x.time_ms - 500.0).abs() < 50.0).collect();
+        let beat1_mel: Vec<u8> = beat1
+            .iter()
+            .filter(|x| x.role == NoteRole::Melody)
+            .map(|x| x.original_pitch)
+            .collect();
+        let beat1_acc: Vec<u8> = beat1
+            .iter()
+            .filter(|x| x.role == NoteRole::Accompaniment)
+            .map(|x| x.original_pitch)
+            .collect();
+        assert_eq!(beat1_mel, vec![74]);
+        assert_eq!(beat1_acc, vec![60], "wide interval (>10 semitones) should stay Accompaniment");
     }
 }

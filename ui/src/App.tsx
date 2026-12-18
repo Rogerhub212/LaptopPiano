@@ -165,8 +165,8 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
-    reverb: 0.48,
-    natural_tail_ms: 1100,
+    reverb: 0.36,
+    natural_tail_ms: 420,
     master_volume: 0.95,
     accomp_volume: 0.68,
     accomp_mode: 'band',

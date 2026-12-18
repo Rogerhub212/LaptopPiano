@@ -20,8 +20,8 @@ export class WebPianoAudio {
   private pedalDown = false;
 
   private settings: AudioSettings = {
-    reverb: 0.48,
-    natural_tail_ms: 1100,
+    reverb: 0.36,
+    natural_tail_ms: 420,
     master_volume: 0.95,
     accomp_volume: 0.68,
     accomp_mode: 'band',
@@ -87,45 +87,58 @@ export class WebPianoAudio {
     const accompScale = isAccomp ? Math.max(0.05, this.settings.accomp_volume) : 1.0;
     const vel = Math.max(
       0.1,
-      Math.min(1.0, velocity * (0.95 + Math.random() * 0.1) * accompScale),
+      Math.min(1.0, velocity * (0.93 + Math.random() * 0.14) * accompScale),
     );
+    // Register factor: 0.0 at low bass (A0), 1.0 at high treble (C8)
+    const reg = Math.max(0, Math.min(1, (pitch - 21) / 87));
 
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, now);
-    voiceGain.gain.linearRampToValueAtTime(vel * 0.31, now + 0.007);
-    const ringTime = Math.max(1.8, Math.min(6.0, 3.6 * Math.pow(261.6 / freq, 0.45)));
-    voiceGain.gain.exponentialRampToValueAtTime(vel * 0.035, now + ringTime);
+    voiceGain.gain.linearRampToValueAtTime(vel * 0.32, now + 0.005);
+    const ringTime = Math.max(1.1, Math.min(6.5, 4.2 * Math.pow(261.6 / freq, 0.55)));
+    voiceGain.gain.exponentialRampToValueAtTime(vel * 0.025, now + ringTime);
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(7500, freq * (5.5 + vel * 5)), now);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(360, freq * 1.9), now + 0.65);
+    filter.Q.value = 0.7;
+    const openFreq = Math.min(10000, freq * (4.2 + vel * (6.5 - reg * 2.5)));
+    filter.frequency.setValueAtTime(openFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(320, freq * (1.6 + reg * 0.8)), now + 0.55);
 
     const osc1 = this.ctx.createOscillator();
-    osc1.type = 'triangle';
+    osc1.type = reg < 0.45 ? 'sawtooth' : 'triangle';
     osc1.frequency.setValueAtTime(freq, now);
+    const g1 = this.ctx.createGain();
+    g1.gain.value = reg < 0.45 ? 0.55 : 0.78;
 
+    // Slight unison detune for authentic triple-strung piano chorus shimmer
     const osc2 = this.ctx.createOscillator();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(freq * 2.001, now);
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(freq * 1.0008, now);
     const g2 = this.ctx.createGain();
-    g2.gain.value = 0.32;
+    g2.gain.value = 0.34;
 
     const osc3 = this.ctx.createOscillator();
     osc3.type = 'sine';
-    osc3.frequency.setValueAtTime(freq * 3.0035, now);
+    osc3.frequency.setValueAtTime(freq * 2.0012, now);
     const g3 = this.ctx.createGain();
-    g3.gain.value = 0.11;
+    g3.gain.value = 0.28 * (1.0 - reg * 0.35);
 
-    osc1.connect(filter);
+    osc1.connect(g1);
+    g1.connect(filter);
     osc2.connect(g2);
     g2.connect(filter);
     osc3.connect(g3);
     g3.connect(filter);
 
+    // Subtle stereo placement: bass left, treble right
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = (reg - 0.5) * 0.55;
+
     filter.connect(voiceGain);
-    voiceGain.connect(this.master);
-    voiceGain.connect(this.reverb);
+    voiceGain.connect(panner);
+    panner.connect(this.master);
+    panner.connect(this.reverb);
 
     osc1.start(now);
     osc2.start(now);

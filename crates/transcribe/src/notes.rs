@@ -48,10 +48,19 @@ pub struct DecodeOptions {
     pub frame_thresh: f32,
     pub min_note_len: usize,
     pub min_amplitude: f32,
-    /// If `> 0.0`, suppress notes at +12 (octave) or +19 (12th) semitones starting within ±2 frames
-    /// of a stronger fundamental when `overtone.amplitude < harmonic_suppress * fundamental.amplitude`.
+    /// If `> 0.0`, suppress notes at +12 (octave), +19 (12th), or +24 (double octave) semitones
+    /// starting within `-2..=+4` frames of a stronger fundamental when
+    /// `overtone.amplitude < harmonic_suppress * fundamental.amplitude` (with `0.90 * harmonic_suppress` for +24).
     pub harmonic_suppress: f32,
     pub use_melodia_trick: bool,
+    /// Merge same-pitch notes separated by at most this many frames (vibrato / pedal wobble).
+    pub max_retrigger_gap: usize,
+    /// If `> 0`, remove low-amplitude ghost fragments shorter than this many frames (~70 ms = 6 frames).
+    pub short_ghost_max_frames: usize,
+    /// Amplitude threshold below which notes shorter than `short_ghost_max_frames` are dropped.
+    pub short_ghost_amp_thresh: f32,
+    /// Filter isolated extreme low-bass (< MIDI 36) ultra-short (< 10 frames) percussive blips.
+    pub filter_low_bass_blips: bool,
 }
 
 impl DecodeOptions {
@@ -64,6 +73,10 @@ impl DecodeOptions {
                 min_amplitude: 0.28,
                 harmonic_suppress: 0.72,
                 use_melodia_trick: true,
+                max_retrigger_gap: 3,
+                short_ghost_max_frames: 0,
+                short_ghost_amp_thresh: 0.0,
+                filter_low_bass_blips: false,
             },
             TranscribePreset::Vocals => Self {
                 onset_thresh: 0.52,
@@ -72,6 +85,10 @@ impl DecodeOptions {
                 min_amplitude: 0.38,
                 harmonic_suppress: 0.85,
                 use_melodia_trick: true,
+                max_retrigger_gap: 3,
+                short_ghost_max_frames: 6,
+                short_ghost_amp_thresh: 0.50,
+                filter_low_bass_blips: true,
             },
             TranscribePreset::FullMix => Self {
                 onset_thresh: 0.62,
@@ -80,6 +97,10 @@ impl DecodeOptions {
                 min_amplitude: 0.42,
                 harmonic_suppress: 0.82,
                 use_melodia_trick: false,
+                max_retrigger_gap: 3,
+                short_ghost_max_frames: 6,
+                short_ghost_amp_thresh: 0.55,
+                filter_low_bass_blips: true,
             },
         }
     }
@@ -115,8 +136,9 @@ pub fn filter_low_amplitude(events: &[NoteEvent], min_amplitude: f32) -> Vec<Not
         .collect()
 }
 
-/// Suppress harmonic overtone ghost notes at +12 (octave) or +19 (12th) semitones above a
-/// stronger fundamental starting within ±2 frames.
+/// Suppress harmonic overtone ghost notes at +12 (octave), +19 (12th), or +24 (double octave)
+/// semitones above a stronger fundamental starting within `-2..=+4` frames (allowing for
+/// string/resonance harmonics that bloom 1–4 frames after the strike).
 pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
     if ratio <= 0.0 || events.len() < 2 {
         return events.to_vec();
@@ -136,13 +158,19 @@ pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
     for idx in order {
         let cand = events[idx];
         let is_harmonic_ghost = kept.iter().any(|fund| {
-            if fund.start.abs_diff(cand.start) > 2 {
+            let dt = cand.start as isize - fund.start as isize;
+            if !(-2..=4).contains(&dt) {
                 return false;
             }
             let cand_p = u16::from(cand.pitch);
             let fund_p = u16::from(fund.pitch);
-            let is_overtone = cand_p == fund_p + 12 || cand_p == fund_p + 19;
-            is_overtone && cand.amplitude < ratio * fund.amplitude
+            if cand_p == fund_p + 12 || cand_p == fund_p + 19 {
+                cand.amplitude < ratio * fund.amplitude
+            } else if cand_p == fund_p + 24 {
+                cand.amplitude < (ratio * 0.90) * fund.amplitude
+            } else {
+                false
+            }
         });
         if !is_harmonic_ghost {
             kept.push(cand);
@@ -151,6 +179,222 @@ pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
 
     kept.sort_by_key(|e| (e.start, e.pitch));
     kept
+}
+
+/// Merge tiny micro-gaps (`<= max_gap_frames`) between consecutive notes on the same pitch
+/// (common from vibrato or pedal sustain wobble).
+pub fn merge_sustain_retriggers(events: &[NoteEvent], max_gap_frames: usize) -> Vec<NoteEvent> {
+    if events.len() < 2 {
+        return events.to_vec();
+    }
+
+    let mut by_pitch: Vec<NoteEvent> = events.to_vec();
+    by_pitch.sort_by_key(|e| (e.pitch, e.start, e.end));
+
+    let mut merged: Vec<NoteEvent> = Vec::with_capacity(by_pitch.len());
+    for ev in by_pitch {
+        if let Some(last) = merged.last_mut() {
+            if last.pitch == ev.pitch && ev.start <= last.end.saturating_add(max_gap_frames) {
+                let last_len = last.end.saturating_sub(last.start).max(1) as f32;
+                let ev_len = ev.end.saturating_sub(ev.start).max(1) as f32;
+                last.amplitude = (last.amplitude * last_len + ev.amplitude * ev_len) / (last_len + ev_len);
+                last.end = last.end.max(ev.end);
+                continue;
+            }
+        }
+        merged.push(ev);
+    }
+
+    merged.sort_by_key(|e| (e.start, e.pitch));
+    merged
+}
+
+/// Remove ultra-short ghost fragments: any note shorter than `min_len_frames`, or shorter than
+/// `short_ghost_frames` (e.g. ~70 ms = 6 frames) when its amplitude is below `low_amp_thresh`.
+pub fn filter_short_fragments(
+    events: &[NoteEvent],
+    min_len_frames: usize,
+    low_amp_thresh: f32,
+    short_ghost_frames: usize,
+) -> Vec<NoteEvent> {
+    events
+        .iter()
+        .copied()
+        .filter(|e| {
+            let dur = e.end.saturating_sub(e.start);
+            if dur < min_len_frames {
+                return false;
+            }
+            if short_ghost_frames > 0 && dur < short_ghost_frames && e.amplitude < low_amp_thresh {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// Gently filter isolated extreme low-bass (`< MIDI 36`) ultra-short (`< 10 frames`) percussive
+/// blips (typically kick-drum bleed in `FullMix` / `Vocals`) while keeping real musical bass notes.
+pub fn filter_percussive_bass_blips(events: &[NoteEvent]) -> Vec<NoteEvent> {
+    const LOW_BASS_PITCH: u8 = 36;
+    const BLIP_MAX_FRAMES: usize = 10;
+    const NEIGHBOR_BASS_PITCH: u8 = 40;
+    const NEIGHBOR_WINDOW: usize = 6;
+
+    events
+        .iter()
+        .enumerate()
+        .filter(|&(idx, e)| {
+            let dur = e.end.saturating_sub(e.start);
+            if e.pitch >= LOW_BASS_PITCH || dur >= BLIP_MAX_FRAMES {
+                return true;
+            }
+            // Keep if adjacent to a real sustained low-bass note (part of a bass line, not an isolated kick).
+            let has_bass_context = events.iter().enumerate().any(|(j, other)| {
+                if j == idx || other.pitch >= NEIGHBOR_BASS_PITCH {
+                    return false;
+                }
+                let other_dur = other.end.saturating_sub(other.start);
+                if other_dur < BLIP_MAX_FRAMES {
+                    return false;
+                }
+                other.start <= e.end.saturating_add(NEIGHBOR_WINDOW)
+                    && e.start <= other.end.saturating_add(NEIGHBOR_WINDOW)
+            });
+            has_bass_context
+        })
+        .map(|(_, &e)| e)
+        .collect()
+}
+
+/// Softly quantize a raw MIDI start tick toward the nearest 16th-note (or triplet-8th) grid.
+///
+/// Notes within 35% of a 16th-note grid line are pulled 70% toward the grid, eliminating ~11.6 ms
+/// frame-jitter while preserving expressive micro-timing. Notes further from 16th-note lines that
+/// fall within 20% of a triplet-8th grid line are pulled 70% toward the triplet grid.
+pub fn soft_quantize_tick(raw_tick: f64, ticks_per_beat: u16) -> u64 {
+    const SIXTEENTH_WINDOW: f64 = 0.35;
+    const TRIPLET_WINDOW: f64 = 0.20;
+    const PULL_STRENGTH: f64 = 0.70;
+
+    if !raw_tick.is_finite() || raw_tick <= 0.0 || ticks_per_beat == 0 {
+        return 0;
+    }
+
+    let grid_16 = f64::from(ticks_per_beat) / 4.0;
+    let nearest_16 = (raw_tick / grid_16).round() * grid_16;
+    let rel_16 = (raw_tick - nearest_16).abs() / grid_16;
+    if rel_16 <= SIXTEENTH_WINDOW {
+        let pulled = raw_tick + PULL_STRENGTH * (nearest_16 - raw_tick);
+        return pulled.max(0.0).round() as u64;
+    }
+
+    let grid_t8 = f64::from(ticks_per_beat) / 3.0;
+    let nearest_t8 = (raw_tick / grid_t8).round() * grid_t8;
+    let rel_t8 = (raw_tick - nearest_t8).abs() / grid_t8;
+    if rel_t8 <= TRIPLET_WINDOW {
+        let pulled = raw_tick + PULL_STRENGTH * (nearest_t8 - raw_tick);
+        return pulled.max(0.0).round() as u64;
+    }
+
+    raw_tick.max(0.0).round() as u64
+}
+
+/// Diagnostic quality metrics for a set of transcribed [`NoteEvent`]s.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TranscriptionMetrics {
+    /// Ratio (`0.0..=1.0`) of notes outside the best-fit major or natural-minor key.
+    pub out_of_key_ratio: f32,
+    /// Ratio (`0.0..=1.0`) of notes shorter than 100 ms.
+    pub short_fragment_ratio: f32,
+    /// Average distance (ms) from each note onset to the nearest 16th-note beat grid line.
+    pub mean_grid_offset_ms: f32,
+    /// Ratio (`0.0..=1.0`) of notes coinciding with a +12, +19, or +24 semitone overtone
+    /// within `-2..=+4` frames of another active onset.
+    pub overtone_coincidence_ratio: f32,
+}
+
+/// Compute the 4 diagnostic transcription quality metrics for `events` at `bpm`.
+pub fn analyze_events(events: &[NoteEvent], bpm: f32) -> TranscriptionMetrics {
+    if events.is_empty() {
+        return TranscriptionMetrics::default();
+    }
+
+    let total = events.len() as f32;
+
+    // 1. Out-of-key ratio against the best-fit major / natural-minor key.
+    // Every natural-minor key shares the exact 7 pitch classes of its relative major,
+    // so scanning all 12 major roots covers all 24 major/natural-minor keys.
+    const MAJOR_MASK: u16 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11);
+    let mut pc_counts = [0usize; 12];
+    for e in events {
+        pc_counts[(e.pitch % 12) as usize] += 1;
+    }
+    let mut best_in_key = 0usize;
+    for root in 0..12 {
+        let mut in_key = 0usize;
+        for (pc, &count) in pc_counts.iter().enumerate() {
+            let interval = (pc + 12 - root) % 12;
+            if (MAJOR_MASK & (1 << interval)) != 0 {
+                in_key += count;
+            }
+        }
+        best_in_key = best_in_key.max(in_key);
+    }
+    let out_of_key_ratio = (events.len() - best_in_key) as f32 / total;
+
+    // 2. Short fragment ratio (< 100 ms).
+    let ms_per_frame = 1000.0 / FRAMES_PER_SECOND as f64;
+    let short_count = events
+        .iter()
+        .filter(|e| (e.end.saturating_sub(e.start) as f64 * ms_per_frame) < 100.0)
+        .count();
+    let short_fragment_ratio = short_count as f32 / total;
+
+    // 3. Mean distance (ms) from the nearest 16th-note beat grid.
+    let safe_bpm = if bpm.is_finite() && bpm > 0.0 {
+        f64::from(bpm)
+    } else {
+        100.0
+    };
+    let sixteenth_ms = 60_000.0 / (safe_bpm * 4.0);
+    let sum_offset_ms: f64 = events
+        .iter()
+        .map(|e| {
+            let onset_ms = e.start as f64 * ms_per_frame;
+            let nearest = (onset_ms / sixteenth_ms).round() * sixteenth_ms;
+            (onset_ms - nearest).abs()
+        })
+        .sum();
+    let mean_grid_offset_ms = (sum_offset_ms / events.len() as f64) as f32;
+
+    // 4. Overtone coincidence ratio (+12/+19/+24 within -2..=+4 frames of another active onset).
+    let overtone_count = events
+        .iter()
+        .enumerate()
+        .filter(|&(i, cand)| {
+            let cand_p = u16::from(cand.pitch);
+            events.iter().enumerate().any(|(j, fund)| {
+                if i == j {
+                    return false;
+                }
+                let dt = cand.start as isize - fund.start as isize;
+                if !(-2..=4).contains(&dt) {
+                    return false;
+                }
+                let fund_p = u16::from(fund.pitch);
+                cand_p == fund_p + 12 || cand_p == fund_p + 19 || cand_p == fund_p + 24
+            })
+        })
+        .count();
+    let overtone_coincidence_ratio = overtone_count as f32 / total;
+
+    TranscriptionMetrics {
+        out_of_key_ratio,
+        short_fragment_ratio,
+        mean_grid_offset_ms,
+        overtone_coincidence_ratio,
+    }
 }
 
 /// Estimate tempo in BPM from detected note onsets using an amplitude-weighted IOI histogram
@@ -415,6 +659,18 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
     }
 
     let events = filter_low_amplitude(&events, opts.min_amplitude);
+    let events = merge_sustain_retriggers(&events, opts.max_retrigger_gap);
+    let events = filter_short_fragments(
+        &events,
+        opts.min_note_len,
+        opts.short_ghost_amp_thresh,
+        opts.short_ghost_max_frames,
+    );
+    let events = if opts.filter_low_bass_blips {
+        filter_percussive_bass_blips(&events)
+    } else {
+        events
+    };
     let mut events = suppress_harmonics(&events, opts.harmonic_suppress);
     events.sort_by_key(|e| (e.start, e.pitch));
     events
@@ -507,5 +763,122 @@ mod tests {
     fn estimate_bpm_falls_back_on_sparse_notes() {
         let sparse = vec![ev(0, 20, 60, 0.8), ev(40, 60, 64, 0.8)];
         assert_eq!(estimate_bpm(&sparse), 100.0);
+    }
+
+    #[test]
+    fn suppresses_double_octave_and_delayed_blooming_overtones() {
+        let events = vec![
+            ev(20, 60, 48, 0.90),  // C3 fundamental
+            ev(23, 55, 60, 0.55),  // C4 (+12) delayed +3 frames -> suppressed
+            ev(24, 55, 72, 0.50),  // C5 (+24) delayed +4 frames (< 0.72 * 0.90 * 0.90 = 0.583) -> suppressed
+            ev(80, 120, 48, 0.90), // C3 fundamental
+            ev(82, 118, 72, 0.75), // C5 (+24) strong intentional double octave (>= 0.583) -> kept
+            ev(140, 180, 48, 0.90),
+            ev(145, 180, 72, 0.45), // C5 (+24) delayed +5 frames (> +4) -> kept
+        ];
+        let kept = suppress_harmonics(&events, 0.72);
+        let summary: Vec<(usize, u8)> = kept.iter().map(|e| (e.start, e.pitch)).collect();
+        assert_eq!(
+            summary,
+            vec![(20, 48), (80, 48), (82, 72), (140, 48), (145, 72)]
+        );
+    }
+
+    #[test]
+    fn merges_sustain_retrigger_micro_gaps() {
+        let events = vec![
+            ev(10, 30, 60, 0.80),
+            ev(32, 50, 60, 0.70), // 2-frame gap (<= 3) on same pitch -> merged
+            ev(60, 80, 60, 0.75), // 10-frame gap (> 3) -> separate note
+            ev(31, 45, 64, 0.85), // different pitch -> untouched
+        ];
+        let merged = merge_sustain_retriggers(&events, 3);
+        assert_eq!(merged.len(), 3);
+        assert_eq!((merged[0].start, merged[0].end, merged[0].pitch), (10, 50, 60));
+        assert_eq!((merged[1].start, merged[1].end, merged[1].pitch), (31, 45, 64));
+        assert_eq!((merged[2].start, merged[2].end, merged[2].pitch), (60, 80, 60));
+    }
+
+    #[test]
+    fn filters_short_fragments_and_kick_drum_bass_blips() {
+        let events = vec![
+            ev(10, 14, 60, 0.40), // 4 frames (< 6, low amp) -> dropped by short fragment filter
+            ev(20, 35, 60, 0.80), // real note -> kept
+            ev(50, 56, 30, 0.75), // isolated low-bass (< 36) 6-frame kick blip -> dropped
+            ev(50, 80, 64, 0.85), // simultaneous melody note -> kept
+            ev(100, 125, 32, 0.78), // real sustained low bass (25 frames) -> kept
+            ev(150, 156, 48, 0.75), // short note >= MIDI 36 -> kept by bass blip filter
+        ];
+        let after_short = filter_short_fragments(&events, 5, 0.55, 6);
+        assert_eq!(after_short.len(), 5);
+        let after_bass = filter_percussive_bass_blips(&after_short);
+        let pitches: Vec<u8> = after_bass.iter().map(|e| e.pitch).collect();
+        assert_eq!(pitches, vec![60, 64, 32, 48]);
+    }
+
+    #[test]
+    fn soft_quantize_reduces_grid_offset_and_preserves_expressive_timing() {
+        let tpb = 480u16; // 16th note = 120 ticks
+        // 15 ticks (~12.5% of 16th) off beat -> pulled 70% toward 120 => 120 + 4.5 ≈ 125
+        let q = soft_quantize_tick(135.0, tpb);
+        assert!((q as i64 - 125).abs() <= 1, "expected ~125, got {q}");
+
+        // Compare mean grid offset before and after soft quantization on jittered 120 BPM 16th notes
+        let bpm = 120.0f64;
+        let ms_per_tick = 60_000.0 / (bpm * f64::from(tpb));
+        let sixteenth_ticks = f64::from(tpb) / 4.0;
+        let jitters = [14.0, -18.0, 22.0, -11.0, 16.0, -20.0, 12.0, -15.0];
+        let raw_ticks: Vec<f64> = jitters
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| ((i + 1) as f64 * sixteenth_ticks) + j)
+            .collect();
+        let mean_offset = |ticks: &[f64]| -> f64 {
+            ticks
+                .iter()
+                .map(|&t| {
+                    let nearest = (t / sixteenth_ticks).round() * sixteenth_ticks;
+                    (t - nearest).abs() * ms_per_tick
+                })
+                .sum::<f64>()
+                / ticks.len() as f64
+        };
+        let before_ms = mean_offset(&raw_ticks);
+        let quant_ticks: Vec<f64> = raw_ticks
+            .iter()
+            .map(|&t| soft_quantize_tick(t, tpb) as f64)
+            .collect();
+        let after_ms = mean_offset(&quant_ticks);
+        assert!(
+            after_ms < before_ms * 0.4,
+            "expected quantization to cut grid offset significantly: before={before_ms:.2}ms, after={after_ms:.2}ms"
+        );
+    }
+
+    #[test]
+    fn analyze_events_computes_four_quality_metrics() {
+        // 120 BPM => 16th note = 125 ms = 10.75 frames
+        let events = vec![
+            ev(0, 20, 60, 0.90),  // C4 (in C major, 232 ms, on grid)
+            ev(1, 20, 72, 0.50),  // C5 (+12 overtone of C4, 221 ms, 1 frame off grid)
+            ev(11, 15, 61, 0.70), // C#4 (out of C major, 46 ms < 100 ms short fragment)
+            ev(22, 42, 64, 0.85), // E4 (in C major, 232 ms)
+        ];
+        let m = analyze_events(&events, 120.0);
+        // 1 of 4 notes (C#4) is outside C major
+        assert!((m.out_of_key_ratio - 0.25).abs() < 1e-4, "out_of_key={}", m.out_of_key_ratio);
+        // 1 of 4 notes (4 frames = 46.5 ms) is < 100 ms
+        assert!(
+            (m.short_fragment_ratio - 0.25).abs() < 1e-4,
+            "short_fragment={}",
+            m.short_fragment_ratio
+        );
+        // 1 of 4 notes (C5 at frame 1) coincides with +12 above C4 at frame 0
+        assert!(
+            (m.overtone_coincidence_ratio - 0.25).abs() < 1e-4,
+            "overtone={}",
+            m.overtone_coincidence_ratio
+        );
+        assert!(m.mean_grid_offset_ms >= 0.0 && m.mean_grid_offset_ms < 20.0, "grid={}", m.mean_grid_offset_ms);
     }
 }

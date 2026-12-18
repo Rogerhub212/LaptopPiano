@@ -105,6 +105,91 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     out
 }
 
+/// Default high-pass cutoff frequency (A0, lowest piano key, 27.5 Hz).
+pub const HPF_CUTOFF_HZ: f32 = 27.5;
+
+/// 2nd-order Butterworth high-pass filter (Direct Form II Transposed in f64 for low-frequency stability).
+///
+/// Removes DC offset, sub-bass rumble, and kick-drum sub-energy below `cutoff_hz`.
+pub fn high_pass_filter(input: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec<f32> {
+    if input.is_empty()
+        || sample_rate == 0
+        || cutoff_hz <= 0.0
+        || f64::from(cutoff_hz) >= f64::from(sample_rate) * 0.5
+    {
+        return input.to_vec();
+    }
+
+    let w0 = 2.0 * std::f64::consts::PI * f64::from(cutoff_hz) / f64::from(sample_rate);
+    let cos_w0 = w0.cos();
+    let sin_w0 = w0.sin();
+    let q = std::f64::consts::FRAC_1_SQRT_2; // Butterworth Q = 1 / sqrt(2)
+    let alpha = sin_w0 / (2.0 * q);
+
+    let a0 = 1.0 + alpha;
+    let b0 = ((1.0 + cos_w0) * 0.5) / a0;
+    let b1 = -(1.0 + cos_w0) / a0;
+    let b2 = ((1.0 + cos_w0) * 0.5) / a0;
+    let a1 = (-2.0 * cos_w0) / a0;
+    let a2 = (1.0 - alpha) / a0;
+
+    let mut out = Vec::with_capacity(input.len());
+    let mut z1 = 0.0f64;
+    let mut z2 = 0.0f64;
+    for &s in input {
+        let x = f64::from(s);
+        let y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        out.push(y as f32);
+    }
+    out
+}
+
+/// Gentle RMS/peak loudness normalization so quiet recordings don't miss Basic Pitch's fixed
+/// activation thresholds, while capping gain at +12 dB and keeping peaks `<= 0.92` so silence
+/// isn't boosted into noise and transients never clip.
+pub fn normalize_loudness(input: &[f32]) -> Vec<f32> {
+    const TARGET_RMS: f64 = 0.12;
+    const MAX_PEAK: f64 = 0.92;
+    /// +12 dB linear gain cap (10^(12/20)).
+    const MAX_GAIN: f64 = 3.981_071_7;
+    /// Below -80 dBFS RMS, treat as silence and leave untouched.
+    const SILENCE_RMS_FLOOR: f64 = 1e-4;
+
+    if input.is_empty() {
+        return Vec::new();
+    }
+
+    let mut sum_sq = 0.0f64;
+    let mut peak = 0.0f64;
+    for &s in input {
+        let v = f64::from(s);
+        sum_sq += v * v;
+        peak = peak.max(v.abs());
+    }
+    let rms = (sum_sq / input.len() as f64).sqrt();
+    if rms < SILENCE_RMS_FLOOR || peak <= 1e-6 {
+        return input.to_vec();
+    }
+
+    let rms_gain = (TARGET_RMS / rms).min(MAX_GAIN);
+    let peak_cap_gain = MAX_PEAK / peak;
+    let gain = rms_gain.min(peak_cap_gain) as f32;
+
+    if (gain - 1.0).abs() < 1e-4 {
+        return input.to_vec();
+    }
+    input.iter().map(|&s| s * gain).collect()
+}
+
+/// Full audio preprocessing pipeline before model inference:
+/// 27.5 Hz Butterworth high-pass filter followed by gentle RMS/peak loudness normalization.
+pub fn preprocess_audio(input: &[f32], sample_rate: u32) -> Vec<f32> {
+    let filtered = high_pass_filter(input, sample_rate, HPF_CUTOFF_HZ);
+    normalize_loudness(&filtered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +198,14 @@ mod tests {
         (0..(rate as f32 * secs) as usize)
             .map(|i| (2.0 * PI * freq * i as f32 / rate as f32).sin())
             .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+        (sum_sq / samples.len() as f64).sqrt() as f32
     }
 
     #[test]
@@ -136,5 +229,54 @@ mod tests {
         let y = resample(&x, 44_100, 22_050);
         let peak = y[500..y.len() - 500].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak < 0.05, "aliased peak {peak}");
+    }
+
+    #[test]
+    fn hpf_removes_sub_bass_rumble_and_preserves_440hz() {
+        let rate = 22_050;
+        // 10 Hz sub-bass rumble + DC offset
+        let rumble: Vec<f32> = sine(10.0, rate, 2.0).into_iter().map(|s| s + 0.5).collect();
+        let filtered_rumble = high_pass_filter(&rumble, rate, HPF_CUTOFF_HZ);
+        // Measure steady-state after filter settles (second half)
+        let steady_rumble = &filtered_rumble[rate as usize..];
+        let rumble_rms = rms(steady_rumble);
+        assert!(rumble_rms < 0.15, "expected <20 Hz rumble attenuated, got rms={rumble_rms}");
+
+        // 440 Hz musical tone should pass with ~unity gain
+        let tone = sine(440.0, rate, 1.0);
+        let filtered_tone = high_pass_filter(&tone, rate, HPF_CUTOFF_HZ);
+        let in_rms = rms(&tone[2000..]);
+        let out_rms = rms(&filtered_tone[2000..]);
+        let gain_ratio = out_rms / in_rms;
+        assert!(
+            (gain_ratio - 1.0).abs() < 0.02,
+            "expected 440 Hz preserved near unity, got ratio={gain_ratio}"
+        );
+    }
+
+    #[test]
+    fn loudness_normalization_scales_quiet_audio_safely() {
+        let rate = 22_050;
+        // Quiet 440 Hz tone (amplitude 0.04 -> RMS ~0.0283); target RMS 0.12 needs ~4.24x, capped at +12 dB (~3.981x)
+        let quiet: Vec<f32> = sine(440.0, rate, 0.5).into_iter().map(|s| s * 0.04).collect();
+        let norm = normalize_loudness(&quiet);
+        let in_rms = rms(&quiet);
+        let out_rms = rms(&norm);
+        let gain = out_rms / in_rms;
+        assert!(gain > 3.5 && gain <= 3.99, "expected gain capped near +12 dB, got {gain}");
+        let peak = norm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= 0.92 + 1e-4, "peak exceeded ceiling: {peak}");
+
+        // Quiet signal with a sharp transient peak must respect peak <= 0.92
+        let mut spiky = vec![0.02f32; 4000];
+        spiky[100] = 0.50;
+        let norm_spiky = normalize_loudness(&spiky);
+        let spiky_peak = norm_spiky.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(spiky_peak <= 0.92 + 1e-4, "spiky peak exceeded 0.92: {spiky_peak}");
+
+        // Near-silence must not be boosted into noise
+        let silence: Vec<f32> = sine(440.0, rate, 0.2).into_iter().map(|s| s * 1e-5).collect();
+        let norm_silence = normalize_loudness(&silence);
+        assert_eq!(norm_silence, silence);
     }
 }
