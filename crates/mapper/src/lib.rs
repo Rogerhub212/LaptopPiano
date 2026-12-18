@@ -112,6 +112,10 @@ impl Score {
     }
 
     /// Initial BPM of the score.
+    fn beat_to_ms(&self, beat: f64) -> f64 {
+        self.tick_to_ms((beat * f64::from(self.ticks_per_beat.max(1))).round() as u64)
+    }
+
     pub fn initial_bpm(&self) -> f32 {
         let us = self
             .tempo_map
@@ -349,22 +353,14 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
     let (scale_tonic, scale_is_minor, detected_key) = detect_key(&out_notes);
     let has_accomp = out_notes.iter().any(|n| n.role == NoteRole::Accompaniment);
     if !has_accomp {
-        synthesize_solo_accompaniment(
-            &mut out_notes,
-            scale_tonic,
-            scale_is_minor,
-            score.initial_bpm(),
-            score.beats_per_bar,
-        );
+        let first_generated = out_notes.len();
+        synthesize_solo_accompaniment(&mut out_notes, scale_tonic, scale_is_minor, score);
+        for note in &out_notes[first_generated..] {
+            total_ms = total_ms.max(note.time_ms + note.duration_ms);
+        }
         out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
     }
-    populate_smart_harmony(
-        &mut out_notes,
-        scale_tonic,
-        scale_is_minor,
-        score.initial_bpm(),
-        score.beats_per_bar,
-    );
+    populate_smart_harmony(&mut out_notes, scale_tonic, scale_is_minor, score);
     assign_flow_lanes(&mut out_notes);
     for (idx, n) in out_notes.iter_mut().enumerate() {
         n.id = idx;
@@ -540,15 +536,13 @@ fn estimate_chord_progression(
     notes: &[TimelineNote],
     tonic: u8,
     is_minor: bool,
-    bpm: f32,
-    beats_per_bar: u8,
+    score: &Score,
 ) -> (Vec<ChordChoice>, f64) {
     let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
-    let beat_ms = 60_000.0 / f64::from(bpm.max(40.0));
-    let bpb = beats_per_bar.max(2);
-    let bar_ms = beat_ms * f64::from(bpb);
+    let bpb = score.beats_per_bar.max(2);
+    let bar_beats = f64::from(bpb);
     let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
-    let slot_ms = bar_ms / slots_per_bar as f64;
+    let slot_beats = bar_beats / slots_per_bar as f64;
 
     let mel_notes: Vec<&TimelineNote> = notes
         .iter()
@@ -559,11 +553,11 @@ fn estimate_chord_progression(
     } else {
         mel_notes
     };
-    let Some(last_ms) = ref_notes.iter().map(|n| n.time_ms).reduce(f64::max) else {
-        return (Vec::new(), slot_ms);
+    let Some(last_beat) = ref_notes.iter().map(|n| n.beat).reduce(f64::max) else {
+        return (Vec::new(), slot_beats);
     };
 
-    let num_slots = ((last_ms / slot_ms).floor() as usize) + 1;
+    let num_slots = ((last_beat / slot_beats).floor() as usize) + 1;
     const DEGS: [usize; 6] = [0, 1, 2, 3, 4, 5]; // I, ii, iii, IV, V, vi
     const PRIORS: [f64; 6] = [0.35, 0.10, 0.0, 0.22, 0.28, 0.18];
 
@@ -571,12 +565,12 @@ fn estimate_chord_progression(
     let mut slot_has_seventh = vec![[false; 6]; num_slots];
 
     for s in 0..num_slots {
-        let win_start = s as f64 * slot_ms - 25.0;
-        let win_end = (s + 1) as f64 * slot_ms - 25.0;
+        let win_start = s as f64 * slot_beats;
+        let win_end = (s + 1) as f64 * slot_beats;
         let in_win: Vec<&TimelineNote> = ref_notes
             .iter()
             .copied()
-            .filter(|n| n.time_ms >= win_start && n.time_ms < win_end)
+            .filter(|n| n.beat >= win_start && n.beat < win_end)
             .collect();
 
         for (ci, &deg) in DEGS.iter().enumerate() {
@@ -716,7 +710,7 @@ fn estimate_chord_progression(
         });
     }
 
-    (chords, slot_ms)
+    (chords, slot_beats)
 }
 
 /// Populate musical Smart Harmony with breathing room (leaving fast passing tones solo)
@@ -725,8 +719,7 @@ fn populate_smart_harmony(
     notes: &mut [TimelineNote],
     tonic: u8,
     is_minor: bool,
-    bpm: f32,
-    beats_per_bar: u8,
+    score: &Score,
 ) {
     let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
     let in_scale = |pitch: u8| -> bool {
@@ -734,7 +727,7 @@ fn populate_smart_harmony(
         scale.contains(&rel)
     };
 
-    let (chords, slot_ms) = estimate_chord_progression(notes, tonic, is_minor, bpm, beats_per_bar);
+    let (chords, slot_beats) = estimate_chord_progression(notes, tonic, is_minor, score);
 
     // Snapshot accompaniment intervals so we avoid minor-2nd clashes with active chords.
     let accomp_spans: Vec<(f64, f64, u8)> = notes
@@ -784,7 +777,7 @@ fn populate_smart_harmony(
             Some(next_t) => (next_t - (time_ms + duration_ms)) >= 220.0,
         };
 
-        let is_strong_beat = is_strong_metric_beat(beat, beats_per_bar);
+        let is_strong_beat = is_strong_metric_beat(beat, score.beats_per_bar);
         let is_sustained = duration_ms >= 260.0;
 
         // Leave fast passing tones / short off-beat notes clean and unharmonized so the melody breathes!
@@ -819,8 +812,8 @@ fn populate_smart_harmony(
             })
         };
 
-        let chord = if !chords.is_empty() && slot_ms > 0.0 {
-            let s = ((time_ms / slot_ms).floor().max(0.0) as usize).min(chords.len() - 1);
+        let chord = if !chords.is_empty() && slot_beats > 0.0 {
+            let s = ((beat / slot_beats).floor().max(0.0) as usize).min(chords.len() - 1);
             Some(chords[s])
         } else {
             None
@@ -926,43 +919,42 @@ fn synthesize_solo_accompaniment(
     notes: &mut Vec<TimelineNote>,
     tonic: u8,
     is_minor: bool,
-    bpm: f32,
-    beats_per_bar: u8,
+    score: &Score,
 ) {
     let melody: Vec<(f64, u8)> = notes
         .iter()
         .filter(|n| n.role == NoteRole::Melody && !n.is_drum)
-        .map(|n| (n.time_ms, n.sound_pitch))
+        .map(|n| (n.beat, n.sound_pitch))
         .collect();
     if melody.len() < 4 {
         return;
     }
 
-    let (chords, _slot_ms) = estimate_chord_progression(notes, tonic, is_minor, bpm, beats_per_bar);
+    let (chords, _slot_beats) = estimate_chord_progression(notes, tonic, is_minor, score);
     if chords.is_empty() {
         return;
     }
 
-    let bpb = beats_per_bar.max(2);
-    let beat_ms = 60_000.0 / f64::from(bpm.max(40.0));
-    let bar_ms = beat_ms * f64::from(bpb);
+    let bpb = score.beats_per_bar.max(2);
+    let bar_beats = f64::from(bpb);
     let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
-    let last_ms = melody.last().map(|m| m.0).unwrap_or(0.0);
-    let num_bars = ((last_ms / bar_ms).floor() as usize) + 1;
+    let last_beat = melody.last().map(|m| m.0).unwrap_or(0.0);
+    let num_bars = ((last_beat / bar_beats).floor() as usize) + 1;
 
     let mut generated = Vec::new();
     let mut prev_bass_p: Option<u8> = None;
 
     let mut push_note = |t: f64, dur: f64, pitch: u8, vel: u8| {
-        if t > last_ms + beat_ms {
+        if t > last_beat + 1.0 {
             return;
         }
+        let time_ms = score.beat_to_ms(t);
         let lane_p = pitch.clamp(LOWEST, HIGHEST);
         generated.push(TimelineNote {
             id: 0,
-            time_ms: t,
-            duration_ms: dur.max(160.0),
-            beat: t / beat_ms,
+            time_ms,
+            duration_ms: (score.beat_to_ms(t + dur) - time_ms).max(45.0),
+            beat: t,
             pitch: lane_p,
             sound_pitch: pitch,
             original_pitch: pitch,
@@ -1007,11 +999,11 @@ fn synthesize_solo_accompaniment(
     };
 
     for bar in 0..num_bars {
-        let bar_start = bar as f64 * bar_ms;
-        let bar_end = bar_start + bar_ms;
+        let bar_start = bar as f64 * bar_beats;
+        let bar_end = bar_start + bar_beats;
         let bar_mel: Vec<u8> = melody
             .iter()
-            .filter(|&&(t, _)| t >= bar_start - 20.0 && t < bar_end - 20.0)
+            .filter(|&&(t, _)| t >= bar_start && t < bar_end)
             .map(|&(_, p)| p)
             .collect();
         if bar_mel.is_empty() {
@@ -1029,32 +1021,32 @@ fn synthesize_solo_accompaniment(
             let ch1 = chords[slot1];
             let chord_changes_midbar = ch1.degree != ch0.degree || ch1.bass_pc != ch0.bass_pc;
 
-            if bpm <= 108.0 {
+            if score.beat_to_ms(bar_start + 1.0) - score.beat_to_ms(bar_start) >= 60_000.0 / 108.0 {
                 // 4/4 lyrical / ballad: flowing 1-5-10 broken-chord arpeggio with natural dynamic curve
                 if !chord_changes_midbar {
-                    push_note(bar_start + 0.0 * beat_ms, beat_ms * 3.6, p1, 66);
-                    push_note(bar_start + 1.0 * beat_ms, beat_ms * 2.4, p5, 48);
-                    push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.8, p10, 56);
-                    push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.95, p5, 44);
+                    push_note(bar_start, 3.6, p1, 66);
+                    push_note(bar_start + 1.0, 2.4, p5, 48);
+                    push_note(bar_start + 2.0, 1.8, p10, 56);
+                    push_note(bar_start + 3.0, 0.95, p5, 44);
                 } else {
                     // Half-bar harmonic change: gentle 8th-note 1-5-10-5 flow on each half
-                    push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.85, p1, 66);
-                    push_note(bar_start + 0.5 * beat_ms, beat_ms * 1.35, p5, 46);
-                    push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.95, p10, 54);
-                    push_note(bar_start + 1.5 * beat_ms, beat_ms * 0.55, p5, 42);
+                    push_note(bar_start, 1.85, p1, 66);
+                    push_note(bar_start + 0.5, 1.35, p5, 46);
+                    push_note(bar_start + 1.0, 0.95, p10, 54);
+                    push_note(bar_start + 1.5, 0.55, p5, 42);
 
                     let (q1, q5, q10) = build_voicing(ch1, prev_bass_p, bar_min_mel);
                     prev_bass_p = Some(q1);
-                    push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.85, q1, 62);
-                    push_note(bar_start + 2.5 * beat_ms, beat_ms * 1.35, q5, 45);
-                    push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.95, q10, 52);
-                    push_note(bar_start + 3.5 * beat_ms, beat_ms * 0.55, q5, 40);
+                    push_note(bar_start + 2.0, 1.85, q1, 62);
+                    push_note(bar_start + 2.5, 1.35, q5, 45);
+                    push_note(bar_start + 3.0, 0.95, q10, 52);
+                    push_note(bar_start + 3.5, 0.55, q5, 40);
                 }
             } else {
                 // 4/4 upbeat (BPM > 108): clean bass-root + open mid-chord rhythmic pulse with metric shading
-                push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.7, p1, 68);
-                push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 50);
-                push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 48);
+                push_note(bar_start, 1.7, p1, 68);
+                push_note(bar_start + 1.0, 0.85, p5, 50);
+                push_note(bar_start + 1.0, 0.85, p10, 48);
 
                 let (q1, q5, q10) = if chord_changes_midbar {
                     let v = build_voicing(ch1, prev_bass_p, bar_min_mel);
@@ -1063,22 +1055,22 @@ fn synthesize_solo_accompaniment(
                 } else {
                     (p1, p5, p10)
                 };
-                push_note(bar_start + 2.0 * beat_ms, beat_ms * 1.5, q1, 60);
-                push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.8, q5, 46);
-                push_note(bar_start + 3.0 * beat_ms, beat_ms * 0.8, q10, 44);
+                push_note(bar_start + 2.0, 1.5, q1, 60);
+                push_note(bar_start + 3.0, 0.8, q5, 46);
+                push_note(bar_start + 3.0, 0.8, q10, 44);
             }
         } else if bpb == 3 {
             // 3/4 waltz: expressive 1 - chord - chord (oom-pah-pah)
-            push_note(bar_start + 0.0 * beat_ms, beat_ms * 2.6, p1, 66);
-            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 48);
-            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 46);
-            push_note(bar_start + 2.0 * beat_ms, beat_ms * 0.8, p5, 42);
-            push_note(bar_start + 2.0 * beat_ms, beat_ms * 0.8, p10, 40);
+            push_note(bar_start, 2.6, p1, 66);
+            push_note(bar_start + 1.0, 0.85, p5, 48);
+            push_note(bar_start + 1.0, 0.85, p10, 46);
+            push_note(bar_start + 2.0, 0.8, p5, 42);
+            push_note(bar_start + 2.0, 0.8, p10, 40);
         } else {
             // 2/4: warm bass + light off-beat open chord
-            push_note(bar_start + 0.0 * beat_ms, beat_ms * 1.6, p1, 66);
-            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p5, 48);
-            push_note(bar_start + 1.0 * beat_ms, beat_ms * 0.85, p10, 46);
+            push_note(bar_start, 1.6, p1, 66);
+            push_note(bar_start + 1.0, 0.85, p5, 48);
+            push_note(bar_start + 1.0, 0.85, p10, 46);
         }
     }
     notes.extend(generated);
@@ -1910,6 +1902,29 @@ mod tests {
             assert!(top.harmony_pitches.contains(&55));
             for &h in &top.harmony_pitches {
                 assert!([60, middle, 67].iter().all(|&p| h.abs_diff(p) > 1));
+            }
+        }
+    }
+
+    #[test]
+    fn accompaniment_and_chord_windows_follow_tempo_changes_and_slow_beats() {
+        let mut input = score((0..8).map(|i| n(i * 480, i * 480 + 400, 72)).collect());
+        input.tempo_map.push(TempoEvent { tick: 720, us_per_beat: 2_000_000 });
+        for initial in [500_000, 2_000_000] {
+            input.tempo_map[0].us_per_beat = initial;
+            let mapped = map_timeline(&input, &TimelineOptions::default());
+            let (chords, width) = estimate_chord_progression(&mapped.notes, 0, false, &input);
+            assert_eq!((chords.len(), width), (4, 2.0));
+            for beat in 0..8 {
+                let note = mapped.notes.iter().find(|n| {
+                    n.role == NoteRole::Accompaniment && n.beat == beat as f64
+                }).unwrap();
+                assert_eq!(note.time_ms, input.tick_to_ms(beat * 480));
+                assert!(note.time_ms + note.duration_ms <= mapped.total_ms);
+            }
+            if initial == 500_000 {
+                let bass = mapped.notes.iter().find(|n| n.role == NoteRole::Accompaniment).unwrap();
+                assert_eq!(bass.duration_ms, 1150.0); // 1.5 fast beats + 0.2 slow beats
             }
         }
     }
