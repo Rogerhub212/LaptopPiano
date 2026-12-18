@@ -99,11 +99,13 @@ export interface AudioSettings {
 }
 
 export interface TranscribeProgress {
+  job_id: string;
   title: string;
   progress: number;
 }
 
 export interface TranscribeDone {
+  job_id: string;
   ok: boolean;
   song?: SongSummary | null;
   error?: string | null;

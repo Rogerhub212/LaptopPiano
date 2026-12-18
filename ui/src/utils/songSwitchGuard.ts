@@ -78,3 +78,28 @@ export class SongSwitchCoordinator<TSong> {
     return true;
   }
 }
+
+/** An import may update the library, but only the latest intent may change playback. */
+export class ImportSelectionGuard {
+  private latest: string | null = null;
+
+  begin(): string {
+    this.latest = crypto.randomUUID();
+    return this.latest;
+  }
+
+  invalidate(): void {
+    this.latest = null;
+  }
+
+  isLatest(id: string): boolean {
+    return this.latest === id;
+  }
+
+  async finish(id: string, refresh: () => Promise<unknown>, select: () => Promise<boolean>): Promise<boolean> {
+    await refresh();
+    if (!this.isLatest(id)) return false;
+    this.invalidate();
+    return select();
+  }
+}

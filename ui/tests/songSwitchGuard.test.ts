@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LayoutMode } from '../src/types/music.ts';
 import {
+  ImportSelectionGuard,
   MonotonicRequestGuard,
   SongSwitchCoordinator,
   type SongLoadRequest,
@@ -242,4 +243,35 @@ test('invalidate ignores in-flight responses on unmount and MonotonicRequestGuar
   assert.equal(await req, false);
   assert.equal(state.songId, null);
   assert.equal(state.allNotesOffCalls, 0);
+});
+
+test('manual selection during import or refresh prevents stale auto-load but keeps the library fresh', async () => {
+  const guard = new ImportSelectionGuard();
+  let refreshes = 0;
+  let loads = 0;
+  const select = async () => { loads++; return true; };
+  const first = guard.begin();
+  guard.invalidate();
+  assert.equal(await guard.finish(first, async () => refreshes++, select), false);
+  const second = guard.begin();
+  const pending = guard.finish(second, async () => refreshes++, select);
+  guard.invalidate();
+  assert.equal(await pending, false);
+  assert.equal(refreshes, 2);
+  assert.equal(loads, 0);
+});
+
+test('out-of-order transcription jobs only select the newest once', async () => {
+  const guard = new ImportSelectionGuard();
+  const a = guard.begin();
+  const b = guard.begin();
+  const selected: string[] = [];
+  const finish = (id: string) => guard.finish(id, async () => {}, async () => {
+    selected.push(id);
+    return true;
+  });
+  assert.equal(await finish(b), true);
+  assert.equal(await finish(a), false);
+  assert.equal(await finish(b), false);
+  assert.deepEqual(selected, [b]);
 });

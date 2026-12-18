@@ -63,7 +63,7 @@ import {
 } from './utils/playbackState';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
-import { SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
+import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -665,6 +665,8 @@ export const App: React.FC = () => {
     engineRef.current.lookahead = lookahead;
   }, [lookahead]);
 
+  const importSelection = useRef(new ImportSelectionGuard());
+
   // Initial load: audio settings, audio status, song list, first song
   useEffect(() => {
     backend.updateAudioSettings(audioSettings);
@@ -677,6 +679,7 @@ export const App: React.FC = () => {
       }
     })();
     return () => {
+      importSelection.current.invalidate();
       songSwitchRef.current?.invalidate();
       progressTrackerRef.current?.dispose();
     };
@@ -686,15 +689,21 @@ export const App: React.FC = () => {
   // File import helper (shared by button pickers and drag-and-drop)
   const handlePathsImport = useCallback(
     async (paths: string[], activePreset: TranscribePreset) => {
-      for (const path of paths) {
+      // Reserve the entire batch before any await. A later manual choice wins over every file.
+      const jobs = paths.map(path => {
+        const ext = extOf(path);
+        const supported = MIDI_EXTS.includes(ext) || AUDIO_EXTS.includes(ext);
+        return { path, jobId: supported ? importSelection.current.begin() : '' };
+      });
+      for (const { path, jobId } of jobs) {
         const ext = extOf(path);
         if (MIDI_EXTS.includes(ext)) {
           try {
             const added = await backend.importMidiFile(path);
-            await refreshSongList();
-            setSelectedTrack(null);
-            await loadSongById(added.id, engineRef.current.layout, null, false);
-            showToast(STRINGS[localeRef.current].toastImportedMidi(added.title));
+            const applied = await importSelection.current.finish(jobId, refreshSongList, () =>
+              loadSongById(added.id, engineRef.current.layout, null, false),
+            );
+            if (applied) showToast(STRINGS[localeRef.current].toastImportedMidi(added.title));
           } catch (err) {
             showToast(
               STRINGS[localeRef.current].toastImportMidiFailed(
@@ -706,10 +715,10 @@ export const App: React.FC = () => {
         } else if (AUDIO_EXTS.includes(ext)) {
           try {
             const name = path.split(/[\\/]/).pop() ?? path;
-            setTranscribing({ title: name, progress: 0.05 });
-            await backend.startTranscription(path, activePreset);
+            setTranscribing({ job_id: jobId, title: name, progress: 0.05 });
+            await backend.startTranscription(path, activePreset, jobId);
           } catch (err) {
-            setTranscribing(null);
+            setTranscribing(prev => prev?.job_id === jobId ? null : prev);
             showToast(
               STRINGS[localeRef.current].toastTranscribeStartFailed(
                 err instanceof Error ? err.message : String(err),
@@ -738,18 +747,18 @@ export const App: React.FC = () => {
 
     void (async () => {
       unlistenProgress = await backend.onTranscribeProgress((payload) => {
-        setTranscribing(payload);
+        setTranscribing(prev => prev?.job_id === payload.job_id ? payload : prev);
       });
       unlistenDone = await backend.onTranscribeDone((payload) => {
-        setTranscribing(null);
+        setTranscribing(prev => prev?.job_id === payload.job_id ? null : prev);
         if (payload.ok && payload.song) {
           const song = payload.song;
-          void refreshSongList().then(() => {
-            setSelectedTrack(null);
-            void loadSongById(song.id, engineRef.current.layout, null, false);
+          void importSelection.current.finish(payload.job_id, refreshSongList, () =>
+            loadSongById(song.id, engineRef.current.layout, null, false),
+          ).then(applied => {
+            if (applied) showToast(STRINGS[localeRef.current].toastTranscribeDone(song.title));
           });
-          showToast(STRINGS[localeRef.current].toastTranscribeDone(song.title));
-        } else {
+        } else if (importSelection.current.isLatest(payload.job_id)) {
           const cur = STRINGS[localeRef.current];
           showToast(cur.toastTranscribeFailed(payload.error ?? cur.unknownError), true);
         }
@@ -1497,6 +1506,7 @@ export const App: React.FC = () => {
   };
 
   const handleLayoutChange = (nextLayout: LayoutMode) => {
+    importSelection.current.invalidate();
     setLayout(nextLayout);
     engineRef.current.layout = nextLayout;
     prevTargetPitchesRef.current.clear();
@@ -1508,6 +1518,7 @@ export const App: React.FC = () => {
   };
 
   const handleSelectTrack = (trackIndex: number | null) => {
+    importSelection.current.invalidate();
     requestedTrackRef.current = trackIndex;
     setSelectedTrack(trackIndex);
     const targetSongId = requestedSongIdRef.current ?? loadedSong?.id;
@@ -1517,6 +1528,7 @@ export const App: React.FC = () => {
   };
 
   const handleSelectSong = (song: SongSummary) => {
+    importSelection.current.invalidate();
     requestedSongIdRef.current = song.id;
     requestedTrackRef.current = null;
     setSelectedTrack(null);

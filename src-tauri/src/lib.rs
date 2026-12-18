@@ -304,12 +304,14 @@ pub struct LoadedSong {
 
 #[derive(Debug, Clone, Serialize)]
 struct TranscribeProgressEvent {
+    job_id: String,
     title: String,
     progress: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
 struct TranscribeDoneEvent {
+    job_id: String,
     ok: bool,
     song: Option<SongSummary>,
     error: Option<String>,
@@ -413,7 +415,7 @@ fn import_midi_file(state: State<'_, AppState>, path: String) -> Result<SongSumm
 }
 
 #[tauri::command]
-fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(), String> {
+fn start_transcription(path: String, preset: String, job_id: String, app: AppHandle) -> Result<(), String> {
     let p = Path::new(&path);
     if !p.exists() {
         return Err(format!("找不到音频文件：{path}"));
@@ -437,6 +439,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
             let _ = app.emit(
                 "transcribe-progress",
                 TranscribeProgressEvent {
+                    job_id: job_id.clone(),
                     title: title.clone(),
                     progress: 0.0,
                 },
@@ -446,6 +449,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
                 let _ = app.emit(
                     "transcribe-progress",
                     TranscribeProgressEvent {
+                        job_id: job_id.clone(),
                         title: title.clone(),
                         progress,
                     },
@@ -460,6 +464,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
                             let _ = app.emit(
                                 "transcribe-done",
                                 TranscribeDoneEvent {
+                                    job_id: job_id.clone(),
                                     ok: true,
                                     song: Some(song),
                                     error: None,
@@ -470,6 +475,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
                             let _ = app.emit(
                                 "transcribe-done",
                                 TranscribeDoneEvent {
+                                    job_id: job_id.clone(),
                                     ok: false,
                                     song: None,
                                     error: Some(err),
@@ -482,6 +488,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
                     let _ = app.emit(
                         "transcribe-done",
                         TranscribeDoneEvent {
+                            job_id: job_id.clone(),
                             ok: false,
                             song: None,
                             error: Some(err.to_string()),

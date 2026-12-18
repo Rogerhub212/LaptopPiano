@@ -143,11 +143,11 @@ export const backend = {
     throw new Error('MIDI 文件导入需要在桌面客户端（Tauri）中运行');
   },
 
-  async startTranscription(path: string, preset: TranscribePreset): Promise<void> {
+  async startTranscription(path: string, preset: TranscribePreset, jobId: string): Promise<void> {
     if (isTauriRuntime()) {
       const rustPreset =
         preset === 'vocal' ? 'vocals' : preset === 'full' ? 'full_mix' : 'solo_piano';
-      await invoke('start_transcription', { path, preset: rustPreset });
+      await invoke('start_transcription', { path, preset: rustPreset, jobId });
       return;
     }
     throw new Error('音频 AI 扒谱需要在桌面客户端（Tauri）中运行');
