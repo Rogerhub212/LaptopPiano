@@ -524,6 +524,13 @@ impl SoundboardPolish {
 
         self.lp_l += self.lp_alpha * (y_l - self.lp_l);
         self.lp_r += self.lp_alpha * (y_r - self.lp_r);
+        // Flush the low-pass state as well as the DC blocker during silence.
+        if self.lp_l.abs() < 1e-20 {
+            self.lp_l = 0.0;
+        }
+        if self.lp_r.abs() < 1e-20 {
+            self.lp_r = 0.0;
+        }
 
         (y_l + self.lp_l * 0.14, y_r + self.lp_r * 0.14)
     }
@@ -1301,5 +1308,19 @@ mod tests {
         assert!(engine.deferred_offs.is_empty());
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(out[2048..].iter().any(|s| s.abs() > 0.00001));
+    }
+
+    #[test]
+    fn soundboard_settles_to_exact_silence_after_an_impulse() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut polish = SoundboardPolish::new(rate);
+            let (l, r) = polish.process(1.0, -0.5);
+            assert!(l > 0.0 && r < 0.0);
+            for _ in 0..2 * rate {
+                polish.process(0.0, 0.0);
+            }
+            assert_eq!((polish.lp_l, polish.lp_r), (0.0, 0.0));
+            assert_eq!(polish.process(0.0, 0.0), (0.0, 0.0));
+        }
     }
 }
