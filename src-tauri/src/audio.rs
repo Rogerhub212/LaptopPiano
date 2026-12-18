@@ -91,7 +91,7 @@ pub struct AudioSettings {
     pub reverb: f32,
     /// Natural release tail in milliseconds for player notes when sustain pedal is up.
     pub natural_tail_ms: u32,
-    /// Master output volume multiplier (typically `0.0..=1.5`, default `1.0`).
+    /// Master output volume multiplier (typically `0.0..=1.5`, default `0.95`).
     pub master_volume: f32,
     /// Accompaniment velocity/volume ratio (typically `0.0..=1.0`, default `0.68`).
     pub accomp_volume: f32,
@@ -109,7 +109,7 @@ impl Default for AudioSettings {
         AudioSettings {
             reverb: 0.36,
             natural_tail_ms: 420,
-            master_volume: 1.0,
+            master_volume: 0.95,
             accomp_volume: 0.68,
             accomp_mode: "band".to_string(),
         }
@@ -1322,5 +1322,23 @@ mod tests {
             assert_eq!((polish.lp_l, polish.lp_r), (0.0, 0.0));
             assert_eq!(polish.process(0.0, 0.0), (0.0, 0.0));
         }
+    }
+
+    #[test]
+    fn frontend_levels_match_engine_and_tail_slider_can_select_default() {
+        let ui: serde_json::Value = serde_json::from_str(include_str!("../../ui/src/constants/audio.json")).unwrap();
+        let defaults = AudioSettings::default();
+        let native = serde_json::to_value(&defaults).unwrap();
+        for key in ["master_volume", "accomp_volume", "reverb", "natural_tail_ms"] {
+            let ui_value = ui["levels"][key].as_f64().unwrap();
+            assert_eq!(ui_value as f32, native[key].as_f64().unwrap() as f32, "{key}");
+        }
+        let range = &ui["tailRange"];
+        let min = range["min"].as_u64().unwrap();
+        let max = range["max"].as_u64().unwrap();
+        let step = range["step"].as_u64().unwrap();
+        let tail = u64::from(defaults.natural_tail_ms);
+        assert!((min..=max).contains(&tail) && step > 0);
+        assert_eq!((tail - min) % step, 0);
     }
 }

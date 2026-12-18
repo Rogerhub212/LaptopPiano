@@ -1,0 +1,9 @@
+{
+  "levels": {
+    "reverb": 0.36,
+    "natural_tail_ms": 420,
+    "master_volume": 0.95,
+    "accomp_volume": 0.68
+  },
+  "tailRange": { "min": 200, "max": 1500, "step": 10 }
+}

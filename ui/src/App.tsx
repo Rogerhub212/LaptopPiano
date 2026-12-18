@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import audio from './constants/audio.json';
 import { backend } from './api/backend';
 import { UploadDropIcon } from './components/Icons';
 import { PedalFooter } from './components/PedalFooter';
@@ -165,10 +166,7 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
-    reverb: 0.36,
-    natural_tail_ms: 420,
-    master_volume: 0.95,
-    accomp_volume: 0.68,
+    ...audio.levels,
     accomp_mode: 'band',
   });
 

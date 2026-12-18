@@ -1,4 +1,5 @@
 import type { AudioSettings } from '../types/music';
+import audio from '../constants/audio.json';
 
 interface ActiveVoice {
   oscs: OscillatorNode[];
@@ -20,10 +21,7 @@ export class WebPianoAudio {
   private pedalDown = false;
 
   private settings: AudioSettings = {
-    reverb: 0.36,
-    natural_tail_ms: 420,
-    master_volume: 0.95,
-    accomp_volume: 0.68,
+    ...audio.levels,
     accomp_mode: 'band',
   };
 

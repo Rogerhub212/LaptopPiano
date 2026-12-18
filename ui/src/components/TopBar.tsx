@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import audio from '../constants/audio.json';
 import { STRINGS, type Locale } from '../i18n';
 import type { AudioSettings, HarmonyMode, LayoutMode, PlayMode, TrackInfo } from '../types/music';
 import {
@@ -250,9 +251,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
               <input
                 type="range"
-                min={200}
-                max={1500}
-                step={50}
+                {...audio.tailRange}
                 value={audioSettings.natural_tail_ms}
                 onChange={(e) =>
                   onAudioSettingsChange({
