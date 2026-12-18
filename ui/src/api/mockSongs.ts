@@ -1,9 +1,11 @@
 import { ALL_KEYS_BY_PITCH, effectivePitch } from '../constants/keyboard';
 import type {
+  BeatAccent,
   LayoutMode,
   LoadedSong,
   NoteRole,
   SongSummary,
+  TimelineBeatEvent,
   TimelineNote,
 } from '../types/music';
 import { normalizeProgressPct } from '../utils/progressTracker';
@@ -134,6 +136,21 @@ export function loadMockSong(id: string, layout: LayoutMode): LoadedSong {
   const totalMs =
     notes.reduce((m, n) => Math.max(m, n.time_ms + n.duration_ms), 0) + 1500;
   const usesBlackKeys = notes.some((n) => n.role === 'melody' && n.is_black);
+  const beatEvents: TimelineBeatEvent[] = [];
+  const bpb = Math.max(1, seed.beats_per_bar);
+  for (let beatIdx = 0; ; beatIdx += 1) {
+    const timeMs = beatIdx * msPerBeat;
+    if (timeMs >= totalMs) break;
+    const beatInBar = beatIdx % bpb;
+    const accent: BeatAccent =
+      beatInBar === 0 ? 'strong' : bpb === 4 && beatInBar === 2 ? 'medium' : 'weak';
+    beatEvents.push({
+      time_ms: timeMs,
+      bar_index: Math.floor(beatIdx / bpb),
+      beat_in_bar: beatInBar,
+      accent,
+    });
+  }
 
   return {
     id: seed.id,
@@ -155,6 +172,7 @@ export function loadMockSong(id: string, layout: LayoutMode): LoadedSong {
           note_count: notes.length,
         },
       ],
+      beat_events: beatEvents,
     },
   };
 }

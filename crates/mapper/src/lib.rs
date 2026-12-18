@@ -169,6 +169,27 @@ pub struct TimelinePedalEvent {
     pub down: bool,
 }
 
+/// Metronome accent strength for a score-time beat event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatAccent {
+    Strong,
+    Medium,
+    Weak,
+}
+
+/// A score-time metronome beat derived from the score's tempo map and time signature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineBeatEvent {
+    /// Beat timestamp in unscaled score milliseconds (same timeline as `TimelineNote.time_ms`).
+    pub time_ms: f64,
+    /// 0-based measure index.
+    pub bar_index: usize,
+    /// 0-based beat index within the measure (`0..beats_per_bar`).
+    pub beat_in_bar: u8,
+    pub accent: BeatAccent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineNote {
     pub id: usize,
@@ -215,6 +236,9 @@ pub struct TimelineMapped {
     pub uses_black_keys: bool,
     pub tracks: Vec<TrackInfo>,
     pub pedal_events: Vec<TimelinePedalEvent>,
+    /// Score-time metronome beats aligned with the tempo map and time signature.
+    #[serde(default)]
+    pub beat_events: Vec<TimelineBeatEvent>,
     pub has_band_instruments: bool,
     #[serde(default)]
     pub detected_key: String,
@@ -392,22 +416,79 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
         })
         .collect();
 
+    let mapped_total_ms = total_ms + 1200.0;
+    let beat_events = generate_beat_events(score, mapped_total_ms);
+
     TimelineMapped {
         notes: out_notes,
         bpm: score.initial_bpm(),
         beats_per_bar: score.beats_per_bar,
-        total_ms: total_ms + 1200.0,
+        total_ms: mapped_total_ms,
         transpose: melody_transpose,
         snapped,
         folded,
         uses_black_keys,
         tracks: score.tracks.clone(),
         pedal_events,
+        beat_events,
         has_band_instruments,
         detected_key,
         scale_tonic,
         scale_is_minor,
     }
+}
+
+fn beat_accent(beats_per_bar: u8, beat_denominator: u8, beat_in_bar: u8) -> BeatAccent {
+    if beat_in_bar == 0 {
+        return BeatAccent::Strong;
+    }
+    if beat_denominator == 8 && beats_per_bar >= 6 && beats_per_bar % 3 == 0 && beat_in_bar % 3 == 0 {
+        return BeatAccent::Medium;
+    }
+    if (beats_per_bar, beat_denominator) == (4, 4) && beat_in_bar == 2 {
+        return BeatAccent::Medium;
+    }
+    BeatAccent::Weak
+}
+
+fn generate_beat_events(score: &Score, end_ms: f64) -> Vec<TimelineBeatEvent> {
+    if !end_ms.is_finite() || end_ms <= 0.0 {
+        return Vec::new();
+    }
+    let bpb = score.beats_per_bar.max(1);
+    let bpb_usize = usize::from(bpb);
+    let unit = score.beat_unit();
+    let tpb = f64::from(score.ticks_per_beat.max(1));
+
+    let mut events = Vec::new();
+    let mut global_beat = 0usize;
+    let mut prev_tick = 0u64;
+    let mut prev_time_ms = 0.0f64;
+
+    loop {
+        let beat = global_beat as f64 * unit;
+        let tick = (beat * tpb).round() as u64;
+        let time_ms = score.tick_to_ms(tick);
+        if !time_ms.is_finite() || time_ms >= end_ms {
+            break;
+        }
+        // Guard against malformed zero-tempo maps causing an infinite loop.
+        if global_beat > 0 && tick > prev_tick && time_ms <= prev_time_ms {
+            break;
+        }
+        let bar_index = global_beat / bpb_usize;
+        let beat_in_bar = (global_beat % bpb_usize) as u8;
+        events.push(TimelineBeatEvent {
+            time_ms,
+            bar_index,
+            beat_in_bar,
+            accent: beat_accent(bpb, score.beat_denominator, beat_in_bar),
+        });
+        prev_tick = tick;
+        prev_time_ms = time_ms;
+        global_beat += 1;
+    }
+    events
 }
 
 /// Snapping accidentals can put two melody notes on one key. Reserve all original
@@ -2006,5 +2087,182 @@ mod tests {
                 assert_eq!(acc[3].velocity, 58);
             }
         }
+    }
+
+    #[test]
+    fn beat_events_handle_6_8_compound_meter_at_120_bpm() {
+        // 2 measures of 6/8 at 120 BPM (quarter-note us_per_beat = 500_000 -> eighth = 250ms, bar = 1500ms)
+        let notes: Vec<_> = (0..12).map(|i| n(i * 240, (i + 1) * 240, 72)).collect();
+        let mut input = score(notes);
+        input.beats_per_bar = 6;
+        input.beat_denominator = 8;
+
+        let mapped = map_timeline(&input, &TimelineOptions::default());
+        assert!(mapped.beat_events.len() >= 13);
+        let first_bar = &mapped.beat_events[..6];
+        let times: Vec<f64> = first_bar.iter().map(|b| b.time_ms).collect();
+        assert_eq!(times, vec![0.0, 250.0, 500.0, 750.0, 1000.0, 1250.0]);
+        let accents: Vec<BeatAccent> = first_bar.iter().map(|b| b.accent).collect();
+        assert_eq!(
+            accents,
+            vec![
+                BeatAccent::Strong,
+                BeatAccent::Weak,
+                BeatAccent::Weak,
+                BeatAccent::Medium,
+                BeatAccent::Weak,
+                BeatAccent::Weak,
+            ]
+        );
+        assert!(first_bar.iter().enumerate().all(|(i, b)| b.bar_index == 0 && b.beat_in_bar == i as u8));
+
+        // Second measure starts at 1500ms (measure duration = 1500ms), 4th eighth note at 2250ms is Medium.
+        let bar2_start = &mapped.beat_events[6];
+        assert_eq!(bar2_start.time_ms, 1500.0);
+        assert_eq!(bar2_start.bar_index, 1);
+        assert_eq!(bar2_start.beat_in_bar, 0);
+        assert_eq!(bar2_start.accent, BeatAccent::Strong);
+        assert_eq!(bar2_start.time_ms - mapped.beat_events[0].time_ms, 1500.0);
+        assert_eq!(mapped.beat_events[9].time_ms, 2250.0);
+        assert_eq!(mapped.beat_events[9].accent, BeatAccent::Medium);
+
+        // Beat events align with synthesized accompaniment onsets.
+        let acc: Vec<_> = mapped
+            .notes
+            .iter()
+            .filter(|note| note.role == NoteRole::Accompaniment)
+            .collect();
+        assert_eq!(acc.len(), 12);
+        for (a, b) in acc.iter().zip(&mapped.beat_events[..12]) {
+            assert_eq!(a.time_ms, b.time_ms);
+        }
+    }
+
+    #[test]
+    fn beat_events_handle_5_4_and_simple_meters() {
+        // 2 measures of 5/4 at 120 BPM (quarter = 500ms, bar = 2500ms)
+        let notes: Vec<_> = (0..10).map(|i| n(i * 480, (i + 1) * 480, 72)).collect();
+        let mut input = score(notes);
+        input.beats_per_bar = 5;
+        input.beat_denominator = 4;
+
+        let mapped = map_timeline(&input, &TimelineOptions::default());
+        assert!(mapped.beat_events.len() >= 10);
+        let first_10: Vec<_> = mapped.beat_events[..10]
+            .iter()
+            .map(|b| (b.time_ms, b.bar_index, b.beat_in_bar, b.accent))
+            .collect();
+        assert_eq!(
+            first_10,
+            vec![
+                (0.0, 0, 0, BeatAccent::Strong),
+                (500.0, 0, 1, BeatAccent::Weak),
+                (1000.0, 0, 2, BeatAccent::Weak),
+                (1500.0, 0, 3, BeatAccent::Weak),
+                (2000.0, 0, 4, BeatAccent::Weak),
+                (2500.0, 1, 0, BeatAccent::Strong),
+                (3000.0, 1, 1, BeatAccent::Weak),
+                (3500.0, 1, 2, BeatAccent::Weak),
+                (4000.0, 1, 3, BeatAccent::Weak),
+                (4500.0, 1, 4, BeatAccent::Weak),
+            ]
+        );
+        assert_eq!(mapped.beat_events[5].time_ms - mapped.beat_events[0].time_ms, 2500.0);
+
+        // Verify 3/4 (beat 0 Strong, others Weak) and 4/4 (beat 0 Strong, beat 2 Medium).
+        let mut waltz = score(vec![n(0, 480, 60)]);
+        waltz.beats_per_bar = 3;
+        waltz.beat_denominator = 4;
+        let waltz_beats = map_timeline(&waltz, &TimelineOptions::default()).beat_events;
+        assert_eq!(
+            waltz_beats.iter().take(3).map(|b| b.accent).collect::<Vec<_>>(),
+            vec![BeatAccent::Strong, BeatAccent::Weak, BeatAccent::Weak]
+        );
+
+        let common_beats = map_timeline(&score(vec![n(0, 480, 60)]), &TimelineOptions::default()).beat_events;
+        assert_eq!(
+            common_beats.iter().take(4).map(|b| b.accent).collect::<Vec<_>>(),
+            vec![BeatAccent::Strong, BeatAccent::Weak, BeatAccent::Medium, BeatAccent::Weak]
+        );
+
+        // Verify 9/8 compound triple (strong on 0, medium on 3 and 6).
+        let mut nine_eight = score(vec![n(0, 240, 60)]);
+        nine_eight.beats_per_bar = 9;
+        nine_eight.beat_denominator = 8;
+        let nine_beats = generate_beat_events(&nine_eight, 2250.0);
+        assert_eq!(nine_beats.len(), 9);
+        assert_eq!(
+            nine_beats.iter().map(|b| b.accent).collect::<Vec<_>>(),
+            vec![
+                BeatAccent::Strong,
+                BeatAccent::Weak,
+                BeatAccent::Weak,
+                BeatAccent::Medium,
+                BeatAccent::Weak,
+                BeatAccent::Weak,
+                BeatAccent::Medium,
+                BeatAccent::Weak,
+                BeatAccent::Weak,
+            ]
+        );
+    }
+
+    #[test]
+    fn beat_events_follow_tempo_change_and_align_with_accompaniment() {
+        // 4/4, 2 bars: 120 BPM (500ms/beat) on bar 1, switching to 60 BPM (1000ms/beat) at bar 2 (tick 1920).
+        let notes: Vec<_> = (0..8).map(|i| n(i * 480, i * 480 + 400, 72)).collect();
+        let mut input = score(notes);
+        input.tempo_map.push(TempoEvent {
+            tick: 1920,
+            us_per_beat: 1_000_000,
+        });
+
+        let mapped = map_timeline(&input, &TimelineOptions::default());
+        let expected_times = [0.0, 500.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0];
+        for (beat, &expected_ms) in expected_times.iter().enumerate() {
+            let ev = &mapped.beat_events[beat];
+            assert_eq!(ev.time_ms, expected_ms, "beat {beat} timestamp mismatch");
+            assert_eq!(ev.bar_index, beat / 4);
+            assert_eq!(ev.beat_in_bar, (beat % 4) as u8);
+            let acc = mapped
+                .notes
+                .iter()
+                .find(|note| note.role == NoteRole::Accompaniment && note.beat == beat as f64)
+                .unwrap();
+            assert_eq!(ev.time_ms, acc.time_ms, "beat {beat} drifted from accompaniment");
+        }
+        assert_eq!(mapped.beat_events[4].accent, BeatAccent::Strong);
+
+        // Also test a mid-beat tempo change (120 BPM -> 60 BPM at tick 720, beat 1.5).
+        let mut mid = score((0..8).map(|i| n(i * 480, i * 480 + 400, 72)).collect());
+        mid.tempo_map.push(TempoEvent {
+            tick: 720,
+            us_per_beat: 1_000_000,
+        });
+        let mapped_mid = map_timeline(&mid, &TimelineOptions::default());
+        let expected_mid = [0.0, 500.0, 1250.0, 2250.0, 3250.0, 4250.0, 5250.0, 6250.0];
+        for (beat, &expected_ms) in expected_mid.iter().enumerate() {
+            let ev = &mapped_mid.beat_events[beat];
+            assert_eq!(ev.time_ms, expected_ms, "mid-beat tempo change beat {beat} mismatch");
+            let acc = mapped_mid
+                .notes
+                .iter()
+                .find(|note| note.role == NoteRole::Accompaniment && note.beat == beat as f64)
+                .unwrap();
+            assert_eq!(ev.time_ms, acc.time_ms, "mid-beat beat {beat} drifted from accompaniment");
+        }
+        assert_eq!(mapped_mid.beat_events[4].accent, BeatAccent::Strong);
+    }
+
+    #[test]
+    fn beat_events_empty_score_and_zero_tempo_guard() {
+        let empty = map_timeline(&score(vec![]), &TimelineOptions::default());
+        assert!(empty.beat_events.is_empty());
+
+        let mut zero_tempo = score(vec![n(0, 480, 60)]);
+        zero_tempo.tempo_map[0].us_per_beat = 0;
+        let events = generate_beat_events(&zero_tempo, 2000.0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].time_ms, 0.0);
     }
 }

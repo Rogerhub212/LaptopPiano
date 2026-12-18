@@ -62,6 +62,7 @@ import {
   type RuntimePedalEvent,
 } from './utils/playbackState';
 import { ProgressTracker } from './utils/progressTracker';
+import { MetronomeCursor } from './utils/metronomeCursor';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -296,6 +297,17 @@ export const App: React.FC = () => {
     return progressTrackerRef.current;
   }, []);
 
+  const metronomeCursorRef = useRef<MetronomeCursor | null>(null);
+  const getMetronomeCursor = useCallback((): MetronomeCursor => {
+    if (!metronomeCursorRef.current) {
+      metronomeCursorRef.current = new MetronomeCursor({
+        prerollSec: PREROLL_SEC,
+        onBeat: (tick) => backend.playMetronome(tick.isAccented),
+      });
+    }
+    return metronomeCursorRef.current;
+  }, []);
+
   const clearAutoTimers = useCallback(() => {
     const timers = engineRef.current.autoTimers;
     timers.forEach((id) => window.clearTimeout(id));
@@ -395,8 +407,16 @@ export const App: React.FC = () => {
         prevPedalCueRef.current = 'idle';
         setPedalCue('idle');
       },
+      onSeekBeatCursor: (targetTime) => getMetronomeCursor().seekTo(targetTime),
     }),
-    [clearAutoTimers, clearJudge, clearKeyHighlights, getHarmonyController, refreshSustainIndicators],
+    [
+      clearAutoTimers,
+      clearJudge,
+      clearKeyHighlights,
+      getHarmonyController,
+      getMetronomeCursor,
+      refreshSustainIndicators,
+    ],
   );
 
   const setPedal = useCallback(
@@ -468,6 +488,11 @@ export const App: React.FC = () => {
         eng.totalTime = totalSec;
         eng.bpm = loaded.timeline.bpm || 90;
         eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
+        getMetronomeCursor().setEvents(
+          loaded.timeline.beat_events,
+          { bpm: eng.bpm, beatsPerBar: eng.beatsPerBar },
+          PREROLL_SEC,
+        );
         eng.scaleTonic = loaded.timeline.scale_tonic ?? 0;
         eng.scaleIsMinor = loaded.timeline.scale_is_minor ?? false;
         eng.songId = loaded.id;
@@ -496,7 +521,7 @@ export const App: React.FC = () => {
         );
       }
     },
-    [getPedalSyncEffects, getProgressTracker, getResetEffects, showToast],
+    [getMetronomeCursor, getPedalSyncEffects, getProgressTracker, getResetEffects, showToast],
   );
 
   const refreshSongList = useCallback(async (): Promise<SongSummary[]> => {
@@ -1178,15 +1203,8 @@ export const App: React.FC = () => {
           const prevTime = eng.time;
           eng.time += dt * eng.speed;
 
-          // Metronome
-          if (eng.metronome && eng.time >= PREROLL_SEC) {
-            const beatSec = 60 / Math.max(20, eng.bpm);
-            const beatIdx = Math.floor((eng.time - PREROLL_SEC) / beatSec);
-            if (beatIdx !== eng.lastBeatTicked && beatIdx >= 0) {
-              eng.lastBeatTicked = beatIdx;
-              backend.playMetronome(beatIdx % Math.max(1, eng.beatsPerBar) === 0);
-            }
-          }
+          // Metronome (driven by score-time mapper beat events)
+          getMetronomeCursor().advanceTo(eng.time, eng.metronome);
 
           // Fire authentic MIDI sustain pedal events during Demo or Auto-Pedal mode
           if ((eng.mode === 'demo' || eng.autoPedal) && eng.pedalEvents.length > 0) {
@@ -1345,7 +1363,7 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       clearAutoTimers();
     };
-  }, [clearAutoTimers, getProgressTracker, getWaitingNotes, scheduleAutoPlayedNote]);
+  }, [clearAutoTimers, getMetronomeCursor, getProgressTracker, getWaitingNotes, scheduleAutoPlayedNote]);
 
   // Derived data for PianoDeck & HUD
   const usedBlackPitches = useMemo(() => {

@@ -25,6 +25,15 @@ export interface TimelinePedalEvent {
   down: boolean;
 }
 
+export type BeatAccent = 'strong' | 'medium' | 'weak';
+
+export interface TimelineBeatEvent {
+  time_ms: number;
+  bar_index: number;
+  beat_in_bar: number;
+  accent: BeatAccent;
+}
+
 export interface TimelineNote {
   id: number;
   time_ms: number;
@@ -54,6 +63,7 @@ export interface TimelineMapped {
   uses_black_keys: boolean;
   tracks: TrackInfo[];
   pedal_events?: TimelinePedalEvent[];
+  beat_events?: TimelineBeatEvent[];
   has_band_instruments?: boolean;
   detected_key?: string;
   scale_tonic?: number;

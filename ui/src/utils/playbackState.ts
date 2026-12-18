@@ -43,6 +43,7 @@ export interface PlaybackResetEffects<TTimer = number> extends PedalSyncEffects 
   onClearKeyHighlights?: () => void;
   onClearJudge?: () => void;
   onResetPedalCue?: () => void;
+  onSeekBeatCursor?: (targetTime: number) => void;
 }
 
 export interface ResetPlaybackOptions {
@@ -253,6 +254,7 @@ export function seekPlayback<TTimer = number>(
   const clamped = Math.max(0, Math.min(state.totalTime, targetTime));
   resetPlaybackState(state, effects, { clearAllNotesHold: true });
   state.time = clamped;
+  effects.onSeekBeatCursor?.(clamped);
   const { spanningDemoNotes } = applySeekNoteStates(state.notes, clamped, state.mode);
   syncPedalForPlaybackState(state, effects, fallbackCuePedalDown);
   return state.playing && state.mode === 'demo' ? spanningDemoNotes : [];
@@ -267,6 +269,7 @@ export function restartPlayback<TTimer = number>(
   resetPlaybackState(state, effects, { clearAllNotesHold: true });
   state.time = 0;
   state.playing = autoPlay;
+  effects.onSeekBeatCursor?.(0);
   for (const n of state.notes) {
     n.hit = false;
     n.autoPlayed = false;
