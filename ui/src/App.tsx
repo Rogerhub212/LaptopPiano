@@ -49,6 +49,18 @@ import {
   normalPressKey,
   type SmartHarmonyPressHandle,
 } from './utils/smartHarmony';
+import {
+  applyPedalState,
+  pausePlayback,
+  resetPlaybackState,
+  restartPlayback,
+  resumePlayback,
+  seekPlayback,
+  syncPedalForPlaybackState,
+  type PedalSyncEffects,
+  type PlaybackResetEffects,
+  type RuntimePedalEvent,
+} from './utils/playbackState';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -84,7 +96,7 @@ function extOf(path: string): string {
 
 interface PlaybackEngineState {
   notes: RuntimeNote[];
-  pedalEvents: { time: number; down: boolean; fired: boolean }[];
+  pedalEvents: RuntimePedalEvent[];
   totalTime: number;
   bpm: number;
   beatsPerBar: number;
@@ -113,6 +125,7 @@ interface PlaybackEngineState {
   flowKeyBindings: string[];
   sustainedPitches: Set<number>;
   pedalDown: boolean;
+  manualPedalDown: boolean;
   beams: BeamEffect[];
   lastBeatTicked: number;
   lastSavedProgressPct: number;
@@ -223,6 +236,7 @@ export const App: React.FC = () => {
     flowKeyBindings: loadFlowKeys(),
     sustainedPitches: new Set<number>(),
     pedalDown: false,
+    manualPedalDown: false,
     beams: [],
     lastBeatTicked: -1,
     lastSavedProgressPct: 0,
@@ -315,59 +329,95 @@ export const App: React.FC = () => {
           backend.hasWebVoice(pitch));
       el.classList.toggle('sustained', sustained);
     });
+    flowElementsRef.current.forEach((el, lane) => {
+      el.classList.toggle('sustained', down && eng.pressedFlowLanes.has(lane));
+    });
   }, []);
+
+  const clearKeyHighlights = useCallback(() => {
+    keyElementsRef.current.forEach((el) => {
+      el.classList.remove('pressed', 'target', 'sustained');
+    });
+    flowElementsRef.current.forEach((el) => {
+      el.classList.remove('pressed', 'target', 'sustained');
+    });
+    prevTargetPitchesRef.current.clear();
+    prevTargetFlowRef.current.clear();
+  }, []);
+
+  const clearJudge = useCallback(() => {
+    if (judgeTimerRef.current !== null) {
+      window.clearTimeout(judgeTimerRef.current);
+      judgeTimerRef.current = null;
+    }
+    setJudgeText(null);
+  }, []);
+
+  const getPedalSyncEffects = useCallback(
+    (): PedalSyncEffects => ({
+      onBackendSetPedal: (down) => backend.setPedal(down),
+      onReactPedalDown: setPedalDown,
+      onRefreshSustainIndicators: refreshSustainIndicators,
+    }),
+    [refreshSustainIndicators],
+  );
+
+  const getResetEffects = useCallback(
+    (): PlaybackResetEffects => ({
+      clearAutoTimers,
+      harmonyController: getHarmonyController(),
+      allNotesOff: () => backend.allNotesOff(),
+      onBackendSetPedal: (down) => backend.setPedal(down),
+      onReactPedalDown: setPedalDown,
+      onRefreshSustainIndicators: refreshSustainIndicators,
+      onClearKeyHighlights: clearKeyHighlights,
+      onClearJudge: clearJudge,
+      onResetPedalCue: () => {
+        prevPedalCueRef.current = 'idle';
+        setPedalCue('idle');
+      },
+    }),
+    [clearAutoTimers, clearJudge, clearKeyHighlights, getHarmonyController, refreshSustainIndicators],
+  );
 
   const setPedal = useCallback(
     (down: boolean) => {
-      const eng = engineRef.current;
-      if (eng.pedalDown === down) return;
-      eng.pedalDown = down;
-      setPedalDown(down);
-      backend.setPedal(down);
-      if (!down) {
-        eng.sustainedPitches.clear();
-      } else {
-        eng.pressedPitches.forEach((p) => eng.sustainedPitches.add(p));
-      }
-      refreshSustainIndicators(down);
+      applyPedalState(engineRef.current, down, getPedalSyncEffects());
     },
-    [refreshSustainIndicators],
+    [getPedalSyncEffects],
+  );
+
+  const handleManualPedal = useCallback(
+    (down: boolean) => {
+      engineRef.current.manualPedalDown = down;
+      setPedal(down);
+    },
+    [setPedal],
   );
 
   const restartSong = useCallback(
     (autoPlay = false) => {
       const eng = engineRef.current;
-      clearAutoTimers();
-      backend.allNotesOff();
-      eng.time = 0;
+      const cueDown =
+        autoPlay && getPedalCueAt(0, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
+      restartPlayback(eng, autoPlay, getResetEffects(), cueDown);
       eng.combo = 0;
-      eng.lastBeatTicked = -1;
-      eng.notes.forEach((n) => {
-        n.hit = false;
-        n.autoPlayed = false;
-        n.holdState = 'idle';
-        n.holdProgress = 0;
-      });
-      eng.activeHoldByLane.clear();
-      eng.activeHoldByPitch.clear();
-      eng.pedalEvents.forEach((p) => {
-        p.fired = false;
-      });
-      eng.playing = autoPlay;
+      prevTimeSecRef.current = -1;
+      prevSeekValRef.current = -1;
       setCombo(0);
       setPlaying(autoPlay);
       if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
       if (seekRef.current) seekRef.current.value = '0';
     },
-    [clearAutoTimers],
+    [getResetEffects],
   );
 
   const loadSongById = useCallback(
     async (id: string, nextLayout: LayoutMode, trackIdx: number | null, autoPlay = false) => {
       try {
         const loaded = await backend.loadSong(id, nextLayout, trackIdx);
-        clearAutoTimers();
-        backend.allNotesOff();
+        const eng = engineRef.current;
+        resetPlaybackState(eng, getResetEffects(), { clearAllNotesHold: true });
 
         const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
           .map((n) => {
@@ -390,7 +440,6 @@ export const App: React.FC = () => {
           runtimeNotes.reduce((m, n) => Math.max(m, n.time + n.dur), 0) + 1.5,
         );
 
-        const eng = engineRef.current;
         eng.notes = runtimeNotes;
         eng.pedalEvents = (loaded.timeline.pedal_events ?? []).map((ev) => ({
           time: PREROLL_SEC + ev.time_ms / 1000,
@@ -409,7 +458,10 @@ export const App: React.FC = () => {
         eng.lastMelodyPitch = null;
         eng.lastSavedProgressPct = 0;
         eng.playing = autoPlay;
+        syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
 
+        prevTimeSecRef.current = -1;
+        prevSeekValRef.current = -1;
         setLoadedSong(loaded);
         setCombo(0);
         setPlaying(autoPlay);
@@ -424,7 +476,7 @@ export const App: React.FC = () => {
         );
       }
     },
-    [clearAutoTimers, showToast],
+    [getPedalSyncEffects, getResetEffects, showToast],
   );
 
   const refreshSongList = useCallback(async (): Promise<SongSummary[]> => {
@@ -482,11 +534,12 @@ export const App: React.FC = () => {
   }, [forgivingWait]);
 
   useEffect(() => {
-    engineRef.current.autoPedal = autoPedal;
-    if (!autoPedal) {
-      setPedal(false);
-    }
-  }, [autoPedal, setPedal]);
+    const eng = engineRef.current;
+    eng.autoPedal = autoPedal;
+    const cueDown =
+      eng.playing && getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
+    syncPedalForPlaybackState(eng, getPedalSyncEffects(), cueDown);
+  }, [autoPedal, getPedalSyncEffects]);
 
   useEffect(() => {
     engineRef.current.metronome = metronome;
@@ -877,7 +930,7 @@ export const App: React.FC = () => {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        setPedal(true);
+        handleManualPedal(true);
         return;
       }
       if (e.code === 'F5') {
@@ -936,7 +989,7 @@ export const App: React.FC = () => {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         e.preventDefault();
-        setPedal(false);
+        handleManualPedal(false);
         return;
       }
       const k = e.key.toLowerCase();
@@ -951,7 +1004,7 @@ export const App: React.FC = () => {
     };
 
     const onBlur = () => {
-      setPedal(false);
+      handleManualPedal(false);
       [...engineRef.current.pressedPitches].forEach((p) => triggerUserRelease(p));
       [...engineRef.current.pressedFlowLanes].forEach((l) => triggerFlowRelease(l));
       getHarmonyController().releaseAll('user');
@@ -967,8 +1020,8 @@ export const App: React.FC = () => {
     };
   }, [
     getHarmonyController,
+    handleManualPedal,
     restartSong,
-    setPedal,
     triggerFlowPress,
     triggerFlowRelease,
     triggerUserPress,
@@ -1002,6 +1055,75 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', resizeCanvas);
     };
   }, [resizeCanvas]);
+
+  const scheduleAutoPlayedNote = useCallback(
+    (n: RuntimeNote, durationSec: number) => {
+      const eng = engineRef.current;
+      n.autoPlayed = true;
+      const visualPitch = effectivePitch(n.pitch, eng.layout);
+      const soundPitch = n.sound_pitch ?? visualPitch;
+      const isAcc = n.role === 'accompaniment';
+      const rawVel = n.velocity > 0 ? n.velocity : isAcc ? 72 : 96;
+      const vel =
+        rawVel <= 1.0 ? Math.round(rawVel * 127) : Math.min(127, Math.max(12, rawVel));
+
+      let melodyPress: SmartHarmonyPressHandle | null = null;
+      if (isAcc) {
+        backend.noteOn(soundPitch, vel, true, n.channel, n.program, n.is_drum);
+      } else {
+        eng.autoPressSeq += 1;
+        melodyPress = playWithSmartHarmony(
+          `auto:${eng.autoPressSeq}`,
+          soundPitch,
+          vel,
+          n.harmony_pitches,
+          'auto',
+        );
+      }
+
+      const flowLane = n.flow_lane ?? 3;
+      const keyEl = !n.is_drum
+        ? eng.layout === 'flow'
+          ? flowElementsRef.current.get(flowLane)
+          : keyElementsRef.current.get(visualPitch)
+        : undefined;
+      if (keyEl && !isAcc) {
+        keyEl.classList.add('pressed');
+        if (eng.layout === 'flow') spawnFlowBeam(flowLane);
+        else spawnBeam(visualPitch);
+      }
+
+      const releaseMs = Math.max(95, (durationSec / eng.speed) * 1000 * 0.94);
+      const timerId = window.setTimeout(() => {
+        eng.autoTimers.delete(timerId);
+        if (isAcc) {
+          backend.noteOff(soundPitch, true, n.channel, n.is_drum);
+        } else {
+          melodyPress?.release();
+        }
+        const stillHeld =
+          eng.layout === 'flow'
+            ? eng.pressedFlowLanes.has(flowLane)
+            : eng.pressedPitches.has(visualPitch);
+        if (keyEl && !isAcc && !stillHeld) {
+          keyEl.classList.remove('pressed');
+        }
+      }, releaseMs);
+      eng.autoTimers.add(timerId);
+    },
+    [playWithSmartHarmony, spawnBeam, spawnFlowBeam],
+  );
+
+  const triggerSpanningDemoNotes = useCallback(
+    (spanningNotes: RuntimeNote[]) => {
+      const eng = engineRef.current;
+      for (const n of spanningNotes) {
+        const remainingDur = Math.max(0.08, n.time + n.dur - eng.time);
+        scheduleAutoPlayedNote(n, remainingDur);
+      }
+    },
+    [scheduleAutoPlayedNote],
+  );
 
   // 60fps Master Animation & Playback Loop
   useEffect(() => {
@@ -1053,56 +1175,7 @@ export const App: React.FC = () => {
               eng.mode === 'demo' ||
               (eng.autoAccomp && n.role === 'accompaniment');
             if (shouldAuto && n.time <= eng.time && n.time >= prevTime - 0.08) {
-              n.autoPlayed = true;
-              const visualPitch = effectivePitch(n.pitch, eng.layout);
-              const soundPitch = n.sound_pitch ?? visualPitch;
-              const isAcc = n.role === 'accompaniment';
-              const rawVel = n.velocity > 0 ? n.velocity : isAcc ? 72 : 96;
-              const vel = rawVel <= 1.0 ? Math.round(rawVel * 127) : Math.min(127, Math.max(12, rawVel));
-
-              let melodyPress: SmartHarmonyPressHandle | null = null;
-              if (isAcc) {
-                backend.noteOn(soundPitch, vel, true, n.channel, n.program, n.is_drum);
-              } else {
-                eng.autoPressSeq += 1;
-                melodyPress = playWithSmartHarmony(
-                  `auto:${eng.autoPressSeq}`,
-                  soundPitch,
-                  vel,
-                  n.harmony_pitches,
-                  'auto',
-                );
-              }
-
-              const flowLane = n.flow_lane ?? 3;
-              const keyEl = !n.is_drum
-                ? eng.layout === 'flow'
-                  ? flowElementsRef.current.get(flowLane)
-                  : keyElementsRef.current.get(visualPitch)
-                : undefined;
-              if (keyEl && !isAcc) {
-                keyEl.classList.add('pressed');
-                if (eng.layout === 'flow') spawnFlowBeam(flowLane);
-                else spawnBeam(visualPitch);
-              }
-
-              const releaseMs = Math.max(95, (n.dur / eng.speed) * 1000 * 0.94);
-              const timerId = window.setTimeout(() => {
-                eng.autoTimers.delete(timerId);
-                if (isAcc) {
-                  backend.noteOff(soundPitch, true, n.channel, n.is_drum);
-                } else {
-                  melodyPress?.release();
-                }
-                const stillHeld =
-                  eng.layout === 'flow'
-                    ? eng.pressedFlowLanes.has(flowLane)
-                    : eng.pressedPitches.has(visualPitch);
-                if (keyEl && !isAcc && !stillHeld) {
-                  keyEl.classList.remove('pressed');
-                }
-              }, releaseMs);
-              eng.autoTimers.add(timerId);
+              scheduleAutoPlayedNote(n, n.dur);
             }
           }
 
@@ -1249,7 +1322,7 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       clearAutoTimers();
     };
-  }, [clearAutoTimers, getWaitingNotes, playWithSmartHarmony, spawnBeam]);
+  }, [clearAutoTimers, getWaitingNotes, scheduleAutoPlayedNote]);
 
   // Derived data for PianoDeck & HUD
   const usedBlackPitches = useMemo(() => {
@@ -1271,10 +1344,16 @@ export const App: React.FC = () => {
 
   // Handlers
   const handleModeChange = (nextMode: PlayMode) => {
+    const eng = engineRef.current;
+    const prevMode = eng.mode;
     setMode(nextMode);
-    engineRef.current.mode = nextMode;
+    eng.mode = nextMode;
     if (nextMode === 'demo') {
       restartSong(true);
+    } else if (prevMode === 'demo') {
+      pausePlayback(eng, getResetEffects());
+      setPlaying(false);
+      syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
     }
   };
 
@@ -1282,28 +1361,35 @@ export const App: React.FC = () => {
     const eng = engineRef.current;
     if (eng.time >= eng.totalTime - 0.1) {
       restartSong(true);
+    } else if (eng.playing) {
+      pausePlayback(eng, getResetEffects());
+      setPlaying(false);
     } else {
-      eng.playing = !eng.playing;
-      setPlaying(eng.playing);
-      if (!eng.playing) {
-        clearAutoTimers();
-        backend.allNotesOff();
-      }
+      const cueDown =
+        getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
+      const spanningNotes = resumePlayback(eng, getPedalSyncEffects(), cueDown);
+      setPlaying(true);
+      triggerSpanningDemoNotes(spanningNotes);
     }
   };
 
   const handleSeek = (ratio: number) => {
     const eng = engineRef.current;
-    clearAutoTimers();
-    backend.allNotesOff();
-    eng.time = Math.max(0, Math.min(1, ratio)) * eng.totalTime;
-    eng.notes.forEach((n) => {
-      n.hit = n.time < eng.time;
-      n.autoPlayed = n.time < eng.time;
-    });
-    eng.pedalEvents.forEach((p) => {
-      p.fired = p.time < eng.time;
-    });
+    const clampedRatio = Math.max(0, Math.min(1, ratio));
+    const targetTime = clampedRatio * eng.totalTime;
+    const cueDown =
+      eng.playing &&
+      getPedalCueAt(targetTime, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
+    const spanningNotes = seekPlayback(eng, targetTime, getResetEffects(), cueDown);
+    prevTimeSecRef.current = -1;
+    prevSeekValRef.current = -1;
+    if (timeCurRef.current) timeCurRef.current.textContent = fmtTime(eng.time);
+    if (seekRef.current) {
+      seekRef.current.value = String(
+        Math.min(1000, Math.max(0, Math.round(clampedRatio * 1000))),
+      );
+    }
+    triggerSpanningDemoNotes(spanningNotes);
   };
 
   const handleAudioSettingsChange = (next: AudioSettings) => {
@@ -1488,7 +1574,7 @@ export const App: React.FC = () => {
             pedalDown={pedalDown}
             pedalCue={pedalCue}
             autoPedal={autoPedal}
-            onPedalChange={setPedal}
+            onPedalChange={handleManualPedal}
             layout={layout}
             audioStatus={audioStatus}
           />
