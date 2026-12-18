@@ -27,6 +27,7 @@ use crate::piano::Piano;
 
 /// Frames per audio buffer we request for low latency (~5.3 ms at 48 kHz).
 const TARGET_BUFFER: u32 = 256;
+const MIDI_KEYS: usize = 16 * 128;
 
 /// Base master gain for the dedicated Concert Grand Piano SoundFont (clean headroom for dynamics).
 const PIANO_BASE_VOLUME: f32 = 1.25;
@@ -316,10 +317,6 @@ enum SynthBackend {
     DualSoundFont {
         piano_synth: Box<rustysynth::Synthesizer>,
         band_synth: Option<Box<rustysynth::Synthesizer>>,
-        piano_l: Vec<f32>,
-        piano_r: Vec<f32>,
-        band_l: Vec<f32>,
-        band_r: Vec<f32>,
     },
     Builtin(Piano),
 }
@@ -569,8 +566,8 @@ impl Engine {
             settings: settings.clone(),
             pedal_down: false,
             band_programs: [-1; 16],
-            active_accomp: Vec::with_capacity(128),
-            deferred_offs: Vec::with_capacity(64),
+            active_accomp: Vec::with_capacity(MIDI_KEYS),
+            deferred_offs: Vec::with_capacity(2 * MIDI_KEYS),
             humanizer: TouchHumanizer::new(),
             clicks: Vec::with_capacity(4),
             hall_reverb: HallReverb::new(sample_rate),
@@ -582,8 +579,8 @@ impl Engine {
 
     fn apply_settings(&mut self, settings: AudioSettings) {
         let mode_changed = self.settings.accomp_mode != settings.accomp_mode;
-        self.settings = settings.clone();
         let master = settings.master_volume.clamp(0.0, 2.0);
+        self.settings = settings;
         match &mut self.backend {
             SynthBackend::DualSoundFont {
                 piano_synth,
@@ -654,6 +651,7 @@ impl Engine {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
+            Msg::NoteOn { pitch: 128.., .. } | Msg::NoteOff { pitch: 128.., .. } => return,
             Msg::NoteOn {
                 pitch,
                 velocity,
@@ -682,6 +680,10 @@ impl Engine {
                         TargetSynth::Band
                     };
                     if ch != 9 {
+                        // Bound overlapping strikes even on a malformed stream with no releases.
+                        if self.active_accomp.len() == MIDI_KEYS {
+                            return;
+                        }
                         self.active_accomp.push((channel, pitch, target, target_prog));
                     }
                     self.deferred_offs
@@ -818,13 +820,8 @@ impl Engine {
                         piano.set_pedal(down);
                     }
                 }
-                if down && !self.deferred_offs.is_empty() {
-                    let pending: Vec<(TargetSynth, i32, u8)> = self
-                        .deferred_offs
-                        .drain(..)
-                        .map(|(t, c, p, _)| (t, c, p))
-                        .collect();
-                    for (t, c, p) in pending {
+                if down {
+                    while let Some((t, c, p, _)) = self.deferred_offs.pop() {
                         self.raw_note_off(t, c, p);
                     }
                 }
@@ -870,21 +867,13 @@ impl Engine {
     }
 
     fn tick_deferred_offs(&mut self, frames: u32) {
-        if self.deferred_offs.is_empty() {
-            return;
-        }
-        let mut due = Vec::new();
-        self.deferred_offs.retain_mut(|(target, ch, pitch, rem)| {
-            if *rem <= frames {
-                due.push((*target, *ch, *pitch));
-                false
+        for i in (0..self.deferred_offs.len()).rev() {
+            if self.deferred_offs[i].3 <= frames {
+                let (target, ch, pitch, _) = self.deferred_offs.swap_remove(i);
+                self.raw_note_off(target, ch, pitch);
             } else {
-                *rem -= frames;
-                true
+                self.deferred_offs[i].3 -= frames;
             }
-        });
-        for (target, ch, pitch) in due {
-            self.raw_note_off(target, ch, pitch);
         }
     }
 
@@ -904,35 +893,32 @@ impl Engine {
         let frames = out.len() / channels;
         self.humanizer.advance(frames as u32);
         self.tick_deferred_offs(frames as u32);
+        for block in out.chunks_mut(TARGET_BUFFER as usize * channels) {
+            self.render_block(block, channels);
+        }
+    }
+
+    fn render_block<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
+        let frames = out.len() / channels;
 
         let wet = self.settings.reverb.clamp(0.0, 1.0);
         match &mut self.backend {
             SynthBackend::DualSoundFont {
                 piano_synth,
                 band_synth,
-                piano_l,
-                piano_r,
-                band_l,
-                band_r,
             } => {
-                piano_l.resize(frames, 0.0);
-                piano_r.resize(frames, 0.0);
-                piano_synth.render(piano_l, piano_r);
-
-                let has_band = if let Some(band) = band_synth {
-                    band_l.resize(frames, 0.0);
-                    band_r.resize(frames, 0.0);
-                    band.render(band_l, band_r);
-                    true
-                } else {
-                    false
-                };
+                // Fixed scratch space, including the first callback and partial final blocks.
+                let [mut piano_l, mut piano_r, mut band_l, mut band_r] = [[0.0; TARGET_BUFFER as usize]; 4];
+                piano_synth.render(&mut piano_l[..frames], &mut piano_r[..frames]);
+                if let Some(band) = band_synth {
+                    band.render(&mut band_l[..frames], &mut band_r[..frames]);
+                }
 
                 let click_gain = self.settings.master_volume.clamp(0.0, 2.0);
                 let has_clicks = !self.clicks.is_empty();
                 for (i, frame) in out.chunks_mut(channels).enumerate() {
-                    let raw_l = piano_l[i] + if has_band { band_l[i] } else { 0.0 };
-                    let raw_r = piano_r[i] + if has_band { band_r[i] } else { 0.0 };
+                    let raw_l = piano_l[i] + band_l[i];
+                    let raw_r = piano_r[i] + band_r[i];
                     let (pl, pr) = self.polish.process(raw_l, raw_r);
                     let (rl, rr) = self.hall_reverb.process_stereo(pl, pr, wet);
                     let click = if has_clicks {
@@ -1018,10 +1004,6 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
                         SynthBackend::DualSoundFont {
                             piano_synth,
                             band_synth,
-                            piano_l: Vec::new(),
-                            piano_r: Vec::new(),
-                            band_l: Vec::new(),
-                            band_r: Vec::new(),
                         },
                         sample_rate,
                     ),
@@ -1044,10 +1026,6 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
                     SynthBackend::DualSoundFont {
                         piano_synth,
                         band_synth,
-                        piano_l: Vec::new(),
-                        piano_r: Vec::new(),
-                        band_l: Vec::new(),
-                        band_r: Vec::new(),
                     },
                     sample_rate,
                 ),
@@ -1063,10 +1041,6 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
                 SynthBackend::DualSoundFont {
                     piano_synth,
                     band_synth: None,
-                    piano_l: Vec::new(),
-                    piano_r: Vec::new(),
-                    band_l: Vec::new(),
-                    band_r: Vec::new(),
                 },
                 sample_rate,
             ),
@@ -1286,5 +1260,50 @@ mod tests {
             engine.render(&mut buf, 2);
         }
         assert!(peak(&buf) < 0.0001);
+    }
+
+    // Count allocations only on this test thread, including implicit Vec growth.
+    struct CountingAllocator;
+    thread_local! {
+        static ALLOCS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    // SAFETY: the counter never allocates, and all requests go to the same system allocator.
+    unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            ALLOCS.with(|count| count.set(count.get().map(|n| n + 1)));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[test]
+    fn render_and_release_paths_do_not_allocate() {
+        let (mut engine, _) = make_engine(44_100);
+        let mut out = [f32::NAN; 2050];
+        let settings = AudioSettings::default();
+        ALLOCS.with(|count| count.set(Some(0)));
+        engine.handle(Msg::UpdateSettings(settings));
+        engine.render(&mut out[..128], 2);
+        engine.handle(accomp_on(60, 16));
+        engine.handle(accomp_off(60));
+        engine.handle(accomp_on(62, 0));
+        engine.handle(accomp_off(62));
+        engine.render(&mut out, 2);
+        engine.tick_deferred_offs(6000);
+        let remaining = engine.deferred_offs.len();
+        engine.handle(Msg::Pedal(true));
+        let allocations = ALLOCS.with(|count| count.take());
+        assert_eq!(allocations, Some(0));
+        assert_eq!(remaining, 1);
+        assert!(engine.deferred_offs.is_empty());
+        assert!(out.iter().all(|s| s.is_finite()));
+        assert!(out[2048..].iter().any(|s| s.abs() > 0.00001));
     }
 }
