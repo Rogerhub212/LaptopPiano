@@ -804,7 +804,7 @@ impl Engine {
                             piano_synth.process_midi_message(ch, 0xB0, 64, val);
                             if let Some(band) = band_synth {
                                 let prog = self.band_programs[ch as usize];
-                                if matches!(prog, -1 | 0 | 4 | 24 | 25 | 27 | 46) {
+                                if !down || matches!(prog, -1 | 0 | 4 | 24 | 25 | 27 | 46) {
                                     band.process_midi_message(ch, 0xB0, 64, val);
                                 }
                             }
@@ -1230,5 +1230,26 @@ mod tests {
         assert_eq!(engine.deferred_offs.len(), 2);
         assert_eq!(engine.deferred_offs[0].0, TargetSynth::Band);
         assert_eq!(engine.deferred_offs[1].0, TargetSynth::Piano);
+    }
+
+
+    #[test]
+    fn pedal_up_releases_organ_loaded_after_pedal_down() {
+        let (mut engine, _) = make_engine(44_100);
+        engine.settings.reverb = 0.0;
+        let mut buf = [0.0f32; 512];
+        let peak = |buf: &[f32]| buf.iter().map(|x| x.abs()).fold(0.0, f32::max);
+        engine.handle(Msg::Pedal(true));
+        engine.handle(accomp_on(60, 16));
+        for _ in 0..40 {
+            engine.render(&mut buf, 2);
+        }
+        assert!(peak(&buf) > 0.01);
+        engine.handle(accomp_off(60));
+        engine.handle(Msg::Pedal(false));
+        for _ in 0..862 {
+            engine.render(&mut buf, 2);
+        }
+        assert!(peak(&buf) < 0.0001);
     }
 }
