@@ -203,6 +203,7 @@ pub fn parse_song(melody: &str, accompaniment: &str, bpm: f32, beats_per_bar: u8
         ticks_per_beat: TICKS_PER_BEAT,
         tempo_map: vec![TempoEvent { tick: 0, us_per_beat }],
         beats_per_bar,
+        beat_denominator: 4,
         pedal_events: Vec::new(),
     })
 }

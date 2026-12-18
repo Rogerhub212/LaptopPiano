@@ -65,6 +65,8 @@ pub struct Score {
     pub tempo_map: Vec<TempoEvent>,
     /// Numerator of time signature (e.g. 4 for 4/4, 3 for 3/4 or 3/8).
     pub beats_per_bar: u8,
+    /// Time signature denominator. MIDI beat positions remain in quarter notes.
+    pub beat_denominator: u8,
     /// Sustain pedal (CC 64) events from the source MIDI.
     pub pedal_events: Vec<PedalEvent>,
 }
@@ -80,6 +82,7 @@ impl Default for Score {
                 us_per_beat: DEFAULT_US_PER_BEAT,
             }],
             beats_per_bar: 4,
+            beat_denominator: 4,
             pedal_events: Vec::new(),
         }
     }
@@ -112,6 +115,17 @@ impl Score {
     }
 
     /// Initial BPM of the score.
+    fn beat_unit(&self) -> f64 {
+        4.0 / f64::from(self.beat_denominator.max(1))
+    }
+
+    fn slots_per_bar(&self) -> usize {
+        match (self.beats_per_bar, self.beat_denominator) {
+            (4, 4) | (6, 8) => 2,
+            _ => 1,
+        }
+    }
+
     fn beat_to_ms(&self, beat: f64) -> f64 {
         self.tick_to_ms((beat * f64::from(self.ticks_per_beat.max(1))).round() as u64)
     }
@@ -521,12 +535,10 @@ fn choose_bass_pitch(bass_pc: u8, prev_bass_p: Option<u8>) -> u8 {
     }
 }
 
-fn is_strong_metric_beat(beat: f64, beats_per_bar: u8) -> bool {
-    let bpb = f64::from(beats_per_bar.max(2));
-    let in_bar = beat.rem_euclid(bpb);
-    let beat1 = in_bar < 0.15 || (bpb - in_bar) < 0.15;
-    let beat3 = beats_per_bar >= 4 && (in_bar - 2.0).abs() < 0.15;
-    beat1 || beat3
+fn is_strong_metric_beat(beat: f64, score: &Score) -> bool {
+    let width = f64::from(score.beats_per_bar.max(2)) / score.slots_per_bar() as f64;
+    let offset = (beat / score.beat_unit()).rem_euclid(width);
+    offset.min(width - offset) < 0.15
 }
 
 /// Estimate a smooth diatonic chord progression per half-bar (4/4) or bar (3/4)
@@ -540,8 +552,8 @@ fn estimate_chord_progression(
 ) -> (Vec<ChordChoice>, f64) {
     let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
     let bpb = score.beats_per_bar.max(2);
-    let bar_beats = f64::from(bpb);
-    let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
+    let bar_beats = f64::from(bpb) * score.beat_unit();
+    let slots_per_bar = score.slots_per_bar();
     let slot_beats = bar_beats / slots_per_bar as f64;
 
     let mel_notes: Vec<&TimelineNote> = notes
@@ -579,32 +591,32 @@ fn estimate_chord_progression(
             let fifth = (tonic + scale[(deg + 4) % 7]) % 12;
             let seventh = (tonic + scale[(deg + 6) % 7]) % 12;
 
-            let mut score = PRIORS[ci];
+            let mut weight = PRIORS[ci];
             if s == 0 && deg == 0 {
-                score += 1.0;
+                weight += 1.0;
             }
             if s + 1 == num_slots && deg == 0 {
-                score += 1.2;
+                weight += 1.2;
             }
             for n in &in_win {
                 let pc = n.sound_pitch % 12;
-                let metric_w = if is_strong_metric_beat(n.beat, bpb) { 1.5 } else { 1.0 };
+                let metric_w = if is_strong_metric_beat(n.beat, score) { 1.5 } else { 1.0 };
                 let dur_w = (n.duration_ms.max(60.0) / 250.0).sqrt().clamp(0.5, 2.2);
                 let w = metric_w * dur_w;
                 if pc == root {
-                    score += 2.4 * w;
+                    weight += 2.4 * w;
                 } else if pc == third {
-                    score += 2.1 * w;
+                    weight += 2.1 * w;
                 } else if pc == fifth {
-                    score += 1.7 * w;
+                    weight += 1.7 * w;
                 } else if pc == seventh && matches!(deg, 1 | 3 | 4 | 5) {
-                    score += 1.1 * w;
+                    weight += 1.1 * w;
                     slot_has_seventh[s][ci] = true;
                 } else {
-                    score -= 0.45 * w;
+                    weight -= 0.45 * w;
                 }
             }
-            emit[s][ci] = score;
+            emit[s][ci] = weight;
         }
     }
 
@@ -777,7 +789,7 @@ fn populate_smart_harmony(
             Some(next_t) => (next_t - (time_ms + duration_ms)) >= 220.0,
         };
 
-        let is_strong_beat = is_strong_metric_beat(beat, score.beats_per_bar);
+        let is_strong_beat = is_strong_metric_beat(beat, score);
         let is_sustained = duration_ms >= 260.0;
 
         // Leave fast passing tones / short off-beat notes clean and unharmonized so the melody breathes!
@@ -936,8 +948,8 @@ fn synthesize_solo_accompaniment(
     }
 
     let bpb = score.beats_per_bar.max(2);
-    let bar_beats = f64::from(bpb);
-    let slots_per_bar = if bpb >= 4 { 2usize } else { 1usize };
+    let bar_beats = f64::from(bpb) * score.beat_unit();
+    let slots_per_bar = score.slots_per_bar();
     let last_beat = melody.last().map(|m| m.0).unwrap_or(0.0);
     let num_bars = ((last_beat / bar_beats).floor() as usize) + 1;
 
@@ -945,7 +957,7 @@ fn synthesize_solo_accompaniment(
     let mut prev_bass_p: Option<u8> = None;
 
     let mut push_note = |t: f64, dur: f64, pitch: u8, vel: u8| {
-        if t > last_beat + 1.0 {
+        if t > last_beat + score.beat_unit() {
             return;
         }
         let time_ms = score.beat_to_ms(t);
@@ -1016,7 +1028,7 @@ fn synthesize_solo_accompaniment(
         let (p1, p5, p10) = build_voicing(ch0, prev_bass_p, bar_min_mel);
         prev_bass_p = Some(p1);
 
-        if bpb >= 4 {
+        if (bpb, score.beat_denominator) == (4, 4) {
             let slot1 = (bar * slots_per_bar + 1).min(chords.len() - 1);
             let ch1 = chords[slot1];
             let chord_changes_midbar = ch1.degree != ch0.degree || ch1.bass_pc != ch0.bass_pc;
@@ -1059,18 +1071,37 @@ fn synthesize_solo_accompaniment(
                 push_note(bar_start + 3.0, 0.8, q5, 46);
                 push_note(bar_start + 3.0, 0.8, q10, 44);
             }
-        } else if bpb == 3 {
+        } else if (bpb, score.beat_denominator) == (3, 4) {
             // 3/4 waltz: expressive 1 - chord - chord (oom-pah-pah)
             push_note(bar_start, 2.6, p1, 66);
             push_note(bar_start + 1.0, 0.85, p5, 48);
             push_note(bar_start + 1.0, 0.85, p10, 46);
             push_note(bar_start + 2.0, 0.8, p5, 42);
             push_note(bar_start + 2.0, 0.8, p10, 40);
-        } else {
+        } else if (bpb, score.beat_denominator) == (2, 4) {
             // 2/4: warm bass + light off-beat open chord
             push_note(bar_start, 1.6, p1, 66);
             push_note(bar_start + 1.0, 0.85, p5, 48);
             push_note(bar_start + 1.0, 0.85, p10, 46);
+        } else {
+            // Play every written beat. In 6/8 each group of three gets its own bass and chord.
+            let unit = score.beat_unit();
+            let group = usize::from(bpb) / slots_per_bar;
+            for slot in 0..slots_per_bar {
+                let (root, fifth, tenth) = if slot == 0 {
+                    (p1, p5, p10)
+                } else {
+                    let chord = chords[(slot0 + slot).min(chords.len() - 1)];
+                    build_voicing(chord, prev_bass_p, bar_min_mel)
+                };
+                prev_bass_p = Some(root);
+                let start = bar_start + (slot * group) as f64 * unit;
+                push_note(start, unit * (group as f64 - 0.2), root, if slot == 0 { 66 } else { 58 });
+                for step in 1..group {
+                    let pitch = if step % 2 == 1 { fifth } else { tenth };
+                    push_note(start + step as f64 * unit, unit * 0.85, pitch, 48);
+                }
+            }
         }
     }
     notes.extend(generated);
@@ -1585,6 +1616,7 @@ mod tests {
                 us_per_beat: 500_000,
             }],
             beats_per_bar: 4,
+            beat_denominator: 4,
             pedal_events: Vec::new(),
         }
     }
@@ -1925,6 +1957,39 @@ mod tests {
             if initial == 500_000 {
                 let bass = mapped.notes.iter().find(|n| n.role == NoteRole::Accompaniment).unwrap();
                 assert_eq!(bass.duration_ms, 1150.0); // 1.5 fast beats + 0.2 slow beats
+            }
+        }
+    }
+
+    #[test]
+    fn midi_meter_drives_accompaniment_and_chord_boundaries() {
+        for (num, power, step, slots) in [(6u8, 3u8, 240u64, 2), (5, 2, 480, 1)] {
+            let notes: Vec<_> = (0..u64::from(num) * 2)
+                .map(|i| n(i * step, (i + 1) * step, 72))
+                .collect();
+            let bytes = write_midi(&notes, 480);
+            let mut smf = midly::Smf::parse(&bytes).unwrap();
+            smf.tracks[0].insert(0, midly::TrackEvent {
+                delta: 0.into(),
+                kind: midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, power, 24, 8)),
+            });
+            let mut encoded = Vec::new();
+            smf.write_std(&mut encoded).unwrap();
+            let input = parse_midi(&encoded).unwrap();
+            assert_eq!((input.beats_per_bar, input.beat_denominator), (num, 1 << power));
+            let mapped = map_timeline(&input, &TimelineOptions::default());
+            let acc: Vec<_> = mapped.notes.iter().filter(|n| n.role == NoteRole::Accompaniment).collect();
+            assert_eq!(acc.len(), notes.len());
+            for (a, n) in acc.iter().zip(notes) {
+                assert_eq!(a.time_ms, input.tick_to_ms(n.start));
+            }
+            assert_eq!(acc[usize::from(num)].velocity, 66);
+            let (chords, _) = estimate_chord_progression(&mapped.notes, 0, false, &input);
+            assert_eq!(chords.len(), slots * 2);
+            if num == 6 {
+                assert!(is_strong_metric_beat(1.5, &input));
+                assert!(!is_strong_metric_beat(2.0, &input));
+                assert_eq!(acc[3].velocity, 58);
             }
         }
     }

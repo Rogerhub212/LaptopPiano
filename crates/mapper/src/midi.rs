@@ -43,6 +43,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
     let mut tempo_map: Vec<TempoEvent> = Vec::new();
     let mut pedal_events: Vec<PedalEvent> = Vec::new();
     let mut beats_per_bar: u8 = 4;
+    let mut beat_denominator = 4;
     let mut found_time_sig = false;
 
     for (index, track) in smf.tracks.iter().enumerate() {
@@ -68,8 +69,9 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
                         us_per_beat: us_val,
                     });
                 }
-                TrackEventKind::Meta(MetaMessage::TimeSignature(num, _den, _, _)) if !found_time_sig => {
-                    if (2..=12).contains(&num) {
+                TrackEventKind::Meta(MetaMessage::TimeSignature(num, power, _, _)) if !found_time_sig => {
+                    if (2..=12).contains(&num) && power <= 7 {
+                        beat_denominator = 1u8 << power;
                         beats_per_bar = num;
                         found_time_sig = true;
                     }
@@ -190,6 +192,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Score, MidiError> {
         ticks_per_beat,
         tempo_map,
         beats_per_bar,
+        beat_denominator,
         pedal_events,
     })
 }
