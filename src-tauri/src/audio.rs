@@ -546,8 +546,8 @@ struct Engine {
     pedal_down: bool,
     /// Current GM program loaded on each MIDI channel 0..16 of `band_synth`.
     band_programs: [i32; 16],
-    /// Tracks whether each accompaniment channel is currently routed to `piano_synth` or `band_synth`.
-    channel_target: [TargetSynth; 16],
+    /// FIFO for overlapping accompaniment notes: original channel, pitch, target and program.
+    active_accomp: Vec<(u8, u8, TargetSynth, i32)>,
     /// Pending deferred `note_off` events for Natural Release Tail: `(target, channel, pitch, frames_left)`.
     deferred_offs: Vec<(TargetSynth, i32, u8, u32)>,
     /// Expressive touch humanizer for live laptop keyboard notes.
@@ -569,7 +569,7 @@ impl Engine {
             settings: settings.clone(),
             pedal_down: false,
             band_programs: [-1; 16],
-            channel_target: [TargetSynth::Piano; 16],
+            active_accomp: Vec::with_capacity(128),
             deferred_offs: Vec::with_capacity(64),
             humanizer: TouchHumanizer::new(),
             clicks: Vec::with_capacity(4),
@@ -681,9 +681,11 @@ impl Engine {
                     } else {
                         TargetSynth::Band
                     };
-                    self.channel_target[ch as usize] = target;
+                    if ch != 9 {
+                        self.active_accomp.push((channel, pitch, target, target_prog));
+                    }
                     self.deferred_offs
-                        .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+                        .retain(|&(t, c, p, _)| (t, c, p) != (target, ch, pitch));
 
                     let vol_scale = if ch == 9 {
                         (self.settings.accomp_volume * 0.82).clamp(0.0, 1.2)
@@ -715,7 +717,6 @@ impl Engine {
                         }
                     }
                 } else {
-                    self.channel_target[0] = TargetSynth::Piano;
                     self.deferred_offs
                         .retain(|(t, ch, p, _)| !(*t == TargetSynth::Piano && *ch == 0 && *p == pitch));
                     let expressive_vel = self
@@ -743,8 +744,18 @@ impl Engine {
                         self.raw_note_off(TargetSynth::Band, 9, pitch);
                         return;
                     }
-                    let target = self.channel_target[ch as usize];
-                    let prog = self.band_programs[ch as usize];
+                    let Some(idx) = self.active_accomp.iter()
+                        .position(|&(c, p, _, _)| (c, p) == (channel, pitch))
+                    else {
+                        return;
+                    };
+                    let (_, _, target, prog) = self.active_accomp.remove(idx);
+                    // RustySynth releases every voice for a channel/key, including a newer strike.
+                    if self.active_accomp.iter().any(|&(c, p, t, _)| {
+                        t == target && p == pitch && Self::resolve_accomp_channel(c, false) == ch
+                    }) {
+                        return;
+                    }
                     let is_sustained_inst =
                         target == TargetSynth::Band && matches!(prog, 16 | 40 | 42 | 48 | 49 | 52 | 56 | 65 | 73 | 88 | 89);
                     let tail_ms = if is_sustained_inst {
@@ -755,11 +766,11 @@ impl Engine {
                     if !self.pedal_down && tail_ms > 0 {
                         let delay_frames = ((u64::from(tail_ms) * u64::from(self.sample_rate)) / 1000).max(1) as u32;
                         self.deferred_offs
-                            .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+                            .retain(|&(t, c, p, _)| (t, c, p) != (target, ch, pitch));
                         self.deferred_offs.push((target, ch, pitch, delay_frames));
                     } else {
                         self.deferred_offs
-                            .retain(|(_, c, p, _)| !(*c == ch && *p == pitch));
+                            .retain(|&(t, c, p, _)| (t, c, p) != (target, ch, pitch));
                         self.raw_note_off(target, ch, pitch);
                     }
                 } else {
@@ -815,6 +826,7 @@ impl Engine {
                 }
             }
             Msg::AllOff => {
+                self.active_accomp.clear();
                 self.deferred_offs.clear();
                 self.pedal_down = false;
                 match &mut self.backend {
@@ -1184,5 +1196,39 @@ mod tests {
             .map(|lr| (lr[0] - lr[1]).abs())
             .sum();
         assert!(diff_lr > 1.0, "expected true stereo soundstage, diff_lr={diff_lr}");
+    }
+
+
+    fn accomp_on(pitch: u8, program: u8) -> Msg {
+        Msg::NoteOn { pitch, velocity: 110, is_accomp: true, channel: 1, program, is_drum: false }
+    }
+
+    fn accomp_off(pitch: u8) -> Msg {
+        Msg::NoteOff { pitch, is_accomp: true, channel: 1, is_drum: false }
+    }
+
+    #[test]
+    fn note_off_follows_original_synth_across_program_and_mode_changes() {
+        let (mut engine, _) = make_engine(44_100);
+        engine.handle(accomp_on(60, 16));
+        engine.handle(accomp_on(64, 0));
+        engine.handle(accomp_off(60));
+        assert_eq!(engine.deferred_offs, [(TargetSynth::Band, 1, 60, 6174)]);
+        engine.handle(accomp_on(60, 0));
+        assert_eq!(engine.deferred_offs.len(), 1);
+        engine.handle(Msg::AllOff);
+        assert!(engine.active_accomp.is_empty());
+
+        engine.handle(accomp_on(60, 16));
+        engine.handle(Msg::UpdateSettings(AudioSettings {
+            accomp_mode: "piano".into(),
+            ..AudioSettings::default()
+        }));
+        engine.handle(accomp_on(60, 16));
+        engine.handle(accomp_off(60));
+        engine.handle(accomp_off(60));
+        assert_eq!(engine.deferred_offs.len(), 2);
+        assert_eq!(engine.deferred_offs[0].0, TargetSynth::Band);
+        assert_eq!(engine.deferred_offs[1].0, TargetSynth::Piano);
     }
 }
