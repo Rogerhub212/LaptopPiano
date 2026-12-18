@@ -226,14 +226,30 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Persist practice progress (`0..=100`) using monotonic high-water mark semantics,
+    /// skipping redundant disk writes when the incoming value does not exceed the stored progress.
     pub fn save_progress(&self, id: &str, progress_pct: u8) -> Result<(), String> {
         self.ensure_writable()?;
-        let clamped = progress_pct.min(100);
+        let incoming = progress_pct.min(100);
         let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = lib
+            .progress
+            .get(id)
+            .copied()
+            .into_iter()
+            .chain(lib.songs.iter().find(|s| s.id == id).map(|s| s.progress_pct))
+            .max()
+            .unwrap_or(0)
+            .min(100);
+        let new_progress = existing.max(incoming);
+        if new_progress <= existing {
+            return Ok(());
+        }
+
         let mut next_lib = lib.clone();
-        next_lib.progress.insert(id.to_string(), clamped);
+        next_lib.progress.insert(id.to_string(), new_progress);
         if let Some(song) = next_lib.songs.iter_mut().find(|s| s.id == id) {
-            song.progress_pct = clamped;
+            song.progress_pct = new_progress;
         }
         self.storage
             .save(&next_lib)
@@ -241,6 +257,23 @@ impl LibraryStore {
         *lib = next_lib;
         Ok(())
     }
+
+    /// Normalize an incoming floating-point progress percentage from IPC (`None`/non-finite ignored).
+    pub fn save_progress_f64(&self, id: &str, progress_pct: Option<f64>) -> Result<(), String> {
+        self.ensure_writable()?;
+        let Some(incoming) = normalize_progress_pct(progress_pct) else {
+            return Ok(());
+        };
+        self.save_progress(id, incoming)
+    }
+}
+
+fn normalize_progress_pct(raw: Option<f64>) -> Option<u8> {
+    let value = raw?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.clamp(0.0, 100.0).round() as u8)
 }
 
 pub struct AppState {
@@ -519,8 +552,8 @@ fn delete_song(state: State<'_, AppState>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_progress(state: State<'_, AppState>, id: String, progress_pct: u8) -> Result<(), String> {
-    state.library.save_progress(&id, progress_pct)
+fn save_progress(state: State<'_, AppState>, id: String, progress_pct: Option<f64>) -> Result<(), String> {
+    state.library.save_progress_f64(&id, progress_pct)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -762,5 +795,78 @@ mod tests {
         assert_eq!(rb.progress_pct, 88);
         assert!(reloaded.load_song(&s1.id, KeyLayout::White21, None).is_ok());
         assert!(reloaded.load_song(&s2.id, KeyLayout::White21, None).is_ok());
+    }
+
+    #[test]
+    fn save_progress_enforces_high_water_mark_and_skips_redundant_writes() {
+        let dir = TempDir::new("progress-hwm");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let song = store
+            .register_midi_bytes(&synthetic_midi(&[60, 64, 67]), "HWM Song".into(), "midi", None)
+            .unwrap();
+
+        store.save_progress(&song.id, 80).unwrap();
+        store.save_progress("builtin:小星星", 80).unwrap();
+
+        // Fail any attempted disk writes to prove equal/lower/non-finite saves are no-ops.
+        store.storage.set_fail_index_replace(true);
+        store.save_progress(&song.id, 80).unwrap();
+        store.save_progress(&song.id, 10).unwrap();
+        store.save_progress_f64(&song.id, Some(10.0)).unwrap();
+        store.save_progress_f64(&song.id, Some(-15.0)).unwrap();
+        store.save_progress_f64(&song.id, Some(f64::NAN)).unwrap();
+        store.save_progress_f64(&song.id, Some(f64::INFINITY)).unwrap();
+        store.save_progress_f64(&song.id, None).unwrap();
+        store.save_progress("builtin:小星星", 10).unwrap();
+
+        // Higher progress must attempt a disk write (and surface the failure without corrupting memory).
+        assert!(store.save_progress(&song.id, 95).is_err());
+        store.storage.set_fail_index_replace(false);
+
+        let mid_list = store.list_songs();
+        assert_eq!(mid_list.iter().find(|s| s.id == song.id).unwrap().progress_pct, 80);
+        assert_eq!(
+            mid_list.iter().find(|s| s.id == "builtin:小星星").unwrap().progress_pct,
+            80
+        );
+
+        // Exceeding 100 clamps to 100 and persists across reload.
+        store.save_progress_f64(&song.id, Some(140.0)).unwrap();
+        store.save_progress("builtin:小星星", 100).unwrap();
+
+        let reloaded = LibraryStore::load_from(Storage::at(dir.path()));
+        let reloaded_list = reloaded.list_songs();
+        assert_eq!(reloaded_list.iter().find(|s| s.id == song.id).unwrap().progress_pct, 100);
+        assert_eq!(
+            reloaded_list.iter().find(|s| s.id == "builtin:小星星").unwrap().progress_pct,
+            100
+        );
+    }
+
+    #[test]
+    fn save_progress_survives_replay_from_zero_after_reload() {
+        let dir = TempDir::new("progress-replay");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let song = store
+            .register_midi_bytes(&synthetic_midi(&[62, 65, 69]), "Replay Song".into(), "midi", None)
+            .unwrap();
+
+        store.save_progress(&song.id, 80).unwrap();
+        store.save_progress("builtin:小星星", 80).unwrap();
+
+        // Simulate restarting and replaying from 0% -> 10%: historical 80% must not be downgraded.
+        let restarted = LibraryStore::load_from(Storage::at(dir.path()));
+        restarted.save_progress(&song.id, 0).unwrap();
+        restarted.save_progress(&song.id, 10).unwrap();
+        restarted.save_progress("builtin:小星星", 0).unwrap();
+        restarted.save_progress("builtin:小星星", 10).unwrap();
+
+        let after = LibraryStore::load_from(Storage::at(dir.path()));
+        let list = after.list_songs();
+        assert_eq!(list.iter().find(|s| s.id == song.id).unwrap().progress_pct, 80);
+        assert_eq!(
+            list.iter().find(|s| s.id == "builtin:小星星").unwrap().progress_pct,
+            80
+        );
     }
 }

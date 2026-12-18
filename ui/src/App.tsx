@@ -61,6 +61,7 @@ import {
   type PlaybackResetEffects,
   type RuntimePedalEvent,
 } from './utils/playbackState';
+import { ProgressTracker } from './utils/progressTracker';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -128,7 +129,6 @@ interface PlaybackEngineState {
   manualPedalDown: boolean;
   beams: BeamEffect[];
   lastBeatTicked: number;
-  lastSavedProgressPct: number;
   autoPressSeq: number;
   autoTimers: Set<number>;
 }
@@ -239,7 +239,6 @@ export const App: React.FC = () => {
     manualPedalDown: false,
     beams: [],
     lastBeatTicked: -1,
-    lastSavedProgressPct: 0,
     autoPressSeq: 0,
     autoTimers: new Set<number>(),
   });
@@ -275,6 +274,26 @@ export const App: React.FC = () => {
       });
     }
     return harmonyRef.current;
+  }, []);
+
+  const songsProgressRef = useRef<Map<string, number>>(new Map());
+  const progressTrackerRef = useRef<ProgressTracker | null>(null);
+  const getProgressTracker = useCallback((): ProgressTracker => {
+    if (!progressTrackerRef.current) {
+      progressTrackerRef.current = new ProgressTracker({
+        saveProgress: (id, pct) => backend.saveProgress(id, pct),
+        onPersisted: (id, pct) => {
+          const nextPct = Math.max(songsProgressRef.current.get(id) ?? 0, pct);
+          songsProgressRef.current.set(id, nextPct);
+          setSongs((prev) =>
+            prev.map((s) =>
+              s.id === id ? { ...s, progress_pct: Math.max(s.progress_pct, nextPct) } : s,
+            ),
+          );
+        },
+      });
+    }
+    return progressTrackerRef.current;
   }, []);
 
   const clearAutoTimers = useCallback(() => {
@@ -456,7 +475,8 @@ export const App: React.FC = () => {
         eng.combo = 0;
         eng.lastBeatTicked = -1;
         eng.lastMelodyPitch = null;
-        eng.lastSavedProgressPct = 0;
+        const existingProgress = songsProgressRef.current.get(loaded.id) ?? 0;
+        getProgressTracker().seedSongProgress(loaded.id, existingProgress);
         eng.playing = autoPlay;
         syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
 
@@ -476,14 +496,27 @@ export const App: React.FC = () => {
         );
       }
     },
-    [getPedalSyncEffects, getResetEffects, showToast],
+    [getPedalSyncEffects, getProgressTracker, getResetEffects, showToast],
   );
 
   const refreshSongList = useCallback(async (): Promise<SongSummary[]> => {
     try {
       const list = await backend.listSongs();
-      setSongs(list);
-      return list;
+      const tracker = getProgressTracker();
+      const nextMap = new Map<string, number>();
+      const mergedList = list.map((song) => {
+        const mergedPct = Math.max(
+          song.progress_pct || 0,
+          tracker.getConfirmedProgress(song.id),
+        );
+        tracker.seedSongProgress(song.id, mergedPct);
+        const confirmed = tracker.getConfirmedProgress(song.id);
+        nextMap.set(song.id, confirmed);
+        return confirmed > song.progress_pct ? { ...song, progress_pct: confirmed } : song;
+      });
+      songsProgressRef.current = nextMap;
+      setSongs(mergedList);
+      return mergedList;
     } catch (err) {
       showToast(
         STRINGS[localeRef.current].toastListFailed(
@@ -493,7 +526,7 @@ export const App: React.FC = () => {
       );
       return [];
     }
-  }, [showToast]);
+  }, [getProgressTracker, showToast]);
 
   // Sync reactive UI toggles into engineRef for zero-overhead 60fps loop reads
   useEffect(() => {
@@ -1179,19 +1212,9 @@ export const App: React.FC = () => {
             }
           }
 
-          // Periodic progress saving (every 10% milestone or end of song)
+          // Periodic progress saving (10% milestones and once at 100% completion)
           if (eng.songId && eng.totalTime > 0 && eng.mode !== 'demo') {
-            const pct = Math.min(100, Math.round((eng.time / eng.totalTime) * 100));
-            if (pct >= eng.lastSavedProgressPct + 10 || pct >= 99) {
-              eng.lastSavedProgressPct = pct;
-              const sid = eng.songId;
-              void backend.saveProgress(sid, pct);
-              setSongs((prev) =>
-                prev.map((s) =>
-                  s.id === sid ? { ...s, progress_pct: Math.max(s.progress_pct, pct) } : s,
-                ),
-              );
-            }
+            getProgressTracker().reportPlaybackTime(eng.songId, eng.time, eng.totalTime);
           }
 
           if (eng.time >= eng.totalTime) {
@@ -1322,7 +1345,7 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       clearAutoTimers();
     };
-  }, [clearAutoTimers, getWaitingNotes, scheduleAutoPlayedNote]);
+  }, [clearAutoTimers, getProgressTracker, getWaitingNotes, scheduleAutoPlayedNote]);
 
   // Derived data for PianoDeck & HUD
   const usedBlackPitches = useMemo(() => {
@@ -1422,6 +1445,8 @@ export const App: React.FC = () => {
   const handleDeleteSong = async (song: SongSummary) => {
     try {
       await backend.deleteSong(song.id);
+      getProgressTracker().forgetSong(song.id);
+      songsProgressRef.current.delete(song.id);
       const list = await refreshSongList();
       if (loadedSong?.id === song.id && list.length > 0) {
         setSelectedTrack(null);

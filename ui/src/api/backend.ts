@@ -11,6 +11,7 @@ import type {
 } from '../types/music';
 import { listMockSongs, loadMockSong, saveMockProgress } from './mockSongs';
 import { WebPianoAudio } from './webAudio';
+import { normalizeProgressPct } from '../utils/progressTracker';
 
 declare global {
   interface Window {
@@ -170,10 +171,12 @@ export const backend = {
   },
 
   async saveProgress(id: string, progressPct: number): Promise<void> {
+    const clamped = normalizeProgressPct(progressPct);
+    if (clamped === null) return;
     if (isTauriRuntime()) {
-      await invoke('save_progress', { id, progressPct });
+      await invoke('save_progress', { id, progressPct: clamped });
     } else {
-      saveMockProgress(id, progressPct);
+      saveMockProgress(id, clamped);
     }
   },
 

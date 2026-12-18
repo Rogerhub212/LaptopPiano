@@ -6,6 +6,7 @@ import type {
   SongSummary,
   TimelineNote,
 } from '../types/music';
+import { normalizeProgressPct } from '../utils/progressTracker';
 
 type RawEvent = [beat: number, durBeat: number, pitch: number, role: NoteRole];
 
@@ -158,6 +159,11 @@ export function loadMockSong(id: string, layout: LayoutMode): LoadedSong {
   };
 }
 
-export function saveMockProgress(id: string, progressPct: number) {
-  mockProgress.set(id, Math.max(mockProgress.get(id) ?? 0, Math.round(progressPct)));
+export function saveMockProgress(id: string, progressPct: number): void {
+  const clamped = normalizeProgressPct(progressPct);
+  if (clamped === null) return;
+  const prev = mockProgress.get(id) ?? 0;
+  if (clamped > prev) {
+    mockProgress.set(id, clamped);
+  }
 }
