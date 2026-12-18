@@ -53,7 +53,7 @@ pub fn decode_file(path: &Path) -> Result<(Vec<f32>, u32), Error> {
         let channels = planes.len().max(1);
         let frames = planes.first().map_or(0, Vec::len);
         for i in 0..frames {
-            mono.push(planes.iter().map(|p| p[i]).sum::<f32>() / channels as f32);
+            mono.push(finite_or_zero(planes.iter().map(|p| p[i]).sum::<f32>() / channels as f32));
         }
     }
     if mono.is_empty() || rate == 0 {
@@ -105,6 +105,10 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     out
 }
 
+fn finite_or_zero(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
 /// Default high-pass cutoff frequency (A0, lowest piano key, 27.5 Hz).
 pub const HPF_CUTOFF_HZ: f32 = 27.5;
 
@@ -114,10 +118,11 @@ pub const HPF_CUTOFF_HZ: f32 = 27.5;
 pub fn high_pass_filter(input: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec<f32> {
     if input.is_empty()
         || sample_rate == 0
+        || !cutoff_hz.is_finite()
         || cutoff_hz <= 0.0
         || f64::from(cutoff_hz) >= f64::from(sample_rate) * 0.5
     {
-        return input.to_vec();
+        return input.iter().copied().map(finite_or_zero).collect();
     }
 
     let w0 = 2.0 * std::f64::consts::PI * f64::from(cutoff_hz) / f64::from(sample_rate);
@@ -137,11 +142,18 @@ pub fn high_pass_filter(input: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec<
     let mut z1 = 0.0f64;
     let mut z2 = 0.0f64;
     for &s in input {
+        if !s.is_finite() {
+            // A bad frame must not poison the recursive state for the rest of the track.
+            z1 = 0.0;
+            z2 = 0.0;
+            out.push(0.0);
+            continue;
+        }
         let x = f64::from(s);
         let y = b0 * x + z1;
         z1 = b1 * x - a1 * y + z2;
         z2 = b2 * x - a2 * y;
-        out.push(y as f32);
+        out.push(finite_or_zero(y as f32));
     }
     out
 }
@@ -164,13 +176,13 @@ pub fn normalize_loudness(input: &[f32]) -> Vec<f32> {
     let mut sum_sq = 0.0f64;
     let mut peak = 0.0f64;
     for &s in input {
-        let v = f64::from(s);
+        let v = f64::from(finite_or_zero(s));
         sum_sq += v * v;
         peak = peak.max(v.abs());
     }
     let rms = (sum_sq / input.len() as f64).sqrt();
     if rms < SILENCE_RMS_FLOOR || peak <= 1e-6 {
-        return input.to_vec();
+        return input.iter().copied().map(finite_or_zero).collect();
     }
 
     let rms_gain = (TARGET_RMS / rms).min(MAX_GAIN);
@@ -178,9 +190,9 @@ pub fn normalize_loudness(input: &[f32]) -> Vec<f32> {
     let gain = rms_gain.min(peak_cap_gain) as f32;
 
     if (gain - 1.0).abs() < 1e-4 {
-        return input.to_vec();
+        return input.iter().copied().map(finite_or_zero).collect();
     }
-    input.iter().map(|&s| s * gain).collect()
+    input.iter().map(|&s| finite_or_zero(s) * gain).collect()
 }
 
 /// Full audio preprocessing pipeline before model inference:
@@ -278,5 +290,19 @@ mod tests {
         let silence: Vec<f32> = sine(440.0, rate, 0.2).into_iter().map(|s| s * 1e-5).collect();
         let norm_silence = normalize_loudness(&silence);
         assert_eq!(norm_silence, silence);
+    }
+
+    #[test]
+    fn invalid_samples_do_not_poison_following_audio() {
+        for rate in [22_050, 44_100, 48_000] {
+            let mut input = sine(440.0, rate, 0.1);
+            input[10..13].copy_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+            let clean = preprocess_audio(&input, rate);
+            assert_eq!(clean.len(), input.len());
+            assert_eq!(&clean[10..13], &[0.0; 3]);
+            assert!(clean.iter().all(|x| x.is_finite() && x.abs() <= 0.9201));
+            assert!(rms(&clean[13..]) > 0.05);
+        }
+        assert_eq!(normalize_loudness(&[f32::NAN, 0.0]), [0.0, 0.0]);
     }
 }
