@@ -567,3 +567,18 @@ test('harmony off and unpressed release leave zero timers and emit no stray note
   assert.equal(clock.getPendingCount(), 0);
   assert.equal(controller.getPendingTimerCount(), 0);
 });
+
+test('shared melody and harmony pitch releases only after its last owner in either order', () => {
+  for (const first of ['A', 'B']) {
+    const { clock, events, controller } = createHarness();
+    controller.press('A', { soundPitch: 60, velocity: 90, harmonyMode: 'soft', harmonyPitches: [64] });
+    clock.advanceBy(80);
+    controller.press('B', { soundPitch: 64, velocity: 90, harmonyMode: 'off' });
+    const offs = () => noteOffs(events).filter(e => e.pitch === 64).length;
+    controller.release(first);
+    assert.equal(offs(), 0);
+    controller.releaseAll();
+    assert.equal(offs(), 1);
+    assert.equal(controller.getActivePressCount(), 0);
+  }
+});

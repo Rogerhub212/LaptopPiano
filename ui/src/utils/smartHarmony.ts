@@ -58,6 +58,8 @@ export class SmartHarmonyController<TTimer = number> {
   private readonly deps: SmartHarmonySchedulerDeps<TTimer>;
   private readonly activePresses = new Map<string, PressInstance<TTimer>>();
   private readonly activeTokens = new Map<string, number>();
+  // Both backends release all melody voices of a pitch on a single NoteOff.
+  private readonly pitchOwners = new Map<number, number>();
   private nextPressId = 0;
 
   constructor(deps: SmartHarmonySchedulerDeps<TTimer>) {
@@ -162,6 +164,7 @@ export class SmartHarmonyController<TTimer = number> {
 
   private emitNoteOn(instance: PressInstance<TTimer>, pitch: number, velocity: number): void {
     instance.startedPitches.push(pitch);
+    this.pitchOwners.set(pitch, (this.pitchOwners.get(pitch) ?? 0) + 1);
     this.deps.noteOn(pitch, velocity);
   }
 
@@ -216,7 +219,13 @@ export class SmartHarmonyController<TTimer = number> {
 
     const started = instance.startedPitches.splice(0, instance.startedPitches.length);
     for (const pitch of started) {
-      this.deps.noteOff(pitch);
+      const owners = this.pitchOwners.get(pitch) ?? 0;
+      if (owners > 1) {
+        this.pitchOwners.set(pitch, owners - 1);
+      } else {
+        this.pitchOwners.delete(pitch);
+        this.deps.noteOff(pitch);
+      }
     }
   }
 }
