@@ -140,6 +140,14 @@ pub fn filter_low_amplitude(events: &[NoteEvent], min_amplitude: f32) -> Vec<Not
 /// semitones above a stronger fundamental starting within `-2..=+4` frames (allowing for
 /// string/resonance harmonics that bloom 1–4 frames after the strike).
 pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
+    suppress_unaccented_harmonics(events, ratio, |_| false)
+}
+
+fn suppress_unaccented_harmonics(
+    events: &[NoteEvent],
+    ratio: f32,
+    has_attack: impl Fn(&NoteEvent) -> bool,
+) -> Vec<NoteEvent> {
     if ratio <= 0.0 || events.len() < 2 {
         return events.to_vec();
     }
@@ -157,7 +165,15 @@ pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
     let mut kept: Vec<NoteEvent> = Vec::with_capacity(events.len());
     for idx in order {
         let cand = events[idx];
+        if has_attack(&cand) {
+            kept.push(cand);
+            continue;
+        }
         let is_harmonic_ghost = kept.iter().any(|fund| {
+            // A high note that outlasts the lower note beyond the onset tolerance is independent.
+            if cand.end > fund.end.saturating_add(4) {
+                return false;
+            }
             let dt = cand.start as isize - fund.start as isize;
             if !(-2..=4).contains(&dt) {
                 return false;
@@ -686,7 +702,7 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
     } else {
         events
     };
-    let mut events = suppress_harmonics(&events, opts.harmonic_suppress);
+    let mut events = suppress_unaccented_harmonics(&events, opts.harmonic_suppress, has_attack);
     events.sort_by_key(|e| (e.start, e.pitch));
     events
 }
@@ -915,5 +931,18 @@ mod tests {
         let act = activations(&[ev(5, 25, 60, 0.9), ev(25, 45, 60, 0.9)]);
         let notes = decode_notes(&act);
         assert_eq!(notes.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(), [(5, 25), (25, 45)]);
+    }
+
+
+    #[test]
+    fn preserve_independent_octaves_and_high_notes_outlasting_the_bass() {
+        let bass = ev(5, 30, 48, 0.90);
+        let high = ev(9, 80, 72, 0.50);
+        assert_eq!(suppress_harmonics(&[bass, high], 0.72), [bass, high]);
+        for pitch in [60, 67, 72] {
+            let act = activations(&[bass, ev(9, 29, pitch, 0.50)]);
+            let notes = decode_notes(&act);
+            assert_eq!(notes.iter().map(|e| e.pitch).collect::<Vec<_>>(), [48, pitch]);
+        }
     }
 }
