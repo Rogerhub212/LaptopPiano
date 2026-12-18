@@ -230,6 +230,8 @@ export function pausePlayback<TTimer = number>(
 ): void {
   state.playing = false;
   resetPlaybackState(state, effects, { clearAllNotesHold: false });
+  // AllOff silenced even the demo voices whose onsets have already fired.
+  if (state.mode === 'demo') applySeekNoteStates(state.notes, state.time, state.mode);
 }
 
 export function resumePlayback(

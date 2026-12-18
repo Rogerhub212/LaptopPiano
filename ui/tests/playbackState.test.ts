@@ -497,3 +497,19 @@ test('seek back to 0 / replay and song switch mid-hold clear hold state, pending
   assert.equal(state.pedalDown, false);
   assert.equal(backend.pedalDown, false);
 });
+
+test('pausing a sounding demo restores only the remaining long voices on each resume', () => {
+  const notes = [
+    makeNote(1, 1, 4, 'melody'),
+    makeNote(2, 1, 3, 'accompaniment'),
+    makeNote(3, 1, 4, 'accompaniment', { is_drum: true }),
+    makeNote(4, 1, 1.02, 'melody'),
+  ];
+  const { state, effects } = createFixture({ mode: 'demo', playing: true, notes });
+  state.time = 2;
+  for (let i = 0; i < 2; i++) {
+    notes.forEach(n => { n.autoPlayed = true; });
+    pausePlayback(state, effects);
+    assert.deepEqual(resumePlayback(state, effects).map(n => n.id), [1, 2]);
+  }
+});
