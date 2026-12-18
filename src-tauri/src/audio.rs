@@ -744,16 +744,20 @@ impl Engine {
                         self.raw_note_off(TargetSynth::Band, 9, pitch);
                         return;
                     }
-                    let Some(idx) = self.active_accomp.iter()
+                    let Some(idx) = self
+                        .active_accomp
+                        .iter()
                         .position(|&(c, p, _, _)| (c, p) == (channel, pitch))
                     else {
                         return;
                     };
                     let (_, _, target, prog) = self.active_accomp.remove(idx);
                     // RustySynth releases every voice for a channel/key, including a newer strike.
-                    if self.active_accomp.iter().any(|&(c, p, t, _)| {
-                        t == target && p == pitch && Self::resolve_accomp_channel(c, false) == ch
-                    }) {
+                    if self
+                        .active_accomp
+                        .iter()
+                        .any(|&(c, p, t, _)| t == target && p == pitch && Self::resolve_accomp_channel(c, false) == ch)
+                    {
                         return;
                     }
                     let is_sustained_inst =
@@ -1198,13 +1202,24 @@ mod tests {
         assert!(diff_lr > 1.0, "expected true stereo soundstage, diff_lr={diff_lr}");
     }
 
-
     fn accomp_on(pitch: u8, program: u8) -> Msg {
-        Msg::NoteOn { pitch, velocity: 110, is_accomp: true, channel: 1, program, is_drum: false }
+        Msg::NoteOn {
+            pitch,
+            velocity: 110,
+            is_accomp: true,
+            channel: 1,
+            program,
+            is_drum: false,
+        }
     }
 
     fn accomp_off(pitch: u8) -> Msg {
-        Msg::NoteOff { pitch, is_accomp: true, channel: 1, is_drum: false }
+        Msg::NoteOff {
+            pitch,
+            is_accomp: true,
+            channel: 1,
+            is_drum: false,
+        }
     }
 
     #[test]
@@ -1213,7 +1228,7 @@ mod tests {
         engine.handle(accomp_on(60, 16));
         engine.handle(accomp_on(64, 0));
         engine.handle(accomp_off(60));
-        assert_eq!(engine.deferred_offs, [(TargetSynth::Band, 1, 60, 6174)]);
+        assert_eq!(engine.deferred_offs, [(TargetSynth::Band, 1, 60, 140 * 44_100 / 1000)]);
         engine.handle(accomp_on(60, 0));
         assert_eq!(engine.deferred_offs.len(), 1);
         engine.handle(Msg::AllOff);
@@ -1230,8 +1245,28 @@ mod tests {
         assert_eq!(engine.deferred_offs.len(), 2);
         assert_eq!(engine.deferred_offs[0].0, TargetSynth::Band);
         assert_eq!(engine.deferred_offs[1].0, TargetSynth::Piano);
-    }
 
+        // Both MIDI channels 0 and 1 map to synth channel 1 for accompaniment.
+        engine.handle(Msg::AllOff);
+        engine.handle(accomp_on(60, 0));
+        engine.handle(Msg::NoteOn {
+            pitch: 60,
+            velocity: 110,
+            is_accomp: true,
+            channel: 0,
+            program: 0,
+            is_drum: false,
+        });
+        engine.handle(accomp_off(60));
+        assert!(engine.deferred_offs.is_empty());
+        engine.handle(Msg::NoteOff {
+            pitch: 60,
+            is_accomp: true,
+            channel: 0,
+            is_drum: false,
+        });
+        assert_eq!(engine.deferred_offs.len(), 1);
+    }
 
     #[test]
     fn pedal_up_releases_organ_loaded_after_pedal_down() {

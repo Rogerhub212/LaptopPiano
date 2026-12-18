@@ -1854,22 +1854,34 @@ mod tests {
         assert_eq!(beat1_acc, vec![60], "wide interval (>10 semitones) should stay Accompaniment");
     }
 
-
     #[test]
     fn white_chord_targets_are_unique_without_changing_sound_or_later_repeats() {
         let input = score(vec![n(0, 480, 60), n(0, 480, 61), n(0, 480, 62)]);
         for layout in [KeyLayout::White21, KeyLayout::Chromatic36, KeyLayout::Flow8] {
-            let mapped = map_timeline(&input, &TimelineOptions { layout, ..Default::default() });
+            let mapped = map_timeline(
+                &input,
+                &TimelineOptions {
+                    layout,
+                    ..Default::default()
+                },
+            );
             let melody: Vec<_> = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).collect();
             assert_eq!(melody.len(), 3);
             let mut keys = Vec::new();
             for n in melody {
-                let key = if layout == KeyLayout::Flow8 { n.flow_lane } else { n.pitch };
+                let key = if layout == KeyLayout::Flow8 {
+                    n.flow_lane
+                } else {
+                    n.pitch
+                };
                 assert!(!keys.contains(&key));
                 keys.push(key);
                 if layout == KeyLayout::White21 {
                     assert!(!is_black(key));
-                    assert_eq!((i32::from(n.sound_pitch) - i32::from(n.original_pitch) - mapped.transpose).rem_euclid(12), 0);
+                    assert_eq!(
+                        (i32::from(n.sound_pitch) - i32::from(n.original_pitch) - mapped.transpose).rem_euclid(12),
+                        0
+                    );
                 } else {
                     assert_eq!(n.sound_pitch, n.original_pitch);
                 }

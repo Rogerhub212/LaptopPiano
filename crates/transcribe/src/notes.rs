@@ -910,9 +910,11 @@ mod tests {
         assert!(m.mean_grid_offset_ms >= 0.0 && m.mean_grid_offset_ms < 20.0, "grid={}", m.mean_grid_offset_ms);
     }
 
-
     fn activations(notes: &[NoteEvent]) -> Activations {
-        let mut act = Activations { note: vec![[0.0; PITCHES]; 100], onset: vec![[0.0; PITCHES]; 100] };
+        let mut act = Activations {
+            note: vec![[0.0; PITCHES]; 100],
+            onset: vec![[0.0; PITCHES]; 100],
+        };
         for e in notes {
             let p = usize::from(e.pitch - MIDI_OFFSET);
             act.onset[e.start][p] = 0.95;
@@ -927,9 +929,11 @@ mod tests {
     fn explicit_repeated_strikes_survive_continuous_energy() {
         let act = activations(&[ev(5, 25, 60, 0.9), ev(25, 45, 60, 0.9)]);
         let notes = decode_notes(&act);
-        assert_eq!(notes.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(), [(5, 25), (25, 45)]);
+        assert_eq!(
+            notes.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(),
+            [(5, 25), (25, 45)]
+        );
     }
-
 
     #[test]
     fn preserve_independent_octaves_and_high_notes_outlasting_the_bass() {
@@ -942,7 +946,6 @@ mod tests {
             assert_eq!(notes.iter().map(|e| e.pitch).collect::<Vec<_>>(), [48, pitch]);
         }
     }
-
 
     #[test]
     fn quantization_uses_nearest_eligible_grid_in_overlap() {
