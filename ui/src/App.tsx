@@ -43,6 +43,12 @@ import {
   laneXAndW,
   type PedalCueState,
 } from './utils/waterfallRenderer';
+import {
+  SmartHarmonyController,
+  flowPressKey,
+  normalPressKey,
+  type SmartHarmonyPressHandle,
+} from './utils/smartHarmony';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -101,8 +107,7 @@ interface PlaybackEngineState {
   combo: number;
   lastMelodyPitch: number | null;
   pressedPitches: Set<number>;
-  pressedPitchHarmonies: Map<number, number[]>;
-  pressedFlowLanes: Map<number, number[]>;
+  pressedFlowLanes: Set<number>;
   activeHoldByLane: Map<number, RuntimeNote>;
   activeHoldByPitch: Map<number, RuntimeNote>;
   flowKeyBindings: string[];
@@ -111,6 +116,7 @@ interface PlaybackEngineState {
   beams: BeamEffect[];
   lastBeatTicked: number;
   lastSavedProgressPct: number;
+  autoPressSeq: number;
   autoTimers: Set<number>;
 }
 
@@ -211,8 +217,7 @@ export const App: React.FC = () => {
     combo: 0,
     lastMelodyPitch: null,
     pressedPitches: new Set<number>(),
-    pressedPitchHarmonies: new Map<number, number[]>(),
-    pressedFlowLanes: new Map<number, number[]>(),
+    pressedFlowLanes: new Set<number>(),
     activeHoldByLane: new Map<number, RuntimeNote>(),
     activeHoldByPitch: new Map<number, RuntimeNote>(),
     flowKeyBindings: loadFlowKeys(),
@@ -221,6 +226,7 @@ export const App: React.FC = () => {
     beams: [],
     lastBeatTicked: -1,
     lastSavedProgressPct: 0,
+    autoPressSeq: 0,
     autoTimers: new Set<number>(),
   });
 
@@ -244,10 +250,24 @@ export const App: React.FC = () => {
     }, 460);
   }, []);
 
+  const harmonyRef = useRef<SmartHarmonyController | null>(null);
+  const getHarmonyController = useCallback((): SmartHarmonyController => {
+    if (!harmonyRef.current) {
+      harmonyRef.current = new SmartHarmonyController({
+        setTimeout: (cb, delayMs) => window.setTimeout(cb, delayMs),
+        clearTimeout: (id) => window.clearTimeout(id),
+        noteOn: (pitch, velocity) => backend.noteOn(pitch, velocity, false, 0, 0, false),
+        noteOff: (pitch) => backend.noteOff(pitch, false, 0, false),
+      });
+    }
+    return harmonyRef.current;
+  }, []);
+
   const clearAutoTimers = useCallback(() => {
     const timers = engineRef.current.autoTimers;
     timers.forEach((id) => window.clearTimeout(id));
     timers.clear();
+    harmonyRef.current?.releaseAll();
   }, []);
 
   const spawnBeam = useCallback((pitch: number) => {
@@ -266,40 +286,23 @@ export const App: React.FC = () => {
 
   /** Trigger a melody note plus optional Smart Harmony voices (soft 3rd/6th or rich + octave). */
   const playWithSmartHarmony = useCallback(
-    (soundPitch: number, velocity: number, harmonyPitches?: number[]): number[] => {
+    (
+      pressKey: string,
+      soundPitch: number,
+      velocity: number,
+      harmonyPitches?: number[],
+      group: 'user' | 'auto' = 'user',
+    ): SmartHarmonyPressHandle => {
       const eng = engineRef.current;
-      const baseVel =
-        velocity <= 1.0 ? Math.round(velocity * 127) : Math.min(127, Math.max(20, Math.round(velocity)));
-      backend.noteOn(soundPitch, baseVel, false, 0, 0, false);
-      const sounded = [soundPitch];
-
-      if (eng.harmonyMode !== 'off' && harmonyPitches && harmonyPitches.length > 0) {
-        const h1 = harmonyPitches[0];
-        if (h1 && h1 !== soundPitch) {
-          sounded.push(h1);
-          const v1 = Math.max(22, Math.round(baseVel * (eng.harmonyMode === 'rich' ? 0.38 : 0.44)));
-          const t1 = window.setTimeout(() => {
-            eng.autoTimers.delete(t1);
-            backend.noteOn(h1, v1, false, 0, 0, false);
-          }, 14);
-          eng.autoTimers.add(t1);
-        }
-        if (eng.harmonyMode === 'rich' && harmonyPitches.length > 1) {
-          const h2 = harmonyPitches[1];
-          if (h2 && h2 !== soundPitch && h2 !== h1) {
-            sounded.push(h2);
-            const v2 = Math.max(24, Math.round(baseVel * 0.45));
-            const t2 = window.setTimeout(() => {
-              eng.autoTimers.delete(t2);
-              backend.noteOn(h2, v2, false, 0, 0, false);
-            }, 26);
-            eng.autoTimers.add(t2);
-          }
-        }
-      }
-      return sounded;
+      return getHarmonyController().press(pressKey, {
+        soundPitch,
+        velocity,
+        harmonyMode: eng.harmonyMode,
+        harmonyPitches,
+        group,
+      });
     },
-    [],
+    [getHarmonyController],
   );
 
   const refreshSustainIndicators = useCallback((down: boolean) => {
@@ -716,23 +719,29 @@ export const App: React.FC = () => {
         }
       }
 
-      const sounded = playWithSmartHarmony(
+      playWithSmartHarmony(
+        normalPressKey(pitch),
         matchedNote?.sound_pitch ?? pitch,
         matchedNote?.velocity ?? 108,
         matchedNote?.harmony_pitches,
+        'user',
       );
-      eng.pressedPitchHarmonies.set(pitch, sounded);
     },
     [getWaitingNotes, playWithSmartHarmony, showJudge, spawnBeam],
   );
 
-  const triggerUserRelease = useCallback(
-    (pitch: number) => {
-      const eng = engineRef.current;
-      eng.pressedPitches.delete(pitch);
-      const heldNote = eng.activeHoldByPitch.get(pitch);
+  const releaseKeyPress = useCallback(
+    (
+      pressKey: string,
+      pressedSet: Set<number>,
+      id: number,
+      heldMap: Map<number, RuntimeNote>,
+      el?: HTMLDivElement,
+    ) => {
+      pressedSet.delete(id);
+      const heldNote = heldMap.get(id);
       if (heldNote) {
-        eng.activeHoldByPitch.delete(pitch);
+        heldMap.delete(id);
         if (heldNote.holdState === 'holding') {
           if ((heldNote.holdProgress ?? 0) < 0.65) {
             heldNote.holdState = 'short';
@@ -743,14 +752,24 @@ export const App: React.FC = () => {
           }
         }
       }
-      const sounded = eng.pressedPitchHarmonies.get(pitch) ?? [pitch];
-      eng.pressedPitchHarmonies.delete(pitch);
-      for (const sp of sounded) {
-        backend.noteOff(sp, false, 0, false);
-      }
-      keyElementsRef.current.get(pitch)?.classList.remove('pressed');
+      getHarmonyController().release(pressKey);
+      el?.classList.remove('pressed');
     },
-    [showJudge],
+    [getHarmonyController, showJudge],
+  );
+
+  const triggerUserRelease = useCallback(
+    (pitch: number) => {
+      const eng = engineRef.current;
+      releaseKeyPress(
+        normalPressKey(pitch),
+        eng.pressedPitches,
+        pitch,
+        eng.activeHoldByPitch,
+        keyElementsRef.current.get(pitch),
+      );
+    },
+    [releaseKeyPress],
   );
 
   /** 8-key Home-Row Flow Mode press: plays 100% authentic original 88-key pitch + Smart Harmony! */
@@ -758,6 +777,7 @@ export const App: React.FC = () => {
     (lane: number) => {
       const eng = engineRef.current;
       if (eng.pressedFlowLanes.has(lane)) return;
+      eng.pressedFlowLanes.add(lane);
       flowElementsRef.current.get(lane)?.classList.add('pressed');
       if (eng.pedalDown) {
         flowElementsRef.current.get(lane)?.classList.add('sustained');
@@ -821,8 +841,7 @@ export const App: React.FC = () => {
       const soundPitch =
         targetNote?.sound_pitch ?? flowFreePitch(lane, eng.scaleTonic, eng.scaleIsMinor);
       const vel = targetNote?.velocity ?? 104;
-      const sounded = playWithSmartHarmony(soundPitch, vel, targetNote?.harmony_pitches);
-      eng.pressedFlowLanes.set(lane, sounded);
+      playWithSmartHarmony(flowPressKey(lane), soundPitch, vel, targetNote?.harmony_pitches, 'user');
     },
     [getWaitingNotes, playWithSmartHarmony, showJudge, spawnFlowBeam],
   );
@@ -830,29 +849,15 @@ export const App: React.FC = () => {
   const triggerFlowRelease = useCallback(
     (lane: number) => {
       const eng = engineRef.current;
-      const heldNote = eng.activeHoldByLane.get(lane);
-      if (heldNote) {
-        eng.activeHoldByLane.delete(lane);
-        if (heldNote.holdState === 'holding') {
-          if ((heldNote.holdProgress ?? 0) < 0.65) {
-            heldNote.holdState = 'short';
-            showJudge(STRINGS[localeRef.current].judgeHoldShort);
-          } else {
-            heldNote.holdState = 'completed';
-            showJudge('PERFECT');
-          }
-        }
-      }
-      const sounded = eng.pressedFlowLanes.get(lane);
-      eng.pressedFlowLanes.delete(lane);
-      if (sounded) {
-        for (const sp of sounded) {
-          backend.noteOff(sp, false, 0, false);
-        }
-      }
-      flowElementsRef.current.get(lane)?.classList.remove('pressed');
+      releaseKeyPress(
+        flowPressKey(lane),
+        eng.pressedFlowLanes,
+        lane,
+        eng.activeHoldByLane,
+        flowElementsRef.current.get(lane),
+      );
     },
-    [showJudge],
+    [releaseKeyPress],
   );
 
   const isFlowLanePressed = useCallback((lane: number) => {
@@ -948,7 +953,8 @@ export const App: React.FC = () => {
     const onBlur = () => {
       setPedal(false);
       [...engineRef.current.pressedPitches].forEach((p) => triggerUserRelease(p));
-      [...engineRef.current.pressedFlowLanes.keys()].forEach((l) => triggerFlowRelease(l));
+      [...engineRef.current.pressedFlowLanes].forEach((l) => triggerFlowRelease(l));
+      getHarmonyController().releaseAll('user');
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -960,6 +966,7 @@ export const App: React.FC = () => {
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    getHarmonyController,
     restartSong,
     setPedal,
     triggerFlowPress,
@@ -1053,11 +1060,18 @@ export const App: React.FC = () => {
               const rawVel = n.velocity > 0 ? n.velocity : isAcc ? 72 : 96;
               const vel = rawVel <= 1.0 ? Math.round(rawVel * 127) : Math.min(127, Math.max(12, rawVel));
 
-              let soundedMelody: number[] = [soundPitch];
+              let melodyPress: SmartHarmonyPressHandle | null = null;
               if (isAcc) {
                 backend.noteOn(soundPitch, vel, true, n.channel, n.program, n.is_drum);
               } else {
-                soundedMelody = playWithSmartHarmony(soundPitch, vel, n.harmony_pitches);
+                eng.autoPressSeq += 1;
+                melodyPress = playWithSmartHarmony(
+                  `auto:${eng.autoPressSeq}`,
+                  soundPitch,
+                  vel,
+                  n.harmony_pitches,
+                  'auto',
+                );
               }
 
               const flowLane = n.flow_lane ?? 3;
@@ -1078,9 +1092,7 @@ export const App: React.FC = () => {
                 if (isAcc) {
                   backend.noteOff(soundPitch, true, n.channel, n.is_drum);
                 } else {
-                  for (const sp of soundedMelody) {
-                    backend.noteOff(sp, false, 0, false);
-                  }
+                  melodyPress?.release();
                 }
                 const stillHeld =
                   eng.layout === 'flow'
@@ -1237,7 +1249,7 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       clearAutoTimers();
     };
-  }, [clearAutoTimers, getWaitingNotes, spawnBeam]);
+  }, [clearAutoTimers, getWaitingNotes, playWithSmartHarmony, spawnBeam]);
 
   // Derived data for PianoDeck & HUD
   const usedBlackPitches = useMemo(() => {
