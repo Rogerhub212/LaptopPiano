@@ -15,10 +15,237 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::audio::{AudioHandle, AudioSettings, Msg};
 use crate::storage::{now_secs, LibraryState, Storage, StoredSong};
 
-pub struct AppState {
-    pub audio: AudioHandle,
+/// Thread-safe library index and MIDI file manager shared by Tauri commands.
+pub struct LibraryStore {
     pub storage: Storage,
     pub library: Mutex<LibraryState>,
+    pub load_error: Option<String>,
+}
+
+impl LibraryStore {
+    pub fn load_from(storage: Storage) -> Self {
+        let (library, load_error) = match storage.load() {
+            Ok(lib) => (lib, None),
+            Err(err) => {
+                eprintln!("[laptoppiano] failed to load library index: {err}");
+                (LibraryState::default(), Some(err.to_string()))
+            }
+        };
+        Self {
+            storage,
+            library: Mutex::new(library),
+            load_error,
+        }
+    }
+
+    fn ensure_writable(&self) -> Result<(), String> {
+        if let Some(err) = &self.load_error {
+            return Err(format!("曲库索引加载失败，已禁止覆盖原文件：{err}"));
+        }
+        Ok(())
+    }
+
+    pub fn list_songs(&self) -> Vec<SongSummary> {
+        let lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity(lib.songs.len() + songs::SONGS.len());
+
+        // User-imported and transcribed songs first (newest first).
+        let mut user_songs: Vec<&StoredSong> = lib.songs.iter().collect();
+        user_songs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        for s in user_songs {
+            let progress_pct = lib.progress.get(&s.id).copied().unwrap_or(s.progress_pct);
+            out.push(SongSummary {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                subtitle: s.subtitle.clone(),
+                source_type: s.source_type.clone(),
+                bpm: s.bpm,
+                beats_per_bar: s.beats_per_bar,
+                progress_pct,
+            });
+        }
+
+        // Built-in public-domain songs.
+        for s in songs::SONGS {
+            let id = format!("builtin:{}", s.title);
+            let progress_pct = lib.progress.get(&id).copied().unwrap_or(0);
+            out.push(SongSummary {
+                id,
+                title: s.title.to_string(),
+                subtitle: s.subtitle.to_string(),
+                source_type: "builtin".to_string(),
+                bpm: s.bpm,
+                beats_per_bar: s.beats_per_bar,
+                progress_pct,
+            });
+        }
+
+        out
+    }
+
+    pub fn load_song(&self, id: &str, layout: KeyLayout, track: Option<usize>) -> Result<LoadedSong, String> {
+        let options = TimelineOptions {
+            layout,
+            tracks: track.map(|t| vec![t]),
+            keep_original_key: true,
+        };
+
+        if let Some(title) = id.strip_prefix("builtin:") {
+            let song = songs::SONGS
+                .iter()
+                .find(|s| s.title == title)
+                .ok_or_else(|| format!("找不到内置曲目：{title}"))?;
+            let score = notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
+                .map_err(|e| format!("解析内置曲目失败：{e}"))?;
+            let timeline = map_timeline(&score, &options);
+            return Ok(LoadedSong {
+                id: id.to_string(),
+                title: song.title.to_string(),
+                subtitle: song.subtitle.to_string(),
+                timeline,
+            });
+        }
+
+        let entry = {
+            let lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+            lib.songs
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+                .ok_or_else(|| format!("曲库中找不到曲目：{id}"))?
+        };
+
+        let bytes = self
+            .storage
+            .read_midi(&entry.file)
+            .map_err(|e| format!("读取 MIDI 文件失败：{e}"))?;
+        let score = parse_midi(&bytes).map_err(|e| format!("解析 MIDI 失败：{e}"))?;
+        let timeline = map_timeline(&score, &options);
+
+        Ok(LoadedSong {
+            id: entry.id,
+            title: entry.title,
+            subtitle: entry.subtitle,
+            timeline,
+        })
+    }
+
+    pub fn register_midi_bytes(
+        &self,
+        bytes: &[u8],
+        title: String,
+        source_type: &str,
+        extra_subtitle: Option<&str>,
+    ) -> Result<SongSummary, String> {
+        self.ensure_writable()?;
+        let score = parse_midi(bytes).map_err(|e| format!("解析 MIDI 失败：{e}"))?;
+        if score.notes.is_empty() {
+            return Err("这个 MIDI 文件里没有音符".to_string());
+        }
+        let file = self
+            .storage
+            .store_midi(bytes)
+            .map_err(|e| format!("保存 MIDI 文件失败：{e}"))?;
+
+        let id = format!("{source_type}:{file}");
+        let bpm = score.initial_bpm().round();
+        let beats_per_bar = score.beats_per_bar;
+        let subtitle = match extra_subtitle {
+            Some(tag) => format!("{tag} · {} BPM · {} 音符", bpm as u32, score.notes.len()),
+            None => format!("MIDI · {} BPM · {} 音符", bpm as u32, score.notes.len()),
+        };
+
+        let stored = StoredSong {
+            id: id.clone(),
+            title,
+            subtitle,
+            source_type: source_type.to_string(),
+            file,
+            bpm,
+            beats_per_bar,
+            progress_pct: 0,
+            created_at: now_secs(),
+        };
+
+        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_lib = lib.clone();
+        let summary = if let Some(existing) = next_lib.songs.iter_mut().find(|s| s.id == id) {
+            existing.title = stored.title;
+            existing.subtitle = stored.subtitle;
+            existing.bpm = stored.bpm;
+            existing.beats_per_bar = stored.beats_per_bar;
+            existing.created_at = stored.created_at;
+            let mut summary = SongSummary::from(&*existing);
+            if let Some(&pct) = next_lib.progress.get(&id) {
+                summary.progress_pct = pct;
+            }
+            summary
+        } else {
+            let summary = SongSummary::from(&stored);
+            next_lib.songs.push(stored);
+            summary
+        };
+        self.storage
+            .save(&next_lib)
+            .map_err(|e| format!("保存曲库索引失败：{e}"))?;
+        *lib = next_lib;
+
+        Ok(summary)
+    }
+
+    pub fn delete_song(&self, id: &str) -> Result<(), String> {
+        if id.starts_with("builtin:") {
+            return Err("内置示范曲目不能删除".to_string());
+        }
+        self.ensure_writable()?;
+        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pos) = lib.songs.iter().position(|s| s.id == id) else {
+            return Err(format!("曲库中找不到曲目：{id}"));
+        };
+        let mut next_lib = lib.clone();
+        let removed = next_lib.songs.remove(pos);
+        next_lib.progress.remove(id);
+        let still_used = next_lib.songs.iter().any(|s| s.file == removed.file);
+
+        // Persist the updated index FIRST before mutating memory or removing MIDI files.
+        self.storage
+            .save(&next_lib)
+            .map_err(|e| format!("保存曲库索引失败：{e}"))?;
+        *lib = next_lib;
+
+        // Only remove the underlying MIDI file if no other entry references it.
+        // Tolerate file deletion errors so an already-saved index remains valid.
+        if !still_used {
+            if let Err(err) = self.storage.delete_midi(&removed.file) {
+                eprintln!(
+                    "[laptoppiano] failed to remove unreferenced MIDI {}: {err}",
+                    removed.file
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save_progress(&self, id: &str, progress_pct: u8) -> Result<(), String> {
+        self.ensure_writable()?;
+        let clamped = progress_pct.min(100);
+        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_lib = lib.clone();
+        next_lib.progress.insert(id.to_string(), clamped);
+        if let Some(song) = next_lib.songs.iter_mut().find(|s| s.id == id) {
+            song.progress_pct = clamped;
+        }
+        self.storage
+            .save(&next_lib)
+            .map_err(|e| format!("保存练习进度失败：{e}"))?;
+        *lib = next_lib;
+        Ok(())
+    }
+}
+
+pub struct AppState {
+    pub audio: AudioHandle,
+    pub library: LibraryStore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,41 +352,7 @@ fn get_audio_status(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 fn list_songs(state: State<'_, AppState>) -> Vec<SongSummary> {
-    let lib = state.library.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out = Vec::with_capacity(lib.songs.len() + songs::SONGS.len());
-
-    // User-imported and transcribed songs first (newest first).
-    let mut user_songs: Vec<&StoredSong> = lib.songs.iter().collect();
-    user_songs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    for s in user_songs {
-        let progress_pct = lib.progress.get(&s.id).copied().unwrap_or(s.progress_pct);
-        out.push(SongSummary {
-            id: s.id.clone(),
-            title: s.title.clone(),
-            subtitle: s.subtitle.clone(),
-            source_type: s.source_type.clone(),
-            bpm: s.bpm,
-            beats_per_bar: s.beats_per_bar,
-            progress_pct,
-        });
-    }
-
-    // Built-in public-domain songs.
-    for s in songs::SONGS {
-        let id = format!("builtin:{}", s.title);
-        let progress_pct = lib.progress.get(&id).copied().unwrap_or(0);
-        out.push(SongSummary {
-            id,
-            title: s.title.to_string(),
-            subtitle: s.subtitle.to_string(),
-            source_type: "builtin".to_string(),
-            bpm: s.bpm,
-            beats_per_bar: s.beats_per_bar,
-            progress_pct,
-        });
-    }
-
-    out
+    state.library.list_songs()
 }
 
 #[tauri::command]
@@ -169,102 +362,7 @@ fn load_song(
     layout: KeyLayout,
     track: Option<usize>,
 ) -> Result<LoadedSong, String> {
-    let options = TimelineOptions {
-        layout,
-        tracks: track.map(|t| vec![t]),
-        keep_original_key: true,
-    };
-
-    if let Some(title) = id.strip_prefix("builtin:") {
-        let song = songs::SONGS
-            .iter()
-            .find(|s| s.title == title)
-            .ok_or_else(|| format!("找不到内置曲目：{title}"))?;
-        let score = notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
-            .map_err(|e| format!("解析内置曲目失败：{e}"))?;
-        let timeline = map_timeline(&score, &options);
-        return Ok(LoadedSong {
-            id,
-            title: song.title.to_string(),
-            subtitle: song.subtitle.to_string(),
-            timeline,
-        });
-    }
-
-    let entry = {
-        let lib = state.library.lock().unwrap_or_else(|e| e.into_inner());
-        lib.songs
-            .iter()
-            .find(|s| s.id == id)
-            .cloned()
-            .ok_or_else(|| format!("曲库中找不到曲目：{id}"))?
-    };
-
-    let bytes = state
-        .storage
-        .read_midi(&entry.file)
-        .map_err(|e| format!("读取 MIDI 文件失败：{e}"))?;
-    let score = parse_midi(&bytes).map_err(|e| format!("解析 MIDI 失败：{e}"))?;
-    let timeline = map_timeline(&score, &options);
-
-    Ok(LoadedSong {
-        id: entry.id,
-        title: entry.title,
-        subtitle: entry.subtitle,
-        timeline,
-    })
-}
-
-fn register_midi_bytes(
-    state: &AppState,
-    bytes: &[u8],
-    title: String,
-    source_type: &str,
-    extra_subtitle: Option<&str>,
-) -> Result<SongSummary, String> {
-    let score = parse_midi(bytes).map_err(|e| format!("解析 MIDI 失败：{e}"))?;
-    if score.notes.is_empty() {
-        return Err("这个 MIDI 文件里没有音符".to_string());
-    }
-    let file = state
-        .storage
-        .store_midi(bytes)
-        .map_err(|e| format!("保存 MIDI 文件失败：{e}"))?;
-
-    let id = format!("{source_type}:{file}");
-    let bpm = score.initial_bpm().round();
-    let beats_per_bar = score.beats_per_bar;
-    let subtitle = match extra_subtitle {
-        Some(tag) => format!("{tag} · {} BPM · {} 音符", bpm as u32, score.notes.len()),
-        None => format!("MIDI · {} BPM · {} 音符", bpm as u32, score.notes.len()),
-    };
-
-    let stored = StoredSong {
-        id: id.clone(),
-        title,
-        subtitle,
-        source_type: source_type.to_string(),
-        file,
-        bpm,
-        beats_per_bar,
-        progress_pct: 0,
-        created_at: now_secs(),
-    };
-    let summary = SongSummary::from(&stored);
-
-    let mut lib = state.library.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = lib.songs.iter_mut().find(|s| s.id == id) {
-        existing.title = stored.title;
-        existing.subtitle = stored.subtitle;
-        existing.bpm = stored.bpm;
-        existing.beats_per_bar = stored.beats_per_bar;
-        existing.created_at = stored.created_at;
-    } else {
-        lib.songs.push(stored);
-    }
-    state.storage.save(&lib).map_err(|e| format!("保存曲库索引失败：{e}"))?;
-
-    Ok(summary)
+    state.library.load_song(&id, layout, track)
 }
 
 #[tauri::command]
@@ -276,7 +374,7 @@ fn import_midi_file(state: State<'_, AppState>, path: String) -> Result<SongSumm
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "未命名 MIDI".to_string());
-    register_midi_bytes(&state, &bytes, title, "midi", None)
+    state.library.register_midi_bytes(&bytes, title, "midi", None)
 }
 
 #[tauri::command]
@@ -322,7 +420,7 @@ fn start_transcription(path: String, preset: String, app: AppHandle) -> Result<(
             match res {
                 Ok(midi_bytes) => {
                     let state = app.state::<AppState>();
-                    match register_midi_bytes(&state, &midi_bytes, title.clone(), "transcribed", Some(preset_label)) {
+                    match state.library.register_midi_bytes(&midi_bytes, title.clone(), "transcribed", Some(preset_label)) {
                         Ok(song) => {
                             let _ = app.emit(
                                 "transcribe-done",
@@ -417,48 +515,21 @@ async fn pick_file_cross_platform(
 
 #[tauri::command]
 fn delete_song(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    if id.starts_with("builtin:") {
-        return Err("内置示范曲目不能删除".to_string());
-    }
-    let mut lib = state.library.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(pos) = lib.songs.iter().position(|s| s.id == id) else {
-        return Err(format!("曲库中找不到曲目：{id}"));
-    };
-    let removed = lib.songs.remove(pos);
-    lib.progress.remove(&id);
-    // Only remove the underlying MIDI file if no other entry references it.
-    let still_used = lib.songs.iter().any(|s| s.file == removed.file);
-    if !still_used {
-        state.storage.delete_midi(&removed.file);
-    }
-    state.storage.save(&lib).map_err(|e| format!("保存曲库索引失败：{e}"))?;
-    Ok(())
+    state.library.delete_song(&id)
 }
 
 #[tauri::command]
 fn save_progress(state: State<'_, AppState>, id: String, progress_pct: u8) -> Result<(), String> {
-    let clamped = progress_pct.min(100);
-    let mut lib = state.library.lock().unwrap_or_else(|e| e.into_inner());
-    lib.progress.insert(id.clone(), clamped);
-    if let Some(song) = lib.songs.iter_mut().find(|s| s.id == id) {
-        song.progress_pct = clamped;
-    }
-    state.storage.save(&lib).map_err(|e| format!("保存练习进度失败：{e}"))?;
-    Ok(())
+    state.library.save_progress(&id, progress_pct)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let audio = AudioHandle::start();
-    let storage = Storage::user();
-    let library = storage.load();
+    let library = LibraryStore::load_from(Storage::user());
 
     tauri::Builder::default()
-        .manage(AppState {
-            audio,
-            storage,
-            library: Mutex::new(library),
-        })
+        .manage(AppState { audio, library })
         .invoke_handler(tauri::generate_handler![
             note_on,
             note_off,
@@ -478,4 +549,218 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running LaptopPiano Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laptoppiano_mapper::{write_midi, Note};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "laptoppiano-lib-test-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn synthetic_midi(pitches: &[u8]) -> Vec<u8> {
+        let notes: Vec<Note> = pitches
+            .iter()
+            .enumerate()
+            .map(|(i, &pitch)| Note {
+                start: (i as u64) * 480,
+                end: (i as u64) * 480 + 360,
+                pitch,
+                track: 0,
+                velocity: 84,
+                channel: 0,
+                program: 0,
+            })
+            .collect();
+        write_midi(&notes, 480)
+    }
+
+    #[test]
+    fn corrupted_index_blocks_save_progress_import_and_delete_from_overwriting() {
+        let dir = TempDir::new("corrupt-guard");
+        let index_path = dir.path().join("library.json");
+        let corrupt = b"{broken json";
+        std::fs::write(&index_path, corrupt).unwrap();
+
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(store.load_error.is_some(), "corrupted index must surface load_error");
+        assert!(!store.list_songs().is_empty(), "builtin songs should remain browsable");
+
+        assert!(store.save_progress("builtin:小星星", 50).is_err());
+        assert!(store
+            .register_midi_bytes(&synthetic_midi(&[60, 64]), "Test".into(), "midi", None)
+            .is_err());
+        assert!(store.delete_song("midi:missing.mid").is_err());
+        assert_eq!(std::fs::read(&index_path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn delete_song_when_index_save_fails_keeps_midi_and_old_index_intact() {
+        let dir = TempDir::new("delete-save-fail");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let midi = synthetic_midi(&[60, 62, 64]);
+        let summary = store
+            .register_midi_bytes(&midi, "Keep Me".into(), "midi", None)
+            .unwrap();
+        store.save_progress(&summary.id, 65).unwrap();
+
+        let stored_file = {
+            let lib = store.library.lock().unwrap();
+            lib.songs[0].file.clone()
+        };
+
+        store.storage.set_fail_index_replace(true);
+        let err = store
+            .delete_song(&summary.id)
+            .expect_err("delete_song must propagate index save failure");
+        assert!(!err.is_empty());
+        store.storage.set_fail_index_replace(false);
+
+        // In-memory state, MIDI file, and on-disk index must all remain intact.
+        assert!(
+            store.list_songs().iter().any(|s| s.id == summary.id && s.progress_pct == 65),
+            "in-memory song list must not drop song when save fails"
+        );
+        assert_eq!(store.storage.read_midi(&stored_file).unwrap(), midi);
+        assert!(store.load_song(&summary.id, KeyLayout::White21, None).is_ok());
+
+        let reloaded = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(reloaded
+            .list_songs()
+            .iter()
+            .any(|s| s.id == summary.id && s.progress_pct == 65));
+        assert!(reloaded.load_song(&summary.id, KeyLayout::White21, None).is_ok());
+    }
+
+    #[test]
+    fn shared_midi_deleted_only_when_last_referencing_song_is_removed() {
+        let dir = TempDir::new("shared-midi");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let midi = synthetic_midi(&[60, 64, 67]);
+
+        let song_midi = store
+            .register_midi_bytes(&midi, "Imported Copy".into(), "midi", None)
+            .unwrap();
+        let song_transcribed = store
+            .register_midi_bytes(&midi, "Transcribed Copy".into(), "transcribed", Some("AI 扒谱"))
+            .unwrap();
+        assert_ne!(song_midi.id, song_transcribed.id);
+
+        let shared_file = {
+            let lib = store.library.lock().unwrap();
+            assert_eq!(lib.songs.len(), 2);
+            assert_eq!(lib.songs[0].file, lib.songs[1].file);
+            lib.songs[0].file.clone()
+        };
+
+        // Deleting first referencing song must keep the shared MIDI file intact.
+        store.delete_song(&song_midi.id).unwrap();
+        assert_eq!(store.storage.read_midi(&shared_file).unwrap(), midi);
+        assert!(store.load_song(&song_transcribed.id, KeyLayout::White21, None).is_ok());
+
+        let after_first = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(!after_first.list_songs().iter().any(|s| s.id == song_midi.id));
+        assert!(after_first.list_songs().iter().any(|s| s.id == song_transcribed.id));
+        assert!(after_first
+            .load_song(&song_transcribed.id, KeyLayout::White21, None)
+            .is_ok());
+
+        // Deleting the last referencing song cleans up the MIDI file.
+        after_first.delete_song(&song_transcribed.id).unwrap();
+        assert!(after_first.storage.read_midi(&shared_file).is_err());
+        let after_last = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(after_last
+            .list_songs()
+            .iter()
+            .all(|s| s.source_type == "builtin"));
+    }
+
+    #[test]
+    fn delete_song_tolerates_midi_cleanup_failure_after_index_saved() {
+        let dir = TempDir::new("cleanup-fail");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let midi = synthetic_midi(&[65, 69, 72]);
+        let song = store
+            .register_midi_bytes(&midi, "Orphan OK".into(), "midi", None)
+            .unwrap();
+        let file = {
+            let lib = store.library.lock().unwrap();
+            lib.songs[0].file.clone()
+        };
+
+        store.storage.set_fail_midi_delete(true);
+        store
+            .delete_song(&song.id)
+            .expect("saved index deletion should succeed even if MIDI file cleanup fails");
+        store.storage.set_fail_midi_delete(false);
+
+        assert!(!store.list_songs().iter().any(|s| s.id == song.id));
+        // Orphaned file still exists on disk, while reloaded index has removed the song cleanly.
+        assert_eq!(store.storage.read_midi(&file).unwrap(), midi);
+        let reloaded = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(reloaded.load_error.is_none());
+        assert!(!reloaded.list_songs().iter().any(|s| s.id == song.id));
+    }
+
+    #[test]
+    fn practice_progress_and_song_list_preserved_after_reload() {
+        let dir = TempDir::new("persist-reload");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+
+        let s1 = store
+            .register_midi_bytes(&synthetic_midi(&[60, 62]), "First Song".into(), "midi", None)
+            .unwrap();
+        let s2 = store
+            .register_midi_bytes(&synthetic_midi(&[64, 67]), "Second Song".into(), "midi", None)
+            .unwrap();
+
+        store.save_progress(&s1.id, 42).unwrap();
+        store.save_progress("builtin:小星星", 88).unwrap();
+
+        let reloaded = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(reloaded.load_error.is_none());
+        let list = reloaded.list_songs();
+
+        let r1 = list.iter().find(|s| s.id == s1.id).expect("first song present");
+        let r2 = list.iter().find(|s| s.id == s2.id).expect("second song present");
+        let rb = list
+            .iter()
+            .find(|s| s.id == "builtin:小星星")
+            .expect("builtin song present");
+
+        assert_eq!(r1.title, "First Song");
+        assert_eq!(r1.progress_pct, 42);
+        assert_eq!(r2.title, "Second Song");
+        assert_eq!(r2.progress_pct, 0);
+        assert_eq!(rb.progress_pct, 88);
+        assert!(reloaded.load_song(&s1.id, KeyLayout::White21, None).is_ok());
+        assert!(reloaded.load_song(&s2.id, KeyLayout::White21, None).is_ok());
+    }
 }
