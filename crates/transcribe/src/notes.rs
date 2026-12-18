@@ -184,6 +184,14 @@ pub fn suppress_harmonics(events: &[NoteEvent], ratio: f32) -> Vec<NoteEvent> {
 /// Merge tiny micro-gaps (`<= max_gap_frames`) between consecutive notes on the same pitch
 /// (common from vibrato or pedal sustain wobble).
 pub fn merge_sustain_retriggers(events: &[NoteEvent], max_gap_frames: usize) -> Vec<NoteEvent> {
+    merge_unaccented_gaps(events, max_gap_frames, |_| false)
+}
+
+fn merge_unaccented_gaps(
+    events: &[NoteEvent],
+    max_gap_frames: usize,
+    has_attack: impl Fn(&NoteEvent) -> bool,
+) -> Vec<NoteEvent> {
     if events.len() < 2 {
         return events.to_vec();
     }
@@ -194,7 +202,7 @@ pub fn merge_sustain_retriggers(events: &[NoteEvent], max_gap_frames: usize) -> 
     let mut merged: Vec<NoteEvent> = Vec::with_capacity(by_pitch.len());
     for ev in by_pitch {
         if let Some(last) = merged.last_mut() {
-            if last.pitch == ev.pitch && ev.start <= last.end.saturating_add(max_gap_frames) {
+            if last.pitch == ev.pitch && ev.start <= last.end.saturating_add(max_gap_frames) && !has_attack(&ev) {
                 let last_len = last.end.saturating_sub(last.start).max(1) as f32;
                 let ev_len = ev.end.saturating_sub(ev.start).max(1) as f32;
                 last.amplitude = (last.amplitude * last_len + ev.amplitude * ev_len) / (last_len + ev_len);
@@ -659,7 +667,14 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
     }
 
     let events = filter_low_amplitude(&events, opts.min_amplitude);
-    let events = merge_sustain_retriggers(&events, opts.max_retrigger_gap);
+    // Only explicit model peaks protect a new strike; inferred energy edges can be sustain gaps.
+    let has_attack = |e: &NoteEvent| {
+        let p = usize::from(e.pitch - MIDI_OFFSET);
+        let t = e.start;
+        let v = act.onset[t][p];
+        t > 0 && t + 1 < n && v >= opts.onset_thresh && v > act.onset[t - 1][p] && v > act.onset[t + 1][p]
+    };
+    let events = merge_unaccented_gaps(&events, opts.max_retrigger_gap, has_attack);
     let events = filter_short_fragments(
         &events,
         opts.min_note_len,
@@ -880,5 +895,25 @@ mod tests {
             m.overtone_coincidence_ratio
         );
         assert!(m.mean_grid_offset_ms >= 0.0 && m.mean_grid_offset_ms < 20.0, "grid={}", m.mean_grid_offset_ms);
+    }
+
+
+    fn activations(notes: &[NoteEvent]) -> Activations {
+        let mut act = Activations { note: vec![[0.0; PITCHES]; 100], onset: vec![[0.0; PITCHES]; 100] };
+        for e in notes {
+            let p = usize::from(e.pitch - MIDI_OFFSET);
+            act.onset[e.start][p] = 0.95;
+            for row in &mut act.note[e.start..e.end] {
+                row[p] = e.amplitude;
+            }
+        }
+        act
+    }
+
+    #[test]
+    fn explicit_repeated_strikes_survive_continuous_energy() {
+        let act = activations(&[ev(5, 25, 60, 0.9), ev(25, 45, 60, 0.9)]);
+        let notes = decode_notes(&act);
+        assert_eq!(notes.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(), [(5, 25), (25, 45)]);
     }
 }
