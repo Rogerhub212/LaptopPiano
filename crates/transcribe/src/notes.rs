@@ -293,9 +293,7 @@ pub fn filter_percussive_bass_blips(events: &[NoteEvent]) -> Vec<NoteEvent> {
 
 /// Softly quantize a raw MIDI start tick toward the nearest 16th-note (or triplet-8th) grid.
 ///
-/// Notes within 35% of a 16th-note grid line are pulled 70% toward the grid, eliminating ~11.6 ms
-/// frame-jitter while preserving expressive micro-timing. Notes further from 16th-note lines that
-/// fall within 20% of a triplet-8th grid line are pulled 70% toward the triplet grid.
+/// Pull 70% toward the closest eligible grid (35% window for sixteenths, 20% for triplets).
 pub fn soft_quantize_tick(raw_tick: f64, ticks_per_beat: u16) -> u64 {
     const SIXTEENTH_WINDOW: f64 = 0.35;
     const TRIPLET_WINDOW: f64 = 0.20;
@@ -308,20 +306,19 @@ pub fn soft_quantize_tick(raw_tick: f64, ticks_per_beat: u16) -> u64 {
     let grid_16 = f64::from(ticks_per_beat) / 4.0;
     let nearest_16 = (raw_tick / grid_16).round() * grid_16;
     let rel_16 = (raw_tick - nearest_16).abs() / grid_16;
-    if rel_16 <= SIXTEENTH_WINDOW {
-        let pulled = raw_tick + PULL_STRENGTH * (nearest_16 - raw_tick);
-        return pulled.max(0.0).round() as u64;
-    }
-
     let grid_t8 = f64::from(ticks_per_beat) / 3.0;
     let nearest_t8 = (raw_tick / grid_t8).round() * grid_t8;
     let rel_t8 = (raw_tick - nearest_t8).abs() / grid_t8;
-    if rel_t8 <= TRIPLET_WINDOW {
-        let pulled = raw_tick + PULL_STRENGTH * (nearest_t8 - raw_tick);
-        return pulled.max(0.0).round() as u64;
-    }
-
-    raw_tick.max(0.0).round() as u64
+    let target = if rel_t8 <= TRIPLET_WINDOW
+        && (rel_16 > SIXTEENTH_WINDOW || (raw_tick - nearest_t8).abs() < (raw_tick - nearest_16).abs())
+    {
+        nearest_t8
+    } else if rel_16 <= SIXTEENTH_WINDOW {
+        nearest_16
+    } else {
+        raw_tick
+    };
+    (raw_tick + PULL_STRENGTH * (target - raw_tick)).round() as u64
 }
 
 /// Diagnostic quality metrics for a set of transcribed [`NoteEvent`]s.
@@ -944,5 +941,16 @@ mod tests {
             let notes = decode_notes(&act);
             assert_eq!(notes.iter().map(|e| e.pitch).collect::<Vec<_>>(), [48, pitch]);
         }
+    }
+
+
+    #[test]
+    fn quantization_uses_nearest_eligible_grid_in_overlap() {
+        for tick in [120, 160, 240, 320, 360, 640, 800] {
+            assert_eq!(soft_quantize_tick(tick as f64, 480), tick);
+        }
+        assert_eq!(soft_quantize_tick(162.0, 480), 161);
+        assert_eq!(soft_quantize_tick(163.0, 480), 161);
+        assert_eq!(soft_quantize_tick(318.0, 480), 319);
     }
 }
