@@ -6,6 +6,10 @@ export interface ProgressTrackerOptions {
 
 interface SongProgressEntry {
   confirmedPct: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  failures: number;
+  retryAfter: number;
+  failedPct: number;
   queuedPct: number | null;
   inFlightPct: number | null;
   inFlightPromise: Promise<void> | null;
@@ -60,7 +64,13 @@ export class ProgressTracker {
   }
 
   forgetSong(songId: string): void {
+    const entry = this.entries.get(songId);
+    if (entry?.retryTimer != null) clearTimeout(entry.retryTimer);
     this.entries.delete(songId);
+  }
+
+  dispose(): void {
+    for (const id of this.entries.keys()) this.forgetSong(id);
   }
 
   reportPlaybackTime(songId: string, timeSec: number, totalTimeSec: number): boolean {
@@ -76,6 +86,10 @@ export class ProgressTracker {
     if (targetBucket < 10) return false;
 
     const entry = this.getOrCreateEntry(songId);
+    if (entry.retryTimer !== null || Date.now() < entry.retryAfter) {
+      entry.failedPct = Math.max(entry.failedPct, pct);
+      return false;
+    }
     const baselinePct = Math.max(
       entry.confirmedPct,
       entry.inFlightPct ?? 0,
@@ -91,7 +105,7 @@ export class ProgressTracker {
       return true;
     }
 
-    this.startSave(songId, entry, pct);
+    this.startSave(songId, entry, Math.max(entry.failedPct, pct));
     return true;
   }
 
@@ -112,6 +126,10 @@ export class ProgressTracker {
     if (!entry) {
       entry = {
         confirmedPct: 0,
+        retryTimer: null,
+        failures: 0,
+        retryAfter: 0,
+        failedPct: 0,
         queuedPct: null,
         inFlightPct: null,
         inFlightPromise: null,
@@ -130,13 +148,29 @@ export class ProgressTracker {
         try {
           await this.options.saveProgress(songId, currentPct);
           if (this.entries.get(songId) !== entry) return;
+          entry.failures = entry.retryAfter = entry.failedPct = 0;
           if (currentPct > entry.confirmedPct) {
             entry.confirmedPct = currentPct;
             this.options.onPersisted?.(songId, currentPct);
           }
         } catch (err) {
           if (this.entries.get(songId) !== entry) return;
-          this.options.onError?.(songId, currentPct, err);
+          entry.failedPct = Math.max(currentPct, entry.queuedPct ?? 0);
+          entry.queuedPct = null;
+          entry.failures++;
+          if (entry.failures === 1) this.options.onError?.(songId, currentPct, err);
+          // Retry even when the playback loop has stopped at 100%. Bound background work.
+          if (entry.failures <= 3) {
+            entry.retryTimer = setTimeout(() => {
+              entry.retryTimer = null;
+              if (this.entries.get(songId) === entry && entry.failedPct > entry.confirmedPct) {
+                this.startSave(songId, entry, entry.failedPct);
+              }
+            }, 1000 * 2 ** (entry.failures - 1));
+          } else {
+            entry.retryAfter = Date.now() + 30_000;
+          }
+          break;
         }
 
         const queued = entry.queuedPct;

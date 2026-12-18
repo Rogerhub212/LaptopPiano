@@ -170,6 +170,7 @@ export interface Strings {
   dropTitle: string;
   dropDesc: string;
   unknownError: string;
+  toastProgressFailed: string;
   toastLoadFailed: (msg: string) => string;
   toastListFailed: (msg: string) => string;
   toastImportedMidi: (title: string) => string;
@@ -328,6 +329,7 @@ export const STRINGS: Record<Locale, Strings> = {
     dropTitle: '松开即可导入曲目',
     dropDesc: '支持 .mid / .midi 乐谱，或 .mp3 / .wav / .flac 音频 AI 扒谱',
     unknownError: '未知错误',
+    toastProgressFailed: '练习进度未保存，将自动重试。',
     toastLoadFailed: (msg) => `加载曲目失败：${msg}`,
     toastListFailed: (msg) => `读取曲库失败：${msg}`,
     toastImportedMidi: (title) => `已导入 MIDI：${title}`,
@@ -485,6 +487,7 @@ export const STRINGS: Record<Locale, Strings> = {
     dropTitle: 'Drop to Import',
     dropDesc: 'Supports .mid / .midi scores, or .mp3 / .wav / .flac audio for AI transcription',
     unknownError: 'Unknown error',
+    toastProgressFailed: 'Progress could not be saved. Retrying automatically.',
     toastLoadFailed: (msg) => `Failed to load song: ${msg}`,
     toastListFailed: (msg) => `Failed to load library: ${msg}`,
     toastImportedMidi: (title) => `Imported MIDI: ${title}`,

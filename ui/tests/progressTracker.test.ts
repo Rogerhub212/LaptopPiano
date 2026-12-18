@@ -189,51 +189,54 @@ test('deduplicates in-flight requests per song and coalesces higher targets sequ
   assert.equal(maxConcurrent, 2); // at most 1 per song (s1 and s2)
 });
 
-test('simulated save failure followed by recovery retries and persists final progress', async () => {
-  let shouldFail = true;
-  const attempts: Array<{ pct: number; ok: boolean }> = [];
+test('failure coalesces 60 frames and retries completion after playback stops', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const attempts: number[] = [];
   const errors: number[] = [];
-
   const tracker = new ProgressTracker({
-    saveProgress: async (_id, pct) => {
-      if (shouldFail) {
-        attempts.push({ pct, ok: false });
-        throw new Error('disk write failed');
-      }
-      attempts.push({ pct, ok: true });
+    saveProgress: async (_, pct) => {
+      attempts.push(pct);
+      if (attempts.length < 3) throw new Error('disk');
     },
-    onError: (_id, pct) => {
-      errors.push(pct);
-    },
+    onError: (_, pct) => errors.push(pct),
   });
-
-  // 12% fails -> confirmed remains 0
-  tracker.reportProgress('twinkle', 12);
-  await tracker.waitForIdle('twinkle');
-  assert.equal(tracker.getConfirmedProgress('twinkle'), 0);
+  for (let i = 0; i < 60; i++) {
+    tracker.reportProgress('song', 12);
+    await tracker.waitForIdle();
+    t.mock.timers.tick(16);
+  }
+  assert.deepEqual(attempts, [12]);
+  tracker.reportProgress('song', 100);
+  t.mock.timers.tick(40);
+  await tracker.waitForIdle();
+  assert.equal(tracker.getConfirmedProgress('song'), 0);
+  t.mock.timers.tick(2000);
+  await tracker.waitForIdle();
+  assert.deepEqual(attempts, [12, 100, 100]);
   assert.deepEqual(errors, [12]);
-
-  // Still failing at 15% and 100% -> confirmed still 0
-  tracker.reportProgress('twinkle', 15);
-  await tracker.waitForIdle('twinkle');
-  tracker.reportProgress('twinkle', 100);
-  await tracker.waitForIdle('twinkle');
-  assert.equal(tracker.getConfirmedProgress('twinkle'), 0);
-
-  // Disk recovers -> subsequent completion tick retries and persists 100%
-  shouldFail = false;
-  tracker.reportProgress('twinkle', 100);
-  await tracker.waitForIdle('twinkle');
-  assert.equal(tracker.getConfirmedProgress('twinkle'), 100);
-  assert.deepEqual(attempts, [
-    { pct: 12, ok: false },
-    { pct: 15, ok: false },
-    { pct: 100, ok: false },
-    { pct: 100, ok: true },
-  ]);
+  assert.equal(tracker.getConfirmedProgress('song'), 100);
 });
 
-test('in-flight failure flushes higher queued target and non-finite inputs are ignored', async () => {
+test('persistent failure has bounded retries and deleting a song cancels pending work', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const attempts: string[] = [];
+  const tracker = new ProgressTracker({
+    saveProgress: async id => { attempts.push(id); throw new Error('disk'); },
+  });
+  tracker.reportProgress('gone', 40);
+  tracker.reportProgress('keep', 80);
+  await tracker.waitForIdle();
+  tracker.forgetSong('gone');
+  for (const ms of [1000, 2000, 4000, 5000]) {
+    t.mock.timers.tick(ms);
+    await tracker.waitForIdle();
+  }
+  tracker.reportProgress('keep', 90);
+  assert.deepEqual(attempts, ['gone', 'keep', 'keep', 'keep', 'keep']);
+});
+
+test('in-flight failure retries higher queued target and non-finite inputs are ignored', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = createDeferred();
   let callIdx = 0;
   const recorded: number[] = [];
@@ -253,6 +256,8 @@ test('in-flight failure flushes higher queued target and non-finite inputs are i
   first.reject(new Error('transient io error'));
   await tracker.waitForIdle('song');
 
+  t.mock.timers.tick(1000);
+  await tracker.waitForIdle();
   assert.deepEqual(recorded, [12, 45]);
   assert.equal(tracker.getConfirmedProgress('song'), 45);
 

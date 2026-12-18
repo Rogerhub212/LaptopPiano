@@ -284,6 +284,7 @@ export const App: React.FC = () => {
     if (!progressTrackerRef.current) {
       progressTrackerRef.current = new ProgressTracker({
         saveProgress: (id, pct) => backend.saveProgress(id, pct),
+        onError: () => showToast(STRINGS[localeRef.current].toastProgressFailed, true),
         onPersisted: (id, pct) => {
           const nextPct = Math.max(songsProgressRef.current.get(id) ?? 0, pct);
           songsProgressRef.current.set(id, nextPct);
@@ -296,7 +297,7 @@ export const App: React.FC = () => {
       });
     }
     return progressTrackerRef.current;
-  }, []);
+  }, [showToast]);
 
   const metronomeCursorRef = useRef<MetronomeCursor | null>(null);
   const getMetronomeCursor = useCallback((): MetronomeCursor => {
@@ -677,6 +678,7 @@ export const App: React.FC = () => {
     })();
     return () => {
       songSwitchRef.current?.invalidate();
+      progressTrackerRef.current?.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
