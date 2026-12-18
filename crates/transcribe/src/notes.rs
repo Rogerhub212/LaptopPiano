@@ -46,7 +46,10 @@ impl TranscribePreset {
 pub struct DecodeOptions {
     pub onset_thresh: f32,
     pub frame_thresh: f32,
+    /// Inclusive minimum duration, in frames, for a clear model onset.
     pub min_note_len: usize,
+    /// More conservative duration floor for energy-only detections.
+    pub min_inferred_len: usize,
     pub min_amplitude: f32,
     /// If `> 0.0`, suppress notes at +12 (octave), +19 (12th), or +24 (double octave) semitones
     /// starting within `-2..=+4` frames of a stronger fundamental when
@@ -69,7 +72,8 @@ impl DecodeOptions {
             TranscribePreset::SoloPiano => Self {
                 onset_thresh: 0.50,
                 frame_thresh: 0.30,
-                min_note_len: 11,
+                min_note_len: 12,
+                min_inferred_len: 12,
                 min_amplitude: 0.28,
                 harmonic_suppress: 0.72,
                 use_melodia_trick: true,
@@ -81,7 +85,8 @@ impl DecodeOptions {
             TranscribePreset::Vocals => Self {
                 onset_thresh: 0.52,
                 frame_thresh: 0.35,
-                min_note_len: 13,
+                min_note_len: 5,
+                min_inferred_len: 14,
                 min_amplitude: 0.38,
                 harmonic_suppress: 0.85,
                 use_melodia_trick: true,
@@ -93,7 +98,8 @@ impl DecodeOptions {
             TranscribePreset::FullMix => Self {
                 onset_thresh: 0.62,
                 frame_thresh: 0.38,
-                min_note_len: 12,
+                min_note_len: 5,
+                min_inferred_len: 13,
                 min_amplitude: 0.42,
                 harmonic_suppress: 0.82,
                 use_melodia_trick: false,
@@ -233,6 +239,10 @@ fn merge_unaccented_gaps(
     merged
 }
 
+fn weak_fragment(duration: usize, amplitude: f32, max_frames: usize, threshold: f32) -> bool {
+    duration < max_frames && amplitude < threshold
+}
+
 /// Remove ultra-short ghost fragments: any note shorter than `min_len_frames`, or shorter than
 /// `short_ghost_frames` (e.g. ~70 ms = 6 frames) when its amplitude is below `low_amp_thresh`.
 pub fn filter_short_fragments(
@@ -246,13 +256,7 @@ pub fn filter_short_fragments(
         .copied()
         .filter(|e| {
             let dur = e.end.saturating_sub(e.start);
-            if dur < min_len_frames {
-                return false;
-            }
-            if short_ghost_frames > 0 && dur < short_ghost_frames && e.amplitude < low_amp_thresh {
-                return false;
-            }
-            true
+            dur >= min_len_frames && !weak_fragment(dur, e.amplitude, short_ghost_frames, low_amp_thresh)
         })
         .collect()
 }
@@ -579,6 +583,12 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
         return Vec::new();
     }
     let onsets = inferred_onsets(act);
+    // Only explicit model peaks qualify for the shorter duration floor.
+    let explicit_peak = |t: usize, p: usize| {
+        let v = act.onset[t][p];
+        t > 0 && t + 1 < n && v >= opts.onset_thresh && v > act.onset[t - 1][p] && v > act.onset[t + 1][p]
+    };
+    let inferred_min = opts.min_inferred_len.max(opts.min_note_len);
 
     // Strict local maxima over time (scipy.signal.argrelmax, axis 0) above the onset threshold,
     // visited latest first and, within a frame, highest pitch first.
@@ -610,7 +620,19 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
             i += 1;
         }
         i -= k;
-        if i - start <= opts.min_note_len {
+        let min_len = if explicit_peak(start, p) {
+            opts.min_note_len
+        } else {
+            inferred_min
+        };
+        if i - start < min_len {
+            continue;
+        }
+        // Peaks run backwards. A rejected short peak must not erase a held note's tail.
+        let amplitude = mean(&act.note, start, i, p);
+        if amplitude < opts.min_amplitude
+            || weak_fragment(i - start, amplitude, opts.short_ghost_max_frames, opts.short_ghost_amp_thresh)
+        {
             continue;
         }
         for t in start..i {
@@ -620,7 +642,7 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
             start,
             end: i,
             pitch: p as u8 + MIDI_OFFSET,
-            amplitude: mean(&act.note, start, i, p),
+            amplitude,
         });
     }
 
@@ -667,7 +689,7 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
             }
             let start = (i + 1 + k as isize).max(0) as usize;
 
-            if end <= start || end - start <= opts.min_note_len {
+            if end <= start || end - start < inferred_min {
                 continue;
             }
             events.push(NoteEvent {
@@ -680,13 +702,7 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
     }
 
     let events = filter_low_amplitude(&events, opts.min_amplitude);
-    // Only explicit model peaks protect a new strike; inferred energy edges can be sustain gaps.
-    let has_attack = |e: &NoteEvent| {
-        let p = usize::from(e.pitch - MIDI_OFFSET);
-        let t = e.start;
-        let v = act.onset[t][p];
-        t > 0 && t + 1 < n && v >= opts.onset_thresh && v > act.onset[t - 1][p] && v > act.onset[t + 1][p]
-    };
+    let has_attack = |e: &NoteEvent| explicit_peak(e.start, usize::from(e.pitch - MIDI_OFFSET));
     let events = merge_unaccented_gaps(&events, opts.max_retrigger_gap, has_attack);
     let events = filter_short_fragments(
         &events,
@@ -955,5 +971,44 @@ mod tests {
         assert_eq!(soft_quantize_tick(162.0, 480), 161);
         assert_eq!(soft_quantize_tick(163.0, 480), 161);
         assert_eq!(soft_quantize_tick(318.0, 480), 319);
+    }
+
+    #[test]
+    fn mixed_presets_decide_short_notes_by_attack_amplitude_and_bass_context() {
+        let mut act = activations(&[
+            ev(5, 10, 60, 0.80),   // clear five-frame strike
+            ev(15, 20, 62, 0.45),  // weak fragment above both amplitude floors
+            ev(25, 30, 64, 0.80),  // inferred edge, no explicit attack
+            ev(35, 43, 30, 0.80),  // isolated low blip
+            ev(55, 63, 32, 0.80),  // short bass in a line
+            ev(65, 82, 35, 0.80),
+            ev(85, 89, 67, 0.90),  // below the hard floor
+        ]);
+        act.onset[25][usize::from(64 - MIDI_OFFSET)] = 0.0;
+        for preset in [TranscribePreset::Vocals, TranscribePreset::FullMix] {
+            let mut opts = DecodeOptions::from_preset(preset);
+            let pitches = |opts: &DecodeOptions| {
+                decode_notes_with_options(&act, opts)
+                    .iter()
+                    .map(|n| n.pitch)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(pitches(&opts), [60, 32, 35]);
+            opts.short_ghost_max_frames = 0;
+            assert_eq!(pitches(&opts), [60, 62, 32, 35]);
+            opts.filter_low_bass_blips = false;
+            assert_eq!(pitches(&opts), [60, 62, 30, 32, 35]);
+        }
+        assert_eq!(decode_notes(&act).iter().map(|n| n.pitch).collect::<Vec<_>>(), [35]);
+    }
+
+    #[test]
+    fn rejected_fragment_does_not_shorten_a_held_note() {
+        let act = activations(&[ev(5, 20, 60, 0.8), ev(20, 25, 60, 0.45)]);
+        for preset in [TranscribePreset::Vocals, TranscribePreset::FullMix] {
+            let notes = decode_notes_with_options(&act, &DecodeOptions::from_preset(preset));
+            assert_eq!(notes.len(), 1);
+            assert_eq!((notes[0].start, notes[0].end), (5, 25));
+        }
     }
 }
