@@ -63,6 +63,7 @@ import {
 } from './utils/playbackState';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
+import { SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
@@ -451,77 +452,117 @@ export const App: React.FC = () => {
     [getResetEffects],
   );
 
+  const activeSongIdRef = useRef<string | null>(null);
+  const requestedSongIdRef = useRef<string | null>(null);
+  const requestedTrackRef = useRef<number | null>(null);
+  const applyLoadedSongRef = useRef<(loaded: LoadedSong, req: SongLoadRequest) => void>(() => {});
+  const onLoadErrorRef = useRef<(err: unknown, req: SongLoadRequest) => void>(() => {});
+
+  applyLoadedSongRef.current = (loaded: LoadedSong, req: SongLoadRequest) => {
+    const eng = engineRef.current;
+    resetPlaybackState(eng, getResetEffects(), { clearAllNotesHold: true });
+
+    const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
+      .map((n) => {
+        const dur = Math.max(0.08, n.duration_ms / 1000);
+        return {
+          ...n,
+          time: PREROLL_SEC + n.time_ms / 1000,
+          dur,
+          isHold: n.role === 'melody' && !n.is_drum && dur >= HOLD_MIN_DUR_SEC,
+          hit: false,
+          autoPlayed: false,
+          holdState: 'idle' as const,
+          holdProgress: 0,
+        };
+      })
+      .sort((a, b) => a.time - b.time || a.pitch - b.pitch);
+
+    const totalSec = Math.max(
+      PREROLL_SEC + loaded.timeline.total_ms / 1000,
+      runtimeNotes.reduce((m, n) => Math.max(m, n.time + n.dur), 0) + 1.5,
+    );
+
+    eng.notes = runtimeNotes;
+    eng.pedalEvents = (loaded.timeline.pedal_events ?? []).map((ev) => ({
+      time: PREROLL_SEC + ev.time_ms / 1000,
+      down: ev.down,
+      fired: false,
+    }));
+    eng.totalTime = totalSec;
+    eng.bpm = loaded.timeline.bpm || 90;
+    eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
+    getMetronomeCursor().setEvents(
+      loaded.timeline.beat_events,
+      { bpm: eng.bpm, beatsPerBar: eng.beatsPerBar },
+      PREROLL_SEC,
+    );
+    eng.scaleTonic = loaded.timeline.scale_tonic ?? 0;
+    eng.scaleIsMinor = loaded.timeline.scale_is_minor ?? false;
+    eng.songId = loaded.id;
+    eng.layout = req.layout;
+    eng.time = 0;
+    eng.combo = 0;
+    eng.lastBeatTicked = -1;
+    eng.lastMelodyPitch = null;
+    const existingProgress = songsProgressRef.current.get(loaded.id) ?? 0;
+    getProgressTracker().seedSongProgress(loaded.id, existingProgress);
+    eng.playing = req.autoPlay;
+    syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
+
+    activeSongIdRef.current = loaded.id;
+    requestedSongIdRef.current = loaded.id;
+    requestedTrackRef.current = req.track;
+    prevTimeSecRef.current = -1;
+    prevSeekValRef.current = -1;
+    setLayout(req.layout);
+    setSelectedTrack(req.track);
+    setLoadedSong(loaded);
+    setCombo(0);
+    setPlaying(req.autoPlay);
+    if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
+    if (seekRef.current) seekRef.current.value = '0';
+  };
+
+  onLoadErrorRef.current = (err: unknown) => {
+    requestedSongIdRef.current = activeSongIdRef.current;
+    showToast(
+      STRINGS[localeRef.current].toastLoadFailed(
+        err instanceof Error ? err.message : String(err),
+      ),
+      true,
+    );
+  };
+
+  const songSwitchRef = useRef<SongSwitchCoordinator<LoadedSong> | null>(null);
+  const getSongSwitchCoordinator = useCallback((): SongSwitchCoordinator<LoadedSong> => {
+    if (!songSwitchRef.current) {
+      songSwitchRef.current = new SongSwitchCoordinator<LoadedSong>({
+        loadSong: (id, nextLayout, trackIdx) => backend.loadSong(id, nextLayout, trackIdx),
+        applyLoadedSong: (loaded, req) => applyLoadedSongRef.current(loaded, req),
+        onError: (err, req) => onLoadErrorRef.current(err, req),
+      });
+    }
+    return songSwitchRef.current;
+  }, []);
+
   const loadSongById = useCallback(
-    async (id: string, nextLayout: LayoutMode, trackIdx: number | null, autoPlay = false) => {
-      try {
-        const loaded = await backend.loadSong(id, nextLayout, trackIdx);
-        const eng = engineRef.current;
-        resetPlaybackState(eng, getResetEffects(), { clearAllNotesHold: true });
-
-        const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
-          .map((n) => {
-            const dur = Math.max(0.08, n.duration_ms / 1000);
-            return {
-              ...n,
-              time: PREROLL_SEC + n.time_ms / 1000,
-              dur,
-              isHold: n.role === 'melody' && !n.is_drum && dur >= HOLD_MIN_DUR_SEC,
-              hit: false,
-              autoPlayed: false,
-              holdState: 'idle' as const,
-              holdProgress: 0,
-            };
-          })
-          .sort((a, b) => a.time - b.time || a.pitch - b.pitch);
-
-        const totalSec = Math.max(
-          PREROLL_SEC + loaded.timeline.total_ms / 1000,
-          runtimeNotes.reduce((m, n) => Math.max(m, n.time + n.dur), 0) + 1.5,
-        );
-
-        eng.notes = runtimeNotes;
-        eng.pedalEvents = (loaded.timeline.pedal_events ?? []).map((ev) => ({
-          time: PREROLL_SEC + ev.time_ms / 1000,
-          down: ev.down,
-          fired: false,
-        }));
-        eng.totalTime = totalSec;
-        eng.bpm = loaded.timeline.bpm || 90;
-        eng.beatsPerBar = loaded.timeline.beats_per_bar || 4;
-        getMetronomeCursor().setEvents(
-          loaded.timeline.beat_events,
-          { bpm: eng.bpm, beatsPerBar: eng.beatsPerBar },
-          PREROLL_SEC,
-        );
-        eng.scaleTonic = loaded.timeline.scale_tonic ?? 0;
-        eng.scaleIsMinor = loaded.timeline.scale_is_minor ?? false;
-        eng.songId = loaded.id;
-        eng.time = 0;
-        eng.combo = 0;
-        eng.lastBeatTicked = -1;
-        eng.lastMelodyPitch = null;
-        const existingProgress = songsProgressRef.current.get(loaded.id) ?? 0;
-        getProgressTracker().seedSongProgress(loaded.id, existingProgress);
-        eng.playing = autoPlay;
-        syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
-
-        prevTimeSecRef.current = -1;
-        prevSeekValRef.current = -1;
-        setLoadedSong(loaded);
-        setCombo(0);
-        setPlaying(autoPlay);
-        if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
-        if (seekRef.current) seekRef.current.value = '0';
-      } catch (err) {
-        showToast(
-          STRINGS[localeRef.current].toastLoadFailed(
-            err instanceof Error ? err.message : String(err),
-          ),
-          true,
-        );
-      }
+    async (
+      id: string,
+      nextLayout: LayoutMode,
+      trackIdx: number | null,
+      autoPlay = false,
+    ): Promise<boolean> => {
+      requestedSongIdRef.current = id;
+      requestedTrackRef.current = trackIdx;
+      return getSongSwitchCoordinator().load({
+        id,
+        layout: nextLayout,
+        track: trackIdx,
+        autoPlay,
+      });
     },
-    [getMetronomeCursor, getPedalSyncEffects, getProgressTracker, getResetEffects, showToast],
+    [getSongSwitchCoordinator],
   );
 
   const refreshSongList = useCallback(async (): Promise<SongSummary[]> => {
@@ -618,10 +659,13 @@ export const App: React.FC = () => {
 
     void (async () => {
       const list = await refreshSongList();
-      if (list.length > 0) {
-        await loadSongById(list[0].id, 'flow', null, false);
+      if (list.length > 0 && !requestedSongIdRef.current) {
+        await loadSongById(list[0].id, engineRef.current.layout, null, false);
       }
     })();
+    return () => {
+      songSwitchRef.current?.invalidate();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1443,21 +1487,26 @@ export const App: React.FC = () => {
     engineRef.current.layout = nextLayout;
     prevTargetPitchesRef.current.clear();
     prevTargetFlowRef.current.clear();
-    if (loadedSong) {
-      void loadSongById(loadedSong.id, nextLayout, selectedTrack, false);
+    const targetSongId = requestedSongIdRef.current ?? loadedSong?.id;
+    if (targetSongId) {
+      void loadSongById(targetSongId, nextLayout, requestedTrackRef.current, false);
     }
   };
 
   const handleSelectTrack = (trackIndex: number | null) => {
+    requestedTrackRef.current = trackIndex;
     setSelectedTrack(trackIndex);
-    if (loadedSong) {
-      void loadSongById(loadedSong.id, layout, trackIndex, false);
+    const targetSongId = requestedSongIdRef.current ?? loadedSong?.id;
+    if (targetSongId) {
+      void loadSongById(targetSongId, engineRef.current.layout, trackIndex, false);
     }
   };
 
   const handleSelectSong = (song: SongSummary) => {
+    requestedSongIdRef.current = song.id;
+    requestedTrackRef.current = null;
     setSelectedTrack(null);
-    void loadSongById(song.id, layout, null, false);
+    void loadSongById(song.id, engineRef.current.layout, null, false);
   };
 
   const handleDeleteSong = async (song: SongSummary) => {
@@ -1466,9 +1515,10 @@ export const App: React.FC = () => {
       getProgressTracker().forgetSong(song.id);
       songsProgressRef.current.delete(song.id);
       const list = await refreshSongList();
-      if (loadedSong?.id === song.id && list.length > 0) {
+      if (activeSongIdRef.current === song.id && requestedSongIdRef.current === song.id && list.length > 0) {
+        requestedTrackRef.current = null;
         setSelectedTrack(null);
-        await loadSongById(list[0].id, layout, null, false);
+        await loadSongById(list[0].id, engineRef.current.layout, null, false);
       }
       showToast(t.toastDeleted(song.title));
     } catch (err) {
