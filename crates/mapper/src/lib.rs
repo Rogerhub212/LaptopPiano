@@ -114,7 +114,7 @@ impl Score {
         ms
     }
 
-    /// Initial BPM of the score.
+    /// Length of one written beat in quarter notes.
     fn beat_unit(&self) -> f64 {
         4.0 / f64::from(self.beat_denominator.max(1))
     }
@@ -130,6 +130,7 @@ impl Score {
         self.tick_to_ms((beat * f64::from(self.ticks_per_beat.max(1))).round() as u64)
     }
 
+    /// Initial BPM of the score.
     pub fn initial_bpm(&self) -> f32 {
         let us = self
             .tempo_map
@@ -727,12 +728,7 @@ fn estimate_chord_progression(
 
 /// Populate musical Smart Harmony with breathing room (leaving fast passing tones solo)
 /// and smooth voice-leading from the estimated chord progression.
-fn populate_smart_harmony(
-    notes: &mut [TimelineNote],
-    tonic: u8,
-    is_minor: bool,
-    score: &Score,
-) {
+fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool, score: &Score) {
     let scale = if is_minor { &MINOR_SCALE } else { &MAJOR_SCALE };
     let in_scale = |pitch: u8| -> bool {
         let rel = (pitch + 12 - tonic) % 12;
@@ -814,7 +810,10 @@ fn populate_smart_harmony(
         let first = mel_indices.partition_point(|&i| notes[i].time_ms < time_ms - 25.0);
         let end = mel_indices.partition_point(|&i| notes[i].time_ms <= time_ms + 25.0);
         let clashes = |cand: u8| -> bool {
-            if mel_indices[first..end].iter().any(|&i| cand.abs_diff(notes[i].sound_pitch) <= 1) {
+            if mel_indices[first..end]
+                .iter()
+                .any(|&i| cand.abs_diff(notes[i].sound_pitch) <= 1)
+            {
                 return true;
             }
             let cpc = cand % 12;
@@ -927,12 +926,7 @@ fn populate_smart_harmony(
 
 /// For solo-melody scores with zero accompaniment, generate an expressive, open-voiced
 /// left-hand piano accompaniment driven by the smooth chord-progression estimator.
-fn synthesize_solo_accompaniment(
-    notes: &mut Vec<TimelineNote>,
-    tonic: u8,
-    is_minor: bool,
-    score: &Score,
-) {
+fn synthesize_solo_accompaniment(notes: &mut Vec<TimelineNote>, tonic: u8, is_minor: bool, score: &Score) {
     let melody: Vec<(f64, u8)> = notes
         .iter()
         .filter(|n| n.role == NoteRole::Melody && !n.is_drum)
@@ -1096,7 +1090,12 @@ fn synthesize_solo_accompaniment(
                 };
                 prev_bass_p = Some(root);
                 let start = bar_start + (slot * group) as f64 * unit;
-                push_note(start, unit * (group as f64 - 0.2), root, if slot == 0 { 66 } else { 58 });
+                push_note(
+                    start,
+                    unit * (group as f64 - 0.2),
+                    root,
+                    if slot == 0 { 66 } else { 58 },
+                );
                 for step in 1..group {
                     let pitch = if step % 2 == 1 { fifth } else { tenth };
                     push_note(start + step as f64 * unit, unit * 0.85, pitch, 48);
@@ -1926,10 +1925,13 @@ mod tests {
     fn smart_harmony_avoids_played_chord_tones_and_their_neighbors() {
         for middle in [63, 64, 65] {
             let input = score(vec![n(0, 480, 60), n(12, 480, middle), n(0, 480, 67)]);
-            let mapped = map_timeline(&input, &TimelineOptions {
-                layout: KeyLayout::Chromatic36,
-                ..Default::default()
-            });
+            let mapped = map_timeline(
+                &input,
+                &TimelineOptions {
+                    layout: KeyLayout::Chromatic36,
+                    ..Default::default()
+                },
+            );
             let top = mapped.notes.iter().find(|n| n.sound_pitch == 67).unwrap();
             assert!(top.harmony_pitches.contains(&55));
             for &h in &top.harmony_pitches {
@@ -1941,16 +1943,21 @@ mod tests {
     #[test]
     fn accompaniment_and_chord_windows_follow_tempo_changes_and_slow_beats() {
         let mut input = score((0..8).map(|i| n(i * 480, i * 480 + 400, 72)).collect());
-        input.tempo_map.push(TempoEvent { tick: 720, us_per_beat: 2_000_000 });
+        input.tempo_map.push(TempoEvent {
+            tick: 720,
+            us_per_beat: 2_000_000,
+        });
         for initial in [500_000, 2_000_000] {
             input.tempo_map[0].us_per_beat = initial;
             let mapped = map_timeline(&input, &TimelineOptions::default());
             let (chords, width) = estimate_chord_progression(&mapped.notes, 0, false, &input);
             assert_eq!((chords.len(), width), (4, 2.0));
             for beat in 0..8 {
-                let note = mapped.notes.iter().find(|n| {
-                    n.role == NoteRole::Accompaniment && n.beat == beat as f64
-                }).unwrap();
+                let note = mapped
+                    .notes
+                    .iter()
+                    .find(|n| n.role == NoteRole::Accompaniment && n.beat == beat as f64)
+                    .unwrap();
                 assert_eq!(note.time_ms, input.tick_to_ms(beat * 480));
                 assert!(note.time_ms + note.duration_ms <= mapped.total_ms);
             }
@@ -1969,16 +1976,23 @@ mod tests {
                 .collect();
             let bytes = write_midi(&notes, 480);
             let mut smf = midly::Smf::parse(&bytes).unwrap();
-            smf.tracks[0].insert(0, midly::TrackEvent {
-                delta: 0.into(),
-                kind: midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, power, 24, 8)),
-            });
+            smf.tracks[0].insert(
+                0,
+                midly::TrackEvent {
+                    delta: 0.into(),
+                    kind: midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, power, 24, 8)),
+                },
+            );
             let mut encoded = Vec::new();
             smf.write_std(&mut encoded).unwrap();
             let input = parse_midi(&encoded).unwrap();
             assert_eq!((input.beats_per_bar, input.beat_denominator), (num, 1 << power));
             let mapped = map_timeline(&input, &TimelineOptions::default());
-            let acc: Vec<_> = mapped.notes.iter().filter(|n| n.role == NoteRole::Accompaniment).collect();
+            let acc: Vec<_> = mapped
+                .notes
+                .iter()
+                .filter(|n| n.role == NoteRole::Accompaniment)
+                .collect();
             assert_eq!(acc.len(), notes.len());
             for (a, n) in acc.iter().zip(notes) {
                 assert_eq!(a.time_ms, input.tick_to_ms(n.start));

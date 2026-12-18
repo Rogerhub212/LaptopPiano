@@ -585,7 +585,6 @@ impl Engine {
             SynthBackend::DualSoundFont {
                 piano_synth,
                 band_synth,
-                ..
             } => {
                 piano_synth.set_master_volume(PIANO_BASE_VOLUME * master);
                 if let Some(band) = band_synth {
@@ -634,7 +633,6 @@ impl Engine {
             SynthBackend::DualSoundFont {
                 piano_synth,
                 band_synth,
-                ..
             } => match target {
                 TargetSynth::Piano => piano_synth.note_off(channel, i32::from(pitch)),
                 TargetSynth::Band => {
@@ -800,7 +798,6 @@ impl Engine {
                     SynthBackend::DualSoundFont {
                         piano_synth,
                         band_synth,
-                        ..
                     } => {
                         let val = if down { 127 } else { 0 };
                         for ch in 0..16i32 {
@@ -834,7 +831,6 @@ impl Engine {
                     SynthBackend::DualSoundFont {
                         piano_synth,
                         band_synth,
-                        ..
                     } => {
                         for ch in 0..16i32 {
                             if ch != 9 {

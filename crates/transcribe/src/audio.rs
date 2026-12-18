@@ -53,7 +53,9 @@ pub fn decode_file(path: &Path) -> Result<(Vec<f32>, u32), Error> {
         let channels = planes.len().max(1);
         let frames = planes.first().map_or(0, Vec::len);
         for i in 0..frames {
-            mono.push(finite_or_zero(planes.iter().map(|p| p[i]).sum::<f32>() / channels as f32));
+            mono.push(finite_or_zero(
+                planes.iter().map(|p| p[i]).sum::<f32>() / channels as f32,
+            ));
         }
     }
     if mono.is_empty() || rate == 0 {
@@ -106,7 +108,11 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 }
 
 fn finite_or_zero(sample: f32) -> f32 {
-    if sample.is_finite() { sample } else { 0.0 }
+    if sample.is_finite() {
+        sample
+    } else {
+        0.0
+    }
 }
 
 /// Default high-pass cutoff frequency (A0, lowest piano key, 27.5 Hz).
