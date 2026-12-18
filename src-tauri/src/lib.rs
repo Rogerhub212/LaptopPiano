@@ -142,6 +142,8 @@ impl LibraryStore {
         if score.notes.is_empty() {
             return Err("这个 MIDI 文件里没有音符".to_string());
         }
+        // Serialize file reuse with deletion of the last reference, through index commit.
+        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
         let file = self
             .storage
             .store_midi(bytes)
@@ -167,7 +169,6 @@ impl LibraryStore {
             created_at: now_secs(),
         };
 
-        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
         let mut next_lib = lib.clone();
         let summary = if let Some(existing) = next_lib.songs.iter_mut().find(|s| s.id == id) {
             existing.title = stored.title;
@@ -869,5 +870,25 @@ mod tests {
             list.iter().find(|s| s.id == "builtin:小星星").unwrap().progress_pct,
             80
         );
+    }
+
+    #[test]
+    fn concurrent_last_delete_and_reimport_keep_shared_file_readable() {
+        let dir = TempDir::new("race-reimport");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let midi = synthetic_midi(&[60, 64]);
+        let first = store.register_midi_bytes(&midi, "A".into(), "midi", None).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let added = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                start.wait();
+                store.register_midi_bytes(&midi, "B".into(), "transcribed", None).unwrap()
+            });
+            start.wait();
+            store.delete_song(&first.id).unwrap();
+            worker.join().unwrap()
+        });
+        let reopened = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(reopened.load_song(&added.id, KeyLayout::White21, None).is_ok());
     }
 }
