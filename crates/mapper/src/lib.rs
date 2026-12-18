@@ -343,6 +343,9 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
 
     out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
 
+    if options.layout == KeyLayout::White21 {
+        separate_white_key_chords(&mut out_notes);
+    }
     let (scale_tonic, scale_is_minor, detected_key) = detect_key(&out_notes);
     let has_accomp = out_notes.iter().any(|n| n.role == NoteRole::Accompaniment);
     if !has_accomp {
@@ -393,6 +396,41 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
         detected_key,
         scale_tonic,
         scale_is_minor,
+    }
+}
+
+/// Snapping accidentals can put two melody notes on one key. Reserve all original
+/// targets first, then move only duplicates. The sounding pitches stay untouched.
+fn separate_white_key_chords(notes: &mut [TimelineNote]) {
+    let mut start = 0;
+    while start < notes.len() {
+        if notes[start].role != NoteRole::Melody {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < notes.len() && notes[end].time_ms - notes[start].time_ms <= 25.0 {
+            end += 1;
+        }
+        let chord = &mut notes[start..end];
+        let mut reserved = [false; 128];
+        for n in chord.iter().filter(|n| n.role == NoteRole::Melody) {
+            reserved[n.pitch as usize] = true;
+        }
+        let mut used = [false; 128];
+        for n in chord.iter_mut().rev().filter(|n| n.role == NoteRole::Melody) {
+            if used[n.pitch as usize] {
+                if let Some(key) = (LOWEST..=HIGHEST)
+                    .filter(|&p| !is_black(p) && !reserved[p as usize])
+                    .min_by_key(|&p| p.abs_diff(n.pitch))
+                {
+                    n.pitch = key;
+                    reserved[key as usize] = true;
+                }
+            }
+            used[n.pitch as usize] = true;
+        }
+        start = end;
     }
 }
 
@@ -1814,5 +1852,31 @@ mod tests {
             .collect();
         assert_eq!(beat1_mel, vec![74]);
         assert_eq!(beat1_acc, vec![60], "wide interval (>10 semitones) should stay Accompaniment");
+    }
+
+
+    #[test]
+    fn white_chord_targets_are_unique_without_changing_sound_or_later_repeats() {
+        let input = score(vec![n(0, 480, 60), n(0, 480, 61), n(0, 480, 62)]);
+        for layout in [KeyLayout::White21, KeyLayout::Chromatic36, KeyLayout::Flow8] {
+            let mapped = map_timeline(&input, &TimelineOptions { layout, ..Default::default() });
+            let melody: Vec<_> = mapped.notes.iter().filter(|n| n.role == NoteRole::Melody).collect();
+            assert_eq!(melody.len(), 3);
+            let mut keys = Vec::new();
+            for n in melody {
+                let key = if layout == KeyLayout::Flow8 { n.flow_lane } else { n.pitch };
+                assert!(!keys.contains(&key));
+                keys.push(key);
+                if layout == KeyLayout::White21 {
+                    assert!(!is_black(key));
+                    assert_eq!((i32::from(n.sound_pitch) - i32::from(n.original_pitch) - mapped.transpose).rem_euclid(12), 0);
+                } else {
+                    assert_eq!(n.sound_pitch, n.original_pitch);
+                }
+            }
+        }
+        let repeated = score(vec![n(0, 120, 60), n(120, 240, 60)]);
+        let mapped = map_timeline(&repeated, &TimelineOptions::default());
+        assert_eq!(mapped.notes[0].pitch, mapped.notes[1].pitch);
     }
 }
