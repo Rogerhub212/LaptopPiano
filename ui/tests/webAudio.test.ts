@@ -4,6 +4,7 @@ import { WebPianoAudio } from '../src/api/webAudio.ts';
 
 interface FakeParam {
   value: number;
+  setValueCalls: number[];
   setValueAtTime(value: number, time: number): void;
   linearRampToValueAtTime(value: number, time: number): void;
   exponentialRampToValueAtTime(value: number, time: number): void;
@@ -35,8 +36,10 @@ interface SpawnedVoice {
 function createFakeParam(initial = 0): FakeParam {
   return {
     value: initial,
+    setValueCalls: [],
     setValueAtTime(value: number) {
       this.value = value;
+      this.setValueCalls.push(value);
     },
     linearRampToValueAtTime(value: number) {
       this.value = value;
@@ -352,5 +355,34 @@ describe('WebPianoAudio voice group isolation', () => {
     assert.equal(isVoiceSounding(reSustained), true);
     audio.setPedal(false);
     assert.equal(isVoiceReleased(reSustained), true);
+  });
+
+  it('plays distinct strong, medium, and weak metronome accents with boolean compatibility', () => {
+    const captureClick = (accent: boolean | 'strong' | 'medium' | 'weak') => {
+      const ctxBefore = FakeAudioContext.latest;
+      const oscStart = ctxBefore ? ctxBefore.oscillators.length : 0;
+      const gainStart = ctxBefore ? ctxBefore.gains.length : 0;
+      audio.playMetronome(accent);
+      const ctx = FakeAudioContext.latest;
+      assert.ok(ctx);
+      const osc = ctx.oscillators[oscStart];
+      const gain = ctxBefore ? ctx.gains[gainStart] : ctx.gains[gainStart + 2];
+      assert.ok(osc && gain);
+      return {
+        freq: osc.frequency.setValueCalls[0],
+        gain: gain.gain.setValueCalls[0],
+      };
+    };
+
+    const strong = captureClick('strong');
+    const medium = captureClick('medium');
+    const weak = captureClick('weak');
+    const legacyTrue = captureClick(true);
+    const legacyFalse = captureClick(false);
+
+    assert.ok(strong.freq > medium.freq && medium.freq > weak.freq);
+    assert.ok(strong.gain > medium.gain && medium.gain > weak.gain);
+    assert.deepEqual(legacyTrue, strong);
+    assert.deepEqual(legacyFalse, weak);
   });
 });

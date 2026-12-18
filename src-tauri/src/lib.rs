@@ -12,7 +12,7 @@ use laptoppiano_transcribe::{transcribe_file_with_preset, TranscribePreset};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::audio::{AudioHandle, AudioSettings, Msg};
+use crate::audio::{AudioHandle, AudioSettings, MetronomeAccent, Msg};
 use crate::storage::{now_secs, LibraryState, Storage, StoredSong};
 
 /// Thread-safe library index and MIDI file manager shared by Tauri commands.
@@ -369,8 +369,9 @@ fn set_pedal(state: State<'_, AppState>, down: bool) {
 }
 
 #[tauri::command]
-fn play_metronome(state: State<'_, AppState>, accent: bool) {
-    state.audio.send(Msg::Metronome { accent });
+fn play_metronome(state: State<'_, AppState>, accent: bool, accent_level: Option<String>) {
+    let level = MetronomeAccent::from_ipc(accent, accent_level.as_deref());
+    state.audio.send(Msg::Metronome { accent: level });
 }
 
 #[tauri::command]

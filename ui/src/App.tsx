@@ -303,7 +303,7 @@ export const App: React.FC = () => {
     if (!metronomeCursorRef.current) {
       metronomeCursorRef.current = new MetronomeCursor({
         prerollSec: PREROLL_SEC,
-        onBeat: (tick) => backend.playMetronome(tick.isAccented),
+        onBeat: (tick) => backend.playMetronome(tick.accent),
       });
     }
     return metronomeCursorRef.current;
@@ -453,6 +453,8 @@ export const App: React.FC = () => {
   );
 
   const activeSongIdRef = useRef<string | null>(null);
+  const activeLayoutRef = useRef<LayoutMode>('flow');
+  const activeTrackRef = useRef<number | null>(null);
   const requestedSongIdRef = useRef<string | null>(null);
   const requestedTrackRef = useRef<number | null>(null);
   const applyLoadedSongRef = useRef<(loaded: LoadedSong, req: SongLoadRequest) => void>(() => {});
@@ -511,6 +513,8 @@ export const App: React.FC = () => {
     syncPedalForPlaybackState(eng, getPedalSyncEffects(), false);
 
     activeSongIdRef.current = loaded.id;
+    activeLayoutRef.current = req.layout;
+    activeTrackRef.current = req.track;
     requestedSongIdRef.current = loaded.id;
     requestedTrackRef.current = req.track;
     prevTimeSecRef.current = -1;
@@ -526,6 +530,14 @@ export const App: React.FC = () => {
 
   onLoadErrorRef.current = (err: unknown) => {
     requestedSongIdRef.current = activeSongIdRef.current;
+    requestedTrackRef.current = activeTrackRef.current;
+    setSelectedTrack(activeTrackRef.current);
+    if (activeSongIdRef.current !== null) {
+      engineRef.current.layout = activeLayoutRef.current;
+      setLayout(activeLayoutRef.current);
+      prevTargetPitchesRef.current.clear();
+      prevTargetFlowRef.current.clear();
+    }
     showToast(
       STRINGS[localeRef.current].toastLoadFailed(
         err instanceof Error ? err.message : String(err),

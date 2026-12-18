@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AudioSettings,
+  BeatAccent,
   LayoutMode,
   LoadedSong,
   SongSummary,
@@ -86,11 +87,13 @@ export const backend = {
     }
   },
 
-  playMetronome(accent: boolean): void {
+  playMetronome(accent: boolean | BeatAccent): void {
+    const level: BeatAccent =
+      typeof accent === 'boolean' ? (accent ? 'strong' : 'weak') : accent;
     if (isTauriRuntime()) {
-      void invoke('play_metronome', { accent });
+      void invoke('play_metronome', { accent: level === 'strong', accentLevel: level });
     } else {
-      webAudio.playMetronome(accent);
+      webAudio.playMetronome(level);
     }
   },
 

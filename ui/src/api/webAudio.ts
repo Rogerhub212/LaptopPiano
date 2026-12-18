@@ -1,4 +1,4 @@
-import type { AudioSettings } from '../types/music';
+import type { AudioSettings, BeatAccent } from '../types/music';
 import audio from '../constants/audio.json' with { type: 'json' };
 
 type VoiceGroupKey = 'melody' | 'accomp';
@@ -227,15 +227,23 @@ export class WebPianoAudio {
     return (this.getVoiceGroup(isAccomp).activeVoices.get(pitch)?.length ?? 0) > 0;
   }
 
-  playMetronome(accent: boolean) {
+  playMetronome(accent: boolean | BeatAccent) {
     this.ensure();
     if (!this.ctx || !this.master) return;
+    const level: BeatAccent =
+      typeof accent === 'boolean' ? (accent ? 'strong' : 'weak') : accent;
+    const profile =
+      level === 'strong'
+        ? { freq: 1180, gain: 0.11 }
+        : level === 'medium'
+          ? { freq: 990, gain: 0.085 }
+          : { freq: 820, gain: 0.06 };
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(accent ? 1180 : 820, now);
-    g.gain.setValueAtTime(accent ? 0.11 : 0.06, now);
+    osc.frequency.setValueAtTime(profile.freq, now);
+    g.gain.setValueAtTime(profile.gain, now);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
     osc.connect(g);
     g.connect(this.master);

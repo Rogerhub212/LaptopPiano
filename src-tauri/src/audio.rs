@@ -116,6 +116,25 @@ impl Default for AudioSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetronomeAccent {
+    Strong,
+    Medium,
+    Weak,
+}
+
+impl MetronomeAccent {
+    pub fn from_ipc(accent: bool, accent_level: Option<&str>) -> Self {
+        match accent_level.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("strong") => MetronomeAccent::Strong,
+            Some("medium") => MetronomeAccent::Medium,
+            Some("weak") => MetronomeAccent::Weak,
+            _ if accent => MetronomeAccent::Strong,
+            _ => MetronomeAccent::Weak,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     NoteOn {
@@ -135,7 +154,7 @@ pub enum Msg {
     Pedal(bool),
     AllOff,
     Metronome {
-        accent: bool,
+        accent: MetronomeAccent,
     },
     UpdateSettings(AudioSettings),
 }
@@ -270,12 +289,12 @@ struct ClickVoice {
 }
 
 impl ClickVoice {
-    fn new(sample_rate: u32, accent: bool) -> Self {
+    fn new(sample_rate: u32, accent: MetronomeAccent) -> Self {
         let sr = sample_rate as f32;
-        let (f1, f2, tau, amp, dur_ms) = if accent {
-            (1420.0, 2860.0, 0.011, 0.36, 55.0)
-        } else {
-            (960.0, 1940.0, 0.009, 0.25, 45.0)
+        let (f1, f2, tau, amp, dur_ms) = match accent {
+            MetronomeAccent::Strong => (1420.0, 2860.0, 0.011, 0.36, 55.0),
+            MetronomeAccent::Medium => (1180.0, 2380.0, 0.010, 0.30, 50.0),
+            MetronomeAccent::Weak => (960.0, 1940.0, 0.009, 0.25, 45.0),
         };
         ClickVoice {
             phase1: 0.0,
@@ -1340,5 +1359,43 @@ mod tests {
         let tail = u64::from(defaults.natural_tail_ms);
         assert!((min..=max).contains(&tail) && step > 0);
         assert_eq!((tail - min) % step, 0);
+    }
+
+    #[test]
+    fn metronome_accents_have_distinct_click_profiles() {
+        assert_eq!(MetronomeAccent::from_ipc(true, None), MetronomeAccent::Strong);
+        assert_eq!(MetronomeAccent::from_ipc(false, None), MetronomeAccent::Weak);
+        assert_eq!(
+            MetronomeAccent::from_ipc(false, Some("medium")),
+            MetronomeAccent::Medium
+        );
+        assert_eq!(
+            MetronomeAccent::from_ipc(false, Some(" STRONG ")),
+            MetronomeAccent::Strong
+        );
+        assert_eq!(
+            MetronomeAccent::from_ipc(true, Some("weak")),
+            MetronomeAccent::Weak
+        );
+        assert_eq!(
+            MetronomeAccent::from_ipc(true, Some("unknown")),
+            MetronomeAccent::Strong
+        );
+
+        let mut strong = ClickVoice::new(48_000, MetronomeAccent::Strong);
+        let mut medium = ClickVoice::new(48_000, MetronomeAccent::Medium);
+        let mut weak = ClickVoice::new(48_000, MetronomeAccent::Weak);
+
+        assert!(strong.amp > medium.amp && medium.amp > weak.amp);
+        assert!(strong.inc1 > medium.inc1 && medium.inc1 > weak.inc1);
+        assert!(strong.inc2 > medium.inc2 && medium.inc2 > weak.inc2);
+        assert!(strong.remaining > medium.remaining && medium.remaining > weak.remaining);
+
+        // Advance one sample so phases move past 0 before comparing initial energy.
+        let _ = (strong.next_sample(), medium.next_sample(), weak.next_sample());
+        let s1 = strong.next_sample();
+        let m1 = medium.next_sample();
+        let w1 = weak.next_sample();
+        assert!(s1 > m1 && m1 > w1 && w1 > 0.0);
     }
 }
