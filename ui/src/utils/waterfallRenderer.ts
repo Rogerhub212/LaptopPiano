@@ -4,6 +4,7 @@ import {
   PREROLL_SEC,
   WHITE_KEYS,
   effectivePitch,
+  keyLabelForPitch,
   pitchToName,
   smartDisplayKeys,
   zoneColor,
@@ -372,7 +373,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
           ctx.font = '700 14px "Inter", -apple-system, sans-serif';
           ctx.fillText(keyLbl, cx, cy);
         } else {
-          const lbl = ALL_KEYS_BY_PITCH.get(p)?.label ?? '';
+          const lbl = keyLabelForPitch(p, layout) ?? '';
           ctx.font = '700 11.5px "Inter", -apple-system, sans-serif';
           ctx.fillText(lbl, cx, cy);
         }
@@ -458,13 +459,10 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       ctx.fillText(keyLbl, cx, drawY + barH * 0.5 + 2);
     } else if (barH >= 20) {
       const samePhrase = n.time - prevMelTime <= PHRASE_GAP_SEC;
-      const { primary, secondary, promotedErgo } = smartDisplayKeys(
-        p,
-        prevMelPitch,
-        prevPromotedErgo,
-        samePhrase,
-        ergoOverlap,
-      );
+      const { primary, secondary, promotedErgo } =
+        layout === 'cluster'
+          ? { primary: keyLabelForPitch(p, layout) ?? '', secondary: null, promotedErgo: false }
+          : smartDisplayKeys(p, prevMelPitch, prevPromotedErgo, samePhrase, ergoOverlap);
       promoted = promotedErgo;
 
       const cx = lane.x + lane.w * 0.5;

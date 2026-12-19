@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BLACK_KEYS, FLOW_KEYS, WHITE_KEYS } from '../constants/keyboard';
+import { BLACK_KEYS, FLOW_KEYS, WHITE_KEYS, keyLabelForPitch } from '../constants/keyboard';
 import { STRINGS, type Locale } from '../i18n';
 import type { LayoutMode } from '../types/music';
 
@@ -109,7 +109,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   }
 
   return (
-    <div className="piano-deck">
+    <div className={`piano-deck${layout === 'cluster' ? ' cluster' : ''}`}>
       <div className="felt-strip" />
       <div className="keyboard">
         {WHITE_KEYS.map((wk) => (
@@ -125,16 +125,17 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
             }}
           >
             <div className="zone-dot-key" />
-            {ergoOverlap && wk.altLabel && (
+            {ergoOverlap && layout !== 'cluster' && wk.altLabel && (
               <div className="keycap-alt">{wk.altLabel}</div>
             )}
-            <div className="keycap">{wk.label}</div>
+            <div className="keycap">{keyLabelForPitch(wk.pitch, layout)}</div>
             <div className="jianpu">{wk.deg}</div>
           </div>
         ))}
 
         {BLACK_KEYS.map((bk) => {
-          const dimmed = layout === '21' || !usedBlackPitches.has(bk.pitch);
+          const dimmed =
+            layout === '21' || (layout !== 'cluster' && !usedBlackPitches.has(bk.pitch));
           const leftPct = ((bk.whiteIndex + 0.67) / WHITE_KEYS.length) * 100;
           const widthPct = (0.62 / WHITE_KEYS.length) * 100;
 
@@ -157,7 +158,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
                 if (isPitchPressed(bk.pitch)) onReleasePitch(bk.pitch);
               }}
             >
-              <div className="bcap">{bk.label}</div>
+              <div className="bcap">{layout === 'cluster' ? keyLabelForPitch(bk.pitch, layout) : bk.label}</div>
             </div>
           );
         })}

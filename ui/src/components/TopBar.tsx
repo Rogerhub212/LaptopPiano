@@ -11,6 +11,8 @@ import {
   SlidersIcon,
 } from './Icons';
 
+const LAYOUT_CYCLE: LayoutMode[] = ['flow', '21', '36', 'cluster'];
+
 interface TopBarProps {
   locale: Locale;
   onToggleLocale: () => void;
@@ -161,9 +163,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         className={`ctrl-btn${layout === 'flow' ? ' active' : ''}`}
         title={t.layoutCycleTitle}
         onClick={() => {
-          const next: LayoutMode =
-            layout === 'flow' ? '21' : layout === '21' ? '36' : 'flow';
-          onLayoutChange(next);
+          onLayoutChange(LAYOUT_CYCLE[(LAYOUT_CYCLE.indexOf(layout) + 1) % LAYOUT_CYCLE.length]);
         }}
       >
         <span>{t.layouts[layout]}</span>
@@ -334,6 +334,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <option value="flow">{t.layoutOptions.flow}</option>
                 <option value="21">{t.layoutOptions['21']}</option>
                 <option value="36">{t.layoutOptions['36']}</option>
+                <option value="cluster">{t.layoutOptions.cluster}</option>
               </select>
             </div>
 
@@ -383,19 +384,21 @@ export const TopBar: React.FC<TopBarProps> = ({
               </select>
             </div>
 
-            <div className="pop-toggle">
-              <div>
-                {t.ergoOverlapTitle}
-                <small>{t.ergoOverlapDesc}</small>
+            {layout !== 'cluster' && (
+              <div className="pop-toggle">
+                <div>
+                  {t.ergoOverlapTitle}
+                  <small>{t.ergoOverlapDesc}</small>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={ergoOverlap}
+                  className={`switch${ergoOverlap ? ' on' : ''}`}
+                  onClick={onToggleErgoOverlap}
+                />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={ergoOverlap}
-                className={`switch${ergoOverlap ? ' on' : ''}`}
-                onClick={onToggleErgoOverlap}
-              />
-            </div>
+            )}
 
             <div className="pop-toggle">
               <div>

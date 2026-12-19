@@ -4,6 +4,20 @@ All notable changes to **LaptopPiano** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-19
+
+### Added
+
+- Chord Cluster layout: 36 notes on single keys, with the notes of a chord next to each other (`G + H + J` plays C major) and no `Shift` for black keys. A computer keyboard map shows the next keys faintly, then solid once pressing them counts.
+
+### Fixed
+
+- Drum notes no longer need a key press in any layout. With auto accompaniment off, wait mode used to stop on them.
+- Switching layouts while an 8-key slot waits for a new key cancels the change, so the next key press plays a note.
+- The top bar no longer runs past the window edge at narrow window sizes.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

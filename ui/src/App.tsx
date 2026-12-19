@@ -2,18 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import audio from './constants/audio.json';
 import { backend } from './api/backend';
 import { UploadDropIcon } from './components/Icons';
+import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { WaterfallStage } from './components/WaterfallStage';
 import {
-  ALL_KEYS_BY_PITCH,
   FLOW_KEYS,
   KEY_TO_BLACK,
   KEY_TO_WHITE,
   PREROLL_SEC,
+  clusterPitchForKey,
   effectivePitch,
+  keyLabelForPitch,
   flowFreePitch,
 } from './constants/keyboard';
 import {
@@ -65,6 +67,7 @@ import {
 } from './utils/playbackState';
 import { PianoTierController, type PianoTierView } from './utils/pianoTiers';
 import { isSelectTypeahead, isTextEntryTarget } from './utils/keyboardTarget';
+import { activeCaptureLane, judgeableNotes, nextChordPitches } from './utils/nextKeys';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
 import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
@@ -208,6 +211,9 @@ export const App: React.FC = () => {
   const seekRef = useRef<HTMLInputElement | null>(null);
   const keyElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const flowElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const mapElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  /** Chord Cluster: the pitch each physical key (event.code) started. */
+  const heldClusterKeysRef = useRef<Map<string, number>>(new Map());
   const judgeTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -538,6 +544,8 @@ export const App: React.FC = () => {
     requestedTrackRef.current = activeTrackRef.current;
     setSelectedTrack(activeTrackRef.current);
     if (activeSongIdRef.current !== null) {
+      releaseAllUserKeys();
+      setCapturingFlowLane(null);
       engineRef.current.layout = activeLayoutRef.current;
       setLayout(activeLayoutRef.current);
       prevTargetPitchesRef.current.clear();
@@ -881,15 +889,7 @@ export const App: React.FC = () => {
   // Waiting notes helper
   const getWaitingNotes = useCallback((): RuntimeNote[] => {
     const eng = engineRef.current;
-    const eps = 0.055;
-    const pending: RuntimeNote[] = [];
-    for (const n of eng.notes) {
-      if (n.hit) continue;
-      if (eng.autoAccomp && n.role === 'accompaniment') continue;
-      if (n.time <= eng.time + eps) pending.push(n);
-      else break;
-    }
-    return pending;
+    return judgeableNotes(eng.notes, eng);
   }, []);
 
   const triggerUserPress = useCallback(
@@ -924,7 +924,7 @@ export const App: React.FC = () => {
           eng.combo = 0;
           setCombo(0);
           const expectedPitch = effectivePitch(waiting[0].pitch, eng.layout);
-          const expectedLabel = ALL_KEYS_BY_PITCH.get(expectedPitch)?.label ?? '';
+          const expectedLabel = keyLabelForPitch(expectedPitch, eng.layout) ?? '';
           if (eng.forgivingWait) {
             waiting[0].hit = true;
             eng.playing = true;
@@ -936,10 +936,8 @@ export const App: React.FC = () => {
         }
       } else if (eng.mode === 'follow' && eng.playing) {
         let best: RuntimeNote | null = null;
-        let bestDiff = 0.3;
-        for (const n of eng.notes) {
-          if (n.hit) continue;
-          if (eng.autoAccomp && n.role === 'accompaniment') continue;
+        let bestDiff = Infinity;
+        for (const n of judgeableNotes(eng.notes, eng)) {
           if (effectivePitch(n.pitch, eng.layout) !== pitch) continue;
           const diff = Math.abs(n.time - eng.time);
           if (diff < bestDiff) {
@@ -1103,6 +1101,15 @@ export const App: React.FC = () => {
     [releaseKeyPress],
   );
 
+  /** Lets go of everything the user holds: focus loss and layout changes get no keyup. */
+  const releaseAllUserKeys = useCallback(() => {
+    const eng = engineRef.current;
+    heldClusterKeysRef.current.clear();
+    [...eng.pressedPitches].forEach((p) => triggerUserRelease(p));
+    [...eng.pressedFlowLanes].forEach((l) => triggerFlowRelease(l));
+    getHarmonyController().releaseAll('user');
+  }, [getHarmonyController, triggerFlowRelease, triggerUserRelease]);
+
   const isFlowLanePressed = useCallback((lane: number) => {
     return engineRef.current.pressedFlowLanes.has(lane);
   }, []);
@@ -1117,6 +1124,9 @@ export const App: React.FC = () => {
       if (isTextEntryTarget(e.target)) return;
       // Before the repeat check: a held key must not reach the dropdown either.
       if (isSelectTypeahead(e)) e.preventDefault();
+      const clusterPitch =
+        engineRef.current.layout === 'cluster' ? clusterPitchForKey(e) : null;
+      if (clusterPitch !== null) e.preventDefault();
       if (e.repeat) return;
 
       if (e.code === 'Space') {
@@ -1134,7 +1144,7 @@ export const App: React.FC = () => {
       const eng = engineRef.current;
 
       // Custom keybinding capture for Flow 8-key slots
-      const capLane = capturingFlowLaneRef.current;
+      const capLane = activeCaptureLane(capturingFlowLaneRef.current, eng.layout);
       if (capLane !== null) {
         e.preventDefault();
         if (e.key === 'Escape') {
@@ -1164,6 +1174,17 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (eng.layout === 'cluster') {
+        // macOS sends no keyup for keys released while Cmd is down.
+        if (e.key === 'Meta') releaseAllUserKeys();
+        const onSelect = (e.target as HTMLElement | null)?.tagName === 'SELECT';
+        if (clusterPitch !== null && !onSelect) {
+          heldClusterKeysRef.current.set(e.code, clusterPitch);
+          triggerUserPress(clusterPitch);
+        }
+        return;
+      }
+
       if (!eng.ergoOverlap && (k === 'k' || k === 'l')) return;
 
       if (e.shiftKey && eng.layout === '36' && KEY_TO_BLACK.has(k)) {
@@ -1183,6 +1204,14 @@ export const App: React.FC = () => {
         handleManualPedal(false);
         return;
       }
+      const heldPitch = heldClusterKeysRef.current.get(e.code);
+      if (heldPitch !== undefined) {
+        heldClusterKeysRef.current.delete(e.code);
+        triggerUserRelease(heldPitch);
+        return;
+      }
+      if (engineRef.current.layout === 'cluster') return;
+
       const k = e.key.toLowerCase();
       const flowLane = engineRef.current.flowKeyBindings.indexOf(k);
       if (flowLane !== -1 && engineRef.current.pressedFlowLanes.has(flowLane)) {
@@ -1196,22 +1225,29 @@ export const App: React.FC = () => {
 
     const onBlur = () => {
       handleManualPedal(false);
-      [...engineRef.current.pressedPitches].forEach((p) => triggerUserRelease(p));
-      [...engineRef.current.pressedFlowLanes].forEach((l) => triggerFlowRelease(l));
-      getHarmonyController().releaseAll('user');
+      releaseAllUserKeys();
+    };
+
+    // A dropdown keeps focus after a choice, which would leave the cluster keys silent.
+    const onChange = (e: Event) => {
+      if (engineRef.current.layout === 'cluster' && e.target instanceof HTMLSelectElement) {
+        e.target.blur();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('change', onChange);
     return () => {
+      window.removeEventListener('change', onChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
   }, [
-    getHarmonyController,
     handleManualPedal,
+    releaseAllUserKeys,
     restartSong,
     triggerFlowPress,
     triggerFlowRelease,
@@ -1429,6 +1465,14 @@ export const App: React.FC = () => {
         });
         prevTargetPitchesRef.current = nextTargets;
       }
+      if (eng.layout === 'cluster') {
+        syncKeyboardMap(
+          mapElementsRef.current,
+          keyElementsRef.current,
+          nextChordPitches(eng.notes, eng),
+          new Set(judgeableNotes(eng.notes, eng).map((n) => n.pitch)),
+        );
+      }
 
       // Update live hold progress for active long-hold notes
       if (eng.playing) {
@@ -1573,6 +1617,8 @@ export const App: React.FC = () => {
 
   const handleLayoutChange = (nextLayout: LayoutMode) => {
     importSelection.current.invalidate();
+    releaseAllUserKeys();
+    setCapturingFlowLane(null);
     setLayout(nextLayout);
     engineRef.current.layout = nextLayout;
     prevTargetPitchesRef.current.clear();
@@ -1758,6 +1804,10 @@ export const App: React.FC = () => {
             onReleaseFlowLane={triggerFlowRelease}
             isFlowLanePressed={isFlowLanePressed}
           />
+
+          {layout === 'cluster' && (
+            <KeyboardMap locale={locale} mapElementsRef={mapElementsRef} />
+          )}
 
           <PedalFooter
             locale={locale}

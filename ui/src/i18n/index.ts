@@ -40,6 +40,7 @@ export interface Strings {
     flow: string;
     '21': string;
     '36': string;
+    cluster: string;
   };
   harmonyCycleTitle: string;
   harmonyShort: {
@@ -76,11 +77,13 @@ export interface Strings {
     flow: string;
     '21': string;
     '36': string;
+    cluster: string;
   };
   layoutOptions: {
     flow: string;
     '21': string;
     '36': string;
+    cluster: string;
   };
   smartHarmony: string;
   harmonyLong: {
@@ -141,6 +144,11 @@ export interface Strings {
   guidePianoHintLine1Prefix: string;
   guidePianoHintLine1Suffix: string;
   guidePianoHintLine2Suffix: string;
+  guideClusterExample: string;
+  keyMapLabel: string;
+  keyMapLow: string;
+  keyMapMid: string;
+  keyMapHigh: string;
 
   // Piano sound picker
   tierHeading: string;
@@ -190,6 +198,7 @@ export interface Strings {
     flow: string;
     '21': string;
     '36': string;
+    cluster: string;
   };
 
   // WaterfallStage & App
@@ -230,11 +239,12 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: '跟随节奏',
       demo: '原曲试听',
     },
-    layoutCycleTitle: '点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声',
+    layoutCycleTitle: '点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声 / 和弦簇',
     layouts: {
       flow: '顺手 8 键',
       '21': '21 键入门',
       '36': '36 键原声',
+      cluster: '和弦簇',
     },
     harmonyCycleTitle: '智能合音：按下主旋律时自动叠柔和协和和音，点击切换 关闭 / 柔和 / 丰满八度',
     harmonyShort: {
@@ -270,11 +280,13 @@ export const STRINGS: Record<Locale, Strings> = {
       flow: '8 键演奏',
       '21': '21 键白键',
       '36': '36 键全音',
+      cluster: '和弦簇',
     },
     layoutOptions: {
       flow: '8 键演奏（单排顺手）',
       '21': '21 键白键（Q–U / A–J / Z–M）',
       '36': '36 键全音（含黑键）',
+      cluster: '和弦簇（和弦挤在一小片键上）',
     },
     smartHarmony: '智能合音',
     harmonyLong: {
@@ -335,6 +347,11 @@ export const STRINGS: Record<Locale, Strings> = {
     guidePianoHintLine1Prefix: '按住 ',
     guidePianoHintLine1Suffix: ' 踩延音踏板',
     guidePianoHintLine2Suffix: ' 无缝跨八度，音条主次同显',
+    guideClusterExample: ' 一起按就是 C 大三和弦',
+    keyMapLabel: '电脑键盘图',
+    keyMapLow: '低音',
+    keyMapMid: '中音',
+    keyMapHigh: '高音',
 
     tierHeading: '钢琴音色',
     tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
@@ -383,6 +400,7 @@ export const STRINGS: Record<Locale, Strings> = {
       flow: '顺手律动 8 键 (ASDF · JKL;)',
       '21': '21 键入门模式',
       '36': '36 键原声模式',
+      cluster: '和弦簇模式',
     },
 
     loadingLibrary: '正在加载曲库...',
@@ -421,11 +439,12 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: 'Follow',
       demo: 'Preview',
     },
-    layoutCycleTitle: 'Cycle layout: Flow 8-Key (ASDF·JKL;) / 21-Key / 36-Key',
+    layoutCycleTitle: 'Cycle layout: Flow 8-Key (ASDF·JKL;) / 21-Key / 36-Key / Chord Cluster',
     layouts: {
       flow: 'Flow 8-Key',
       '21': '21-Key',
       '36': '36-Key',
+      cluster: 'Chord Cluster',
     },
     harmonyCycleTitle: 'Smart Harmony: layers gentle consonant harmonies on melody notes. Click to cycle Off / Soft / Rich',
     harmonyShort: {
@@ -461,11 +480,13 @@ export const STRINGS: Record<Locale, Strings> = {
       flow: '8-Key Flow',
       '21': '21-Key',
       '36': '36-Key',
+      cluster: 'Chord Cluster',
     },
     layoutOptions: {
       flow: '8-Key Flow (Home Row)',
       '21': '21-Key White Keys',
       '36': '36-Key Chromatic',
+      cluster: 'Chord Cluster (chords in one spot)',
     },
     smartHarmony: 'Smart Harmony',
     harmonyLong: {
@@ -526,6 +547,11 @@ export const STRINGS: Record<Locale, Strings> = {
     guidePianoHintLine1Prefix: 'Hold ',
     guidePianoHintLine1Suffix: ' for sustain pedal',
     guidePianoHintLine2Suffix: ' bridges octaves seamlessly',
+    guideClusterExample: ' together play a C major chord',
+    keyMapLabel: 'Computer keyboard map',
+    keyMapLow: 'Low',
+    keyMapMid: 'Mid',
+    keyMapHigh: 'High',
 
     tierHeading: 'Piano Sound',
     tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
@@ -575,6 +601,7 @@ export const STRINGS: Record<Locale, Strings> = {
       flow: 'Flow 8-Key (ASDF · JKL;)',
       '21': '21-Key Mode',
       '36': '36-Key Chromatic',
+      cluster: 'Chord Cluster',
     },
 
     loadingLibrary: 'Loading library...',
