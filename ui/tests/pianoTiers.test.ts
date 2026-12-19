@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { PianoTierId, PianoTierState } from '../src/types/music.ts';
+import type { PianoDownloadId, PianoTierId, PianoTierState } from '../src/types/music.ts';
 import {
   PianoTierController,
+  formatMegabytes,
+  pianoDownloadCard,
   pianoTierHint,
   type PianoTierView,
 } from '../src/utils/pianoTiers.ts';
 
+const SIZES = { plus: 0, pro: 399345188, ultra: 380604072 };
 const DIR = 'C:\\data\\soundfonts';
 
 function makeState(
@@ -18,21 +21,32 @@ function makeState(
       id,
       name: id,
       installed: installed.includes(id),
+      sizeBytes: SIZES[id],
     })),
     active: 'plus',
     loading: null,
     error: null,
     customName: null,
     soundfontDir: DIR,
+    download: null,
+    downloadError: null,
     ...change,
   };
 }
 
+function progress(
+  received: number,
+  id: PianoDownloadId = 'pro',
+  phase: 'downloading' | 'verifying' = 'downloading',
+): Pick<PianoTierState, 'download'> {
+  return { download: { id, received, total: SIZES[id], phase } };
+}
+
 async function setup(initial: PianoTierState | null) {
-  const calls: PianoTierId[] = [];
+  const calls: string[] = [];
   const env = {
     current: initial,
-    view: { state: null, missing: null, failed: false } as PianoTierView,
+    view: { state: null, paused: null, failed: false } as PianoTierView,
     calls,
     emit: (_state: PianoTierState) => {},
     unlistened: 0,
@@ -43,11 +57,23 @@ async function setup(initial: PianoTierState | null) {
       env.emit(env.current);
       return env.current;
     },
+    download: async (id: PianoDownloadId): Promise<PianoTierState | null> => {
+      calls.push(`download ${id}`);
+      env.current = { ...env.current!, ...progress(0, id), downloadError: null };
+      return env.current;
+    },
+    cancel: async (): Promise<PianoTierState | null> => {
+      calls.push('cancel');
+      env.current = { ...env.current!, download: null };
+      return env.current;
+    },
   };
   const controller = new PianoTierController(
     {
       get: () => env.get(),
       set: (id) => env.set(id),
+      download: (id) => env.download(id),
+      cancelDownload: () => env.cancel(),
       listen: async (cb) => {
         env.emit = cb;
         return () => env.unlistened++;
@@ -96,44 +122,77 @@ describe('PianoTierController', () => {
     assert.equal(env.view.state?.loading, null);
   });
 
-  it('explains a missing tier without asking the backend to load it', async () => {
+  it('downloads a missing tier once and follows it until the tier is in use', async () => {
     const { env, controller } = await setup(makeState({}, ['plus']));
-    await controller.select('pro');
-    assert.deepEqual(env.calls, []);
-    assert.deepEqual(pianoTierHint(env.view), {
-      kind: 'missing',
-      id: 'pro',
-      file: 'piano-pro.sf2',
-      dir: DIR,
-      error: null,
-    });
-    await controller.select('plus');
+    await controller.download('pro');
+    await controller.download('pro');
+    await controller.download('ultra');
+    assert.deepEqual(env.calls, ['download pro']);
+    env.emit(makeState(progress(SIZES.pro, 'pro', 'verifying'), ['plus']));
+    env.emit(makeState({ loading: 'pro' }, ['plus', 'pro']));
+    assert.equal(pianoDownloadCard(env.view.state!), null);
+    assert.deepEqual(pianoTierHint(env.view), { kind: 'loading', id: 'pro' });
+    env.emit(makeState({ active: 'pro' }, ['plus', 'pro']));
     assert.equal(pianoTierHint(env.view), null);
   });
 
-  it('loads a tier whose file was added after the app started', async () => {
-    const { env, controller } = await setup(makeState({}, ['plus']));
-    await controller.select('pro');
-    env.current = makeState({}, ['plus', 'pro']);
-    await controller.select('pro');
-    assert.deepEqual(env.calls, ['pro']);
-    assert.equal(env.view.missing, null);
+  it('still switches between installed tiers while another one downloads', async () => {
+    const { env, controller } = await setup(makeState({}, ['plus', 'ultra']));
+    await controller.download('pro');
+    await controller.select('ultra');
+    assert.deepEqual(env.calls, ['download pro', 'ultra']);
+    assert.equal(env.view.state?.download?.id, 'pro');
   });
 
-  it('lets the last click win over a slower check of a missing tier', async () => {
-    const { env, controller } = await setup(makeState({ active: 'ultra' }, ['plus', 'ultra']));
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    env.get = async () => {
-      await gate;
+  it('explains how to go on after cancelling, until the next click', async () => {
+    const { env, controller } = await setup(makeState({}, ['plus']));
+    await controller.cancelDownload();
+    assert.deepEqual(env.calls, []);
+    await controller.download('pro');
+    await controller.cancelDownload();
+    assert.equal(env.view.state?.download, null);
+    assert.deepEqual(pianoTierHint(env.view), { kind: 'paused', id: 'pro' });
+    await controller.download('pro');
+    assert.equal(env.view.paused, null);
+    assert.deepEqual(env.calls, ['download pro', 'cancel', 'download pro']);
+  });
+
+  it('does not get stuck when a progress event overtakes the reply to cancel', async () => {
+    const { env, controller } = await setup(makeState(progress(50), ['plus']));
+    env.cancel = async () => {
+      env.emit(makeState(progress(60), ['plus']));
+      env.current = makeState({}, ['plus']);
       return env.current;
     };
-    const slow = controller.select('pro');
-    await controller.select('plus');
-    release();
-    await slow;
+    await controller.cancelDownload();
+    assert.equal(env.view.state?.download, null);
+    assert.deepEqual(pianoTierHint(env.view), { kind: 'paused', id: 'pro' });
+  });
+
+  it('does not claim a stop when the tier was finished first or cancelling failed', async () => {
+    const { env, controller } = await setup(makeState(progress(50), ['plus']));
+    env.cancel = async () => {
+      throw new Error('ipc');
+    };
+    await assert.rejects(controller.cancelDownload(), /ipc/);
+    assert.equal(env.view.paused, null);
+    env.cancel = async () => makeState({ active: 'pro' }, ['plus', 'pro']);
+    await controller.cancelDownload();
+    assert.equal(pianoTierHint(env.view), null);
+  });
+
+  it('lets a later click win over a download that finds the file already there', async () => {
+    const { env, controller } = await setup(makeState({}, ['plus']));
+    let reply = (_state: PianoTierState) => {};
+    env.download = () => new Promise((resolve) => (reply = resolve));
+    const download = controller.download('pro');
+    const back = controller.select('plus');
     assert.deepEqual(env.calls, ['plus']);
-    assert.equal(env.view.missing, null);
+    env.current = makeState({}, ['plus', 'pro']);
+    reply(makeState({ loading: 'pro' }, ['plus', 'pro']));
+    await Promise.all([download, back]);
+    assert.equal(env.view.state?.loading, null);
+    assert.equal(env.view.state?.active, 'plus');
   });
 
   it('skips repeat clicks but allows cancelling a load and retrying an error', async () => {
@@ -220,17 +279,6 @@ describe('PianoTierController', () => {
     assert.equal(env.view.state?.loading, null);
   });
 
-  it('shows a load error that arrives while a missing tier is explained', async () => {
-    const { env, controller } = await setup(makeState({}, ['plus', 'pro']));
-    await controller.select('pro');
-    await controller.select('ultra');
-    const before = pianoTierHint(env.view);
-    assert.equal(before?.kind, 'missing');
-    const error = '无法读取 piano-pro.sf2，请检查文件是否完整、版本是否正确。';
-    env.emit(makeState({ error }, ['plus', 'pro']));
-    assert.deepEqual(pianoTierHint(env.view), { ...before, error });
-  });
-
   it('reports a failed start and recovers on retry with a single subscription', async () => {
     let view: PianoTierView | null = null;
     let listens = 0;
@@ -242,6 +290,8 @@ describe('PianoTierController', () => {
           return makeState();
         },
         set: async () => null,
+        download: async () => null,
+        cancelDownload: async () => null,
         listen: async () => {
           if (++listens === 1) throw new Error('listen');
           return () => {};
@@ -250,18 +300,19 @@ describe('PianoTierController', () => {
       (next) => (view = next),
     );
     await controller.start();
-    assert.deepEqual(view, { state: null, missing: null, failed: true });
+    assert.deepEqual(view, { state: null, paused: null, failed: true });
     await controller.start();
     assert.deepEqual([listens, gets], [2, 1]);
-    assert.deepEqual(view, { state: null, missing: null, failed: true });
+    assert.deepEqual(view, { state: null, paused: null, failed: true });
     await controller.start();
     assert.deepEqual([listens, gets], [2, 2]);
-    assert.deepEqual(view, { state: makeState(), missing: null, failed: false });
+    assert.deepEqual(view, { state: makeState(), paused: null, failed: false });
   });
 
   it('stays empty without a backend and stops updating after dispose', async () => {
     const { env, controller } = await setup(null);
     await controller.select('pro');
+    await controller.download('pro');
     assert.deepEqual(env.calls, []);
     assert.equal(env.view.state, null);
     assert.equal(env.view.failed, false);
@@ -274,7 +325,7 @@ describe('PianoTierController', () => {
 
 describe('pianoTierHint', () => {
   const hint = (change: Partial<PianoTierState>) =>
-    pianoTierHint({ state: makeState(change), missing: null, failed: false });
+    pianoTierHint({ state: makeState(change), paused: null, failed: false });
 
   it('shows the folder only for sound file errors', () => {
     const file = '无法读取 piano-pro.sf2，请检查文件是否完整、版本是否正确。';
@@ -287,5 +338,59 @@ describe('pianoTierHint', () => {
     const custom = { active: 'custom', customName: 'piano.sf2' } as const;
     assert.deepEqual(hint(custom), { kind: 'custom', name: 'piano.sf2' });
     assert.deepEqual(hint({ ...custom, loading: 'pro' }), { kind: 'loading', id: 'pro' });
+  });
+});
+
+describe('pianoDownloadCard', () => {
+  const card = (change: Partial<PianoTierState>, installed: PianoTierId[] = ['plus']) =>
+    pianoDownloadCard(makeState(change, installed));
+
+  it('rounds progress down and names the tier that has to wait', () => {
+    const almost = card(progress(SIZES.pro - 1));
+    assert.deepEqual(almost, {
+      kind: 'progress',
+      id: 'pro',
+      verifying: false,
+      percent: 99,
+      received: SIZES.pro - 1,
+      total: SIZES.pro,
+      waiting: 'ultra',
+    });
+    const last = card(progress(0, 'ultra', 'verifying'), ['plus', 'pro']);
+    assert.ok(last?.kind === 'progress');
+    assert.deepEqual([last.percent, last.waiting], [100, null]);
+  });
+
+  it('uses the known size when the total is missing', () => {
+    const half = card({
+      download: { id: 'pro', received: SIZES.pro / 2, total: 0, phase: 'downloading' },
+    });
+    assert.ok(half?.kind === 'progress');
+    assert.equal(half.percent, 50);
+  });
+
+  it('shows a failure until a new download starts or the file is there', () => {
+    const downloadError = { id: 'pro', message: '网络断了，请联网后重试。' } as const;
+    assert.deepEqual(card({ downloadError }), {
+      kind: 'failed',
+      ...downloadError,
+      file: 'piano-pro.sf2',
+      dir: DIR,
+    });
+    assert.equal(card({ downloadError, ...progress(0) })?.kind, 'progress');
+    assert.equal(card({ downloadError }, ['plus', 'pro']), null);
+  });
+
+  it('leaves errors about the sound itself visible next to a download', () => {
+    const error = '声音输出已停止，请重启应用。';
+    const state = makeState({ error, ...progress(1) }, ['plus']);
+    const hint = pianoTierHint({ state, paused: null, failed: false });
+    assert.deepEqual(hint, { kind: 'error', message: error, dir: null });
+    assert.equal(pianoDownloadCard(state)?.kind, 'progress');
+  });
+
+  it('shows sizes in whole megabytes', () => {
+    assert.equal(formatMegabytes(SIZES.pro), '399');
+    assert.equal(formatMegabytes(SIZES.ultra), '381');
   });
 });

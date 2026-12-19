@@ -146,13 +146,24 @@ export interface Strings {
   tierHeading: string;
   tierLabels: Record<PianoTierId, string>;
   tierNotes: Record<PianoTierId, string>;
-  tierNotInstalled: string;
+  tierDownload: string;
+  tierDownloadTitle: (label: string, size: string) => string;
+  tierDownloadingTag: string;
+  tierVerifyingTag: string;
+  tierDownloading: (label: string) => string;
+  tierVerifying: (label: string) => string;
+  tierDownloadCancel: string;
+  tierDownloadNote: string;
+  tierDownloadWait: (waiting: string, current: string) => string;
+  tierDownloadPaused: (label: string) => string;
+  tierDownloadFailed: (label: string) => string;
   tierLoadingTag: string;
   tierCustom: string;
   tierCustomHint: (name: string | null) => string;
   tierLoading: (label: string) => string;
-  tierMissing: (label: string, file: string) => string;
-  tierMissingAlt: string;
+  tierManual: string;
+  tierManualSteps: (label: string, file: string) => string;
+  tierManualAlt: string;
   tierFolder: string;
   tierCopyPath: string;
   tierCopied: string;
@@ -160,6 +171,8 @@ export interface Strings {
   tierRetry: string;
   tierRetrying: string;
   toastTierFailed: (msg: string) => string;
+  toastTierDownloadFailed: (msg: string) => string;
+  toastTierCancelFailed: (msg: string) => string;
 
   // PianoDeck
   leftHand: string;
@@ -326,15 +339,26 @@ export const STRINGS: Record<Locale, Strings> = {
     tierHeading: '钢琴音色',
     tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
     tierNotes: { plus: '自带', pro: '雅马哈', ultra: '施坦威' },
-    tierNotInstalled: '未安装',
+    tierDownload: '下载',
+    tierDownloadTitle: (label, size) => `下载 ${label}，约 ${size} MB`,
+    tierDownloadingTag: '下载中',
+    tierVerifyingTag: '校验中',
+    tierDownloading: (label) => `正在下载 ${label}`,
+    tierVerifying: (label) => `正在校验 ${label}`,
+    tierDownloadCancel: '取消',
+    tierDownloadNote: '下载时可以照常弹琴、换音色。',
+    tierDownloadWait: (waiting, current) => `${waiting} 要等 ${current} 下完才能下载。`,
+    tierDownloadPaused: (label) => `${label} 已停止下载。再点一下 ${label}，会接着上次的进度下。`,
+    tierDownloadFailed: (label) => `${label} 没有下载成功`,
     tierLoadingTag: '加载中',
     tierCustom: '自定义音源',
     tierCustomHint: (name) =>
       `正在用你自己放的音源${name ? `：${name}` : ''}。想换的话，点上面任意一档。`,
     tierLoading: (label) => `正在加载 ${label}，可以接着弹，好了会自动换上。`,
-    tierMissing: (label, file) =>
-      `${label} 还没装。把 ${file} 放进下面这个文件夹（没有就新建），再点一次 ${label}。`,
-    tierMissingAlt: '也可以直接放在本程序旁边。',
+    tierManual: '也可以自己放文件',
+    tierManualSteps: (label, file) =>
+      `把 ${file} 放进下面这个文件夹（没有就新建），再点一次 ${label}。`,
+    tierManualAlt: '直接放在本程序旁边也行。',
     tierFolder: '音色目录：',
     tierCopyPath: '复制路径',
     tierCopied: '已复制',
@@ -342,6 +366,8 @@ export const STRINGS: Record<Locale, Strings> = {
     tierRetry: '重试',
     tierRetrying: '正在重试…',
     toastTierFailed: (msg) => `切换音色失败：${msg}`,
+    toastTierDownloadFailed: (msg) => `没能开始下载：${msg}`,
+    toastTierCancelFailed: (msg) => `没能停止下载：${msg}`,
 
     leftHand: '左手',
     rightHand: '右手',
@@ -504,15 +530,27 @@ export const STRINGS: Record<Locale, Strings> = {
     tierHeading: 'Piano Sound',
     tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
     tierNotes: { plus: 'Built-in', pro: 'Yamaha', ultra: 'Steinway' },
-    tierNotInstalled: 'Not installed',
+    tierDownload: 'Get',
+    tierDownloadTitle: (label, size) => `Download ${label}, about ${size} MB`,
+    tierDownloadingTag: 'Getting…',
+    tierVerifyingTag: 'Checking',
+    tierDownloading: (label) => `Downloading ${label}`,
+    tierVerifying: (label) => `Checking ${label}`,
+    tierDownloadCancel: 'Cancel',
+    tierDownloadNote: 'You can keep playing and switch sounds.',
+    tierDownloadWait: (waiting, current) => `${waiting} can be downloaded once ${current} is done.`,
+    tierDownloadPaused: (label) =>
+      `${label} download stopped. Click ${label} again to continue where it left off.`,
+    tierDownloadFailed: (label) => `${label} was not downloaded`,
     tierLoadingTag: 'Loading',
     tierCustom: 'Custom sound',
     tierCustomHint: (name) =>
       `Using your own sound file${name ? `: ${name}` : ''}. Pick any option above to switch.`,
     tierLoading: (label) => `Loading ${label}. Keep playing, it switches when ready.`,
-    tierMissing: (label, file) =>
-      `${label} is not installed. Put ${file} in this folder (create it if needed), then click ${label} again.`,
-    tierMissingAlt: 'Or put it right next to the app.',
+    tierManual: 'Or add the file yourself',
+    tierManualSteps: (label, file) =>
+      `Put ${file} in this folder (create it if needed), then click ${label} again.`,
+    tierManualAlt: 'Right next to the app works too.',
     tierFolder: 'Sound folder:',
     tierCopyPath: 'Copy path',
     tierCopied: 'Copied',
@@ -520,6 +558,8 @@ export const STRINGS: Record<Locale, Strings> = {
     tierRetry: 'Retry',
     tierRetrying: 'Retrying…',
     toastTierFailed: (msg) => `Could not switch the piano sound: ${msg}`,
+    toastTierDownloadFailed: (msg) => `Could not start the download: ${msg}`,
+    toastTierCancelFailed: (msg) => `Could not stop the download: ${msg}`,
 
     leftHand: 'Left',
     rightHand: 'Right',

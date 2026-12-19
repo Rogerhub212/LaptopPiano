@@ -29,6 +29,7 @@ import type {
   HarmonyMode,
   LayoutMode,
   LoadedSong,
+  PianoDownloadId,
   PianoTierId,
   PlayMode,
   RuntimeNote,
@@ -690,7 +691,7 @@ export const App: React.FC = () => {
 
   const [pianoTiers, setPianoTiers] = useState<PianoTierView>({
     state: null,
-    missing: null,
+    paused: null,
     failed: false,
   });
   const pianoTierRef = useRef<PianoTierController | null>(null);
@@ -699,6 +700,8 @@ export const App: React.FC = () => {
       {
         get: backend.getPianoTiers,
         set: backend.setPianoTier,
+        download: backend.downloadPianoTier,
+        cancelDownload: backend.cancelPianoDownload,
         listen: backend.onPianoTiersChanged,
       },
       setPianoTiers,
@@ -717,6 +720,18 @@ export const App: React.FC = () => {
   const handleSelectPianoTier = (id: PianoTierId) => {
     pianoTierRef.current?.select(id).catch((err: unknown) => {
       showToast(t.toastTierFailed(err instanceof Error ? err.message : String(err)), true);
+    });
+  };
+
+  const handleDownloadPianoTier = (id: PianoDownloadId) => {
+    pianoTierRef.current?.download(id).catch((err: unknown) => {
+      showToast(t.toastTierDownloadFailed(err instanceof Error ? err.message : String(err)), true);
+    });
+  };
+
+  const handleCancelPianoDownload = () => {
+    pianoTierRef.current?.cancelDownload().catch((err: unknown) => {
+      showToast(t.toastTierCancelFailed(err instanceof Error ? err.message : String(err)), true);
     });
   };
 
@@ -1707,6 +1722,8 @@ export const App: React.FC = () => {
           transcribing={transcribing}
           pianoTiers={pianoTiers}
           onSelectPianoTier={handleSelectPianoTier}
+          onDownloadPianoTier={handleDownloadPianoTier}
+          onCancelPianoDownload={handleCancelPianoDownload}
           onRetryPianoTiers={handleRetryPianoTiers}
         />
 

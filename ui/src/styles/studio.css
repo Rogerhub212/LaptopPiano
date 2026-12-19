@@ -470,11 +470,13 @@ body,
 }
 
 .side-scroll::-webkit-scrollbar,
+.tier-panel::-webkit-scrollbar,
 .popover::-webkit-scrollbar {
   width: 5px;
 }
 
 .side-scroll::-webkit-scrollbar-thumb,
+.tier-panel::-webkit-scrollbar-thumb,
 .popover::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.1);
   border-radius: 999px;
@@ -632,9 +634,14 @@ body,
 
 /* Piano sound picker */
 .tier-panel {
+  position: relative;
+  container-type: inline-size;
   padding: 12px;
   border-top: 1px solid var(--line);
-  flex-shrink: 0;
+  /* The song list gives way first; in a very low window this panel scrolls. */
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .tier-head {
@@ -653,7 +660,7 @@ body,
 
 .tier-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -697,6 +704,36 @@ body,
   color: var(--text-muted);
 }
 
+.tier-btn.missing small {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  align-content: flex-start;
+  column-gap: 3px;
+}
+
+/* "Download" and the size need two lines here; keep both so the row never changes height. */
+@container (max-width: 225px) {
+  .tier-row:has(.missing) small {
+    min-height: 26px;
+    line-height: 13px;
+  }
+}
+
+.tier-btn.waiting {
+  opacity: 0.5;
+}
+
+.tier-btn[aria-disabled="true"] {
+  cursor: default;
+}
+
+.tier-btn[aria-disabled="true"]:hover {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--line-strong);
+}
+
 .tier-btn.active {
   background: var(--gold-soft);
   border-color: rgba(214, 169, 87, 0.5);
@@ -736,6 +773,109 @@ body,
 .tier-hint .tier-retry {
   margin-top: 4px;
   padding-left: 0;
+}
+
+/* Opens slowly instead of pushing the song list up at once. */
+.tier-reveal {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: tierReveal 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tierReveal {
+  from { grid-template-rows: 0fr; opacity: 0; }
+}
+
+.tier-card {
+  min-height: 0;
+  overflow: hidden;
+  padding: 10px 4px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.tier-card-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tier-card-row .pop-link-btn {
+  flex-shrink: 0;
+  padding-right: 0;
+}
+
+.tier-card-title {
+  min-width: 0;
+  color: var(--text);
+}
+
+.tier-card.failed .tier-card-title {
+  color: var(--danger);
+}
+
+.tier-percent,
+.tier-size {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tier-percent {
+  color: var(--gold);
+}
+
+.tier-track {
+  height: 3px;
+  margin: 6px 0 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.tier-track > div {
+  height: 100%;
+  background: var(--gold);
+  transform-origin: left;
+  transition: transform 0.5s ease-out;
+}
+
+.tier-track.verifying > div {
+  animation: tierPulse 2s ease-in-out infinite;
+}
+
+.tier-card details {
+  margin-top: 4px;
+}
+
+.tier-card summary {
+  cursor: pointer;
+}
+
+.tier-card summary:hover {
+  color: var(--text);
+}
+
+.tier-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tier-reveal,
+  .tier-track.verifying > div,
+  .tier-btn.loading small {
+    animation: none;
+  }
+
+  .tier-track > div {
+    transition: none;
+  }
 }
 
 .tier-path {

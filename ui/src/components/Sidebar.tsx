@@ -2,6 +2,7 @@ import React from 'react';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
+  PianoDownloadId,
   PianoTierId,
   SongSummary,
   TranscribePreset,
@@ -26,6 +27,8 @@ interface SidebarProps {
   transcribing: TranscribeProgress | null;
   pianoTiers: PianoTierView;
   onSelectPianoTier: (id: PianoTierId) => void;
+  onDownloadPianoTier: (id: PianoDownloadId) => void;
+  onCancelPianoDownload: () => void;
   onRetryPianoTiers: () => Promise<void>;
 }
 
@@ -46,6 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   transcribing,
   pianoTiers,
   onSelectPianoTier,
+  onDownloadPianoTier,
+  onCancelPianoDownload,
   onRetryPianoTiers,
 }) => {
   const t = STRINGS[locale];
@@ -194,6 +199,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         locale={locale}
         view={pianoTiers}
         onSelect={onSelectPianoTier}
+        onDownload={onDownloadPianoTier}
+        onCancelDownload={onCancelPianoDownload}
         onRetry={onRetryPianoTiers}
       />
 

@@ -99,16 +99,26 @@ export interface AudioSettings {
 }
 
 export type PianoTierId = 'plus' | 'pro' | 'ultra';
+/** Tiers that are not part of the app and have to be downloaded. */
+export type PianoDownloadId = Exclude<PianoTierId, 'plus'>;
 
 /** Mirrors PianoTierState in src-tauri/src/audio/tiers.rs. */
 export interface PianoTierState {
-  tiers: { id: PianoTierId; name: string; installed: boolean }[];
+  tiers: { id: PianoTierId; name: string; installed: boolean; sizeBytes: number }[];
   active: PianoTierId | 'custom';
   loading: PianoTierId | null;
   /** Ready to show to the user as is. */
   error: string | null;
   customName: string | null;
   soundfontDir: string;
+  download: {
+    id: PianoDownloadId;
+    received: number;
+    total: number;
+    phase: 'downloading' | 'verifying';
+  } | null;
+  /** `message` is ready to show to the user as is. Cleared when the next download starts. */
+  downloadError: { id: PianoDownloadId; message: string } | null;
 }
 
 export interface TranscribeProgress {

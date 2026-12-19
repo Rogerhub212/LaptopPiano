@@ -5,6 +5,7 @@ import type {
   BeatAccent,
   LayoutMode,
   LoadedSong,
+  PianoDownloadId,
   PianoTierId,
   PianoTierState,
   SongSummary,
@@ -127,6 +128,17 @@ export const backend = {
   async setPianoTier(id: PianoTierId): Promise<PianoTierState | null> {
     if (!isTauriRuntime()) return null;
     return await invoke<PianoTierState>('set_piano_tier', { id });
+  },
+
+  /** Answers right away; progress arrives through `onPianoTiersChanged`. */
+  async downloadPianoTier(id: PianoDownloadId): Promise<PianoTierState | null> {
+    if (!isTauriRuntime()) return null;
+    return await invoke<PianoTierState>('download_piano_tier', { id });
+  },
+
+  async cancelPianoDownload(): Promise<PianoTierState | null> {
+    if (!isTauriRuntime()) return null;
+    return await invoke<PianoTierState>('cancel_piano_download');
   },
 
   async onPianoTiersChanged(cb: (state: PianoTierState) => void): Promise<UnlistenFn> {
