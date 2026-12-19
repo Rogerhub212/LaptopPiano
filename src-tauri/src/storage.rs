@@ -213,7 +213,7 @@ fn temp_sibling_path(dest: &Path) -> std::io::Result<PathBuf> {
     Ok(parent.join(format!("{name}.tmp.{}.{seq}", std::process::id())))
 }
 
-fn write_atomic(dest: &Path, bytes: &[u8], simulate_replace_fail: bool) -> std::io::Result<()> {
+pub(crate) fn write_atomic(dest: &Path, bytes: &[u8], simulate_replace_fail: bool) -> std::io::Result<()> {
     let tmp = temp_sibling_path(dest)?;
     let write_res = (|| -> std::io::Result<()> {
         use std::io::Write;
@@ -291,7 +291,7 @@ fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::rename(src, dst)
 }
 
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     if let Some(custom) = std::env::var_os("LAPTOPPIANO_DATA_DIR") {
         let p = PathBuf::from(custom);
         if !p.as_os_str().is_empty() {

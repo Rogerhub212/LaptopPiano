@@ -35,18 +35,18 @@ def read_bank(path):
     return chunks, samples, headers, zones
 
 
-def verify(samples, headers, zones, layers):
+def verify(samples, headers, zones, layers, sample_rate=RATE):
     if len(headers) != len(zones) or len(headers) != 60 * layers:
-        raise ValueError('Unexpected C5 sample count')
+        raise ValueError('Unexpected sample count')
     coverage = np.zeros((128, 128), dtype=int)
     offset = 0
     for index, (header, zone) in enumerate(zip(headers, zones)):
         _, start, end, _, _, rate, pitch, tuning, link, side = header
         partner = headers[index ^ 1]
-        if (link != index ^ 1 or side != (2 if index % 2 else 4) or rate != RATE
+        if (link != index ^ 1 or side != (2 if index % 2 else 4) or rate != sample_rate
                 or (pitch, tuning) != partner[6:8] or end - start != partner[2] - partner[1]
                 or zone[53] != index or zone[17] != (500 if index % 2 else 65036)
-                or any(zone.get(key) != zones[link].get(key) for key in (43, 44, 38, 52))):
+                or any(zone.get(key) != zones[link].get(key) for key in (43, 44, 38, 48, 52))):
             raise ValueError(f'Invalid stereo pair at {index}')
         if start != offset or end <= start or samples[end:end+46].any():
             raise ValueError(f'Invalid sample or padding at {index}')
@@ -57,15 +57,21 @@ def verify(samples, headers, zones, layers):
         raise ValueError('Incorrect padding length or key/velocity coverage')
 
 
-def brighten(stereo, pitch):
-    limit = int(RATE * np.interp(pitch, [21, 48, 78, 108], [9.6, 6.85, 4.7, 2.4]))
-    block = RATE // 10
+def trim(stereo, pitch, rate, limits):
+    limit = int(rate * np.interp(pitch, [21, 48, 78, 108], limits))
+    block = rate // 10
     energy = np.mean(stereo[:, :stereo.shape[1]//block*block].reshape(2, -1, block)**2, axis=(0, 2))
     audible = np.flatnonzero(energy > energy.max() * 1e-6)
     length = min(stereo.shape[1], limit, (audible[-1] + 6) * block)
     stereo = stereo[:, :length]
-    fade = min(length // 4, RATE * 3 // 2)
+    fade = min(length // 4, rate * 3 // 2)
     stereo[:, -fade:] *= np.cos(np.linspace(0, np.pi/2, fade))**2
+    return stereo
+
+
+def brighten(stereo, pitch):
+    stereo = trim(stereo, pitch, RATE, [9.6, 6.85, 4.7, 2.4])
+    length = stereo.shape[1]
     size = 1 << (length + 1023).bit_length()
     freq_sq = np.fft.rfftfreq(size, 1/RATE)**2
     gain = 10 ** (0.4 * freq_sq / (freq_sq + 2200**2))
@@ -81,9 +87,7 @@ def build(source, output):
         raise ValueError('Output must differ from source')
     chunks, samples, headers, zones = read_bank(source)
     verify(samples, headers, zones, 16)
-    waves = []
-    bags, generators, records = bytearray(), bytearray(), bytearray()
-    offset = 0
+    channels = []
     for index in range(0, len(headers), 2):
         layer = index // 2 % 16 + 1
         if layer not in LAYERS:
@@ -91,33 +95,39 @@ def build(source, output):
         pair = headers[index:index+2]
         stereo = np.array([samples[row[1]:row[2]] for row in pair], dtype=np.float32)
         for side, wave in enumerate(brighten(stereo, pair[0][6])):
-            sample_id = len(waves)
             zone = zones[index + side]
             if layer == 2:
                 zone[44] = 1 | (39 << 8)
             elif layer == 6:
                 zone[44] = 40 | (50 << 8)
-            zone[53] = sample_id
-            bags.extend(PAIR.pack(len(generators)//4, 0))
-            for item in zone.items():
-                generators.extend(PAIR.pack(*item))
-            row = pair[side]
-            end = offset + len(wave)
-            records.extend(HEADER.pack(row[0], offset, end, offset+8, end-8, *row[5:8], sample_id ^ 1, row[9]))
-            waves.append(wave)
-            offset = end + 46
+            channels.append((pair[side], zone, wave))
+    gain = 32000 / float(max(np.abs(wave).max() for _, _, wave in channels))
+    write_bank(output, chunks, channels, BANK, RATE, len(LAYERS), gain)
 
-    chunks[b'inst'] = chunks[b'inst'][:-2] + struct.pack('<H', len(waves))
+
+def write_bank(output, chunks, channels, bank, rate, layers, gain):
+    bags, generators, records = bytearray(), bytearray(), bytearray()
+    offset = 0
+    for sample_id, (row, zone, wave) in enumerate(channels):
+        zone[53] = sample_id
+        bags.extend(PAIR.pack(len(generators)//4, 0))
+        for item in zone.items():
+            generators.extend(PAIR.pack(*item))
+        end = offset + len(wave)
+        records.extend(HEADER.pack(row[0], offset, end, offset+8, end-8, *row[5:8], sample_id ^ 1, row[9]))
+        offset = end + 46
+
+    chunks[b'inst'] = chunks[b'inst'][:-2] + struct.pack('<H', len(channels))
     chunks[b'ibag'] = bags + PAIR.pack(len(generators)//4, 0)
     chunks[b'igen'] = generators + bytes(4)
     chunks[b'shdr'] = records + chunks[b'shdr'][-HEADER.size:]
-    chunks[b'INAM'] = BANK
+    chunks[b'INAM'] = bank
     info = chunk(b'LIST', b'INFO' + b''.join(chunk(key, chunks[key]) for key in (b'ifil', b'isng', b'INAM')))
     tables = b'phdr pbag pmod pgen inst ibag imod igen shdr'.split()
     pdta = chunk(b'LIST', b'pdta' + b''.join(chunk(key, chunks[key]) for key in tables))
     size = 12 + len(info) + 20 + offset*2 + len(pdta)
-    gain = 32000 / float(max(np.abs(wave).max() for wave in waves))
-    print(f'{size:,} bytes, global gain {gain:.8f}, bass min {min(map(len, waves[:192]))/RATE:.2f}s')
+    bass = min(len(wave) for row, _, wave in channels if row[6] <= 42) / rate
+    print(f'{size:,} bytes, global gain {gain:.8f}, bass min {bass:.2f}s')
     if size > 400_000_000:
         raise ValueError('Bank exceeds size budget')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -125,11 +135,11 @@ def build(source, output):
         stream.write(struct.pack('<4sI4s', b'RIFF', size-8, b'sfbk'))
         stream.write(info)
         stream.write(struct.pack('<4sI8sI', b'LIST', offset*2+12, b'sdtasmpl', offset*2))
-        for wave in waves:
+        for _, _, wave in channels:
             stream.write(np.rint(wave * gain).astype('<i2').tobytes())
             stream.write(bytes(92))
         stream.write(pdta)
-    verify(*read_bank(output)[1:], len(LAYERS))
+    verify(*read_bank(output)[1:], layers, rate)
     print('Stereo, velocity coverage and zero padding OK')
 
 
