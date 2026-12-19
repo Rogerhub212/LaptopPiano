@@ -2,6 +2,8 @@
 
 ## Piano tiers
 
+Use Download in the app to install Pro or Ultra, or to resume an interrupted download.
+
 Plus uses the embedded grand piano. Pro and Ultra use separate SoundFonts. Place `piano-pro.sf2` and `piano-ultra.sf2` beside the executable or in the application data folder's `soundfonts` subdirectory. Files beside the executable take priority. A valid `LAPTOPPIANO_SF2` override or legacy `piano.sf2` takes precedence on launch. Otherwise the first launch selects the highest installed tier. The app saves explicit selections in `piano-tier.txt` in the data folder.
 
 ## Pro · `piano-pro.sf2` (399.35 MB)

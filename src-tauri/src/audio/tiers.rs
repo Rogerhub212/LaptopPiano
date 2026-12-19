@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 
+mod download;
+
 const TIERS: [(&str, &str); 3] = [
     ("plus", "Yamaha Disklavier Pro"),
     ("pro", "Yamaha C5 · Salamander Bright"),
@@ -19,10 +21,12 @@ const TIERS: [(&str, &str); 3] = [
 ];
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Tier {
     id: &'static str,
     name: &'static str,
     installed: bool,
+    size_bytes: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,6 +38,8 @@ pub struct PianoTierState {
     error: Option<String>,
     custom_name: Option<String>,
     soundfont_dir: String,
+    download: Option<download::Progress>,
+    download_error: Option<download::DownloadError>,
 }
 
 impl PianoTierState {
@@ -69,6 +75,7 @@ impl Paths {
             id,
             name,
             installed: id == "plus" || self.package(id).is_some(),
+            size_bytes: download::package(id).map_or(0, |pack| pack.size),
         })
     }
 
@@ -105,6 +112,7 @@ struct Shared {
 pub struct Tiers {
     shared: Arc<Shared>,
     requests: Sender<(u64, &'static str)>,
+    downloads: Sender<download::Job>,
 }
 
 pub(super) struct Loader {
@@ -141,6 +149,8 @@ impl Tiers {
             error: None,
             custom_name: None,
             soundfont_dir: dir.to_string_lossy().into_owned(),
+            download: None,
+            download_error: None,
         };
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
@@ -150,10 +160,12 @@ impl Tiers {
         });
         let (requests, receive) = channel();
         requests.send((0, preferred)).unwrap();
+        let downloads = download::worker(shared.clone(), requests.clone());
         (
             Self {
                 shared: shared.clone(),
                 requests,
+                downloads,
             },
             Loader {
                 shared,
@@ -172,24 +184,34 @@ impl Tiers {
     pub fn select(&self, id: &str) -> PianoTierState {
         let mut state = self.shared.state.lock().unwrap();
         if let Some(&(id, _)) = TIERS.iter().find(|entry| entry.0 == id) {
-            if id == state.active && state.loading.is_none() {
-                if state.error.take().is_some() {
-                    (self.shared.emit)(state.clone());
-                }
-                return state.clone();
+            if let Some(download) = &mut state.download {
+                download.auto_select = false;
             }
-            let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            state.loading = (id != state.active).then_some(id);
-            state.error = None;
-            if self.requests.send((generation, id)).is_err() {
-                state.loading = None;
-                state.error = Some("声音输出已停止，请重启应用。".into());
-            }
+            self.shared.select(&mut state, &self.requests, id);
         } else {
             state.error = Some("没有这个音色档位。".into());
+            (self.shared.emit)(state.clone());
         }
-        (self.shared.emit)(state.clone());
         state.clone()
+    }
+}
+
+impl Shared {
+    fn select(&self, state: &mut PianoTierState, requests: &Sender<(u64, &'static str)>, id: &'static str) {
+        if id == state.active && state.loading.is_none() {
+            if state.error.take().is_some() {
+                (self.emit)(state.clone());
+            }
+            return;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.loading = (id != state.active).then_some(id);
+        state.error = None;
+        if requests.send((generation, id)).is_err() {
+            state.loading = None;
+            state.error = Some("声音输出已停止，请重启应用。".into());
+        }
+        (self.emit)(state.clone());
     }
 }
 
@@ -390,6 +412,8 @@ impl Fade {
 
 #[cfg(test)]
 mod tests {
+    mod downloads;
+
     use super::*;
     use crate::audio::{make_engine_with_candidates, Msg};
     use std::time::{Duration, Instant};
