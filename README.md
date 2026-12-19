@@ -50,8 +50,8 @@ Grab the latest prebuilt installer from [**GitHub Releases**](https://github.com
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `LaptopPiano_0.1.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
-| **macOS (Universal)** | `LaptopPiano_0.1.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
+| **Windows (x64)** | `LaptopPiano_0.2.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
+| **macOS (Universal)** | `LaptopPiano_0.2.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
 
 > **macOS First Launch**: Builds are currently unsigned. If macOS Gatekeeper blocks the first launch, open **System Settings → Privacy & Security** and click **Open Anyway**.
 
