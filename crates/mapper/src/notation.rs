@@ -106,13 +106,25 @@ fn apply_musical_dynamics(notes: &mut [Note], beats_per_bar: u8) {
         let pos_in_bar = (start as f64 % bar_ticks) / tpb;
         let beat_frac = pos_in_bar.fract();
         let metric_delta: f64 = if pos_in_bar < 0.05 {
-            if track == 0 { 8.0 } else { 6.0 }
+            if track == 0 {
+                8.0
+            } else {
+                6.0
+            }
         } else if (beats_per_bar == 4 && (pos_in_bar - 2.0).abs() < 0.05)
             || (beats_per_bar == 6 && (pos_in_bar - 3.0).abs() < 0.05)
         {
-            if track == 0 { 3.0 } else { 2.0 }
+            if track == 0 {
+                3.0
+            } else {
+                2.0
+            }
         } else if beat_frac > 0.15 && beat_frac < 0.85 {
-            if track == 0 { -7.0 } else { -6.0 }
+            if track == 0 {
+                -7.0
+            } else {
+                -6.0
+            }
         } else {
             -2.0
         };
@@ -236,7 +248,10 @@ mod tests {
         assert_eq!(melody[3].start, 1440);
         assert!((s.initial_bpm() - 90.0).abs() < 0.2);
         // Verify musical dynamics vary across downbeats, off-beats, and chord voices.
-        assert!(melody[2].velocity > melody[1].velocity, "top melody note should voice above lower chord tone");
+        assert!(
+            melody[2].velocity > melody[1].velocity,
+            "top melody note should voice above lower chord tone"
+        );
         assert!(melody[0].velocity != melody[3].velocity || melody[0].velocity != melody[1].velocity);
     }
 }
