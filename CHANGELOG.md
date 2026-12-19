@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - Chord Cluster layout: 36 notes on single keys, with the notes of a chord next to each other (`G + H + J` plays C major) and no `Shift` for black keys. A computer keyboard map shows the next keys faintly, then solid once pressing them counts.

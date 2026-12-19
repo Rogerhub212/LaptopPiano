@@ -51,8 +51,8 @@
 
 | 平台 | 安装包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `LaptopPiano_0.2.0_x64-setup.exe` | 标准 NSIS 安装向导，当前用户安装，无需管理员权限 |
-| **macOS (通用版)** | `LaptopPiano_0.2.0_universal.dmg` | 原生支持 Apple Silicon (M 系列) 与 Intel，拖入「应用程序」即可 |
+| **Windows (x64)** | `LaptopPiano_0.3.0_x64-setup.exe` | 标准 NSIS 安装向导，当前用户安装，无需管理员权限 |
+| **macOS (通用版)** | `LaptopPiano_0.3.0_universal.dmg` | 原生支持 Apple Silicon (M 系列) 与 Intel，拖入「应用程序」即可 |
 
 > **macOS 首次打开提示**：由于目前为自编译未公证版本，首次打开如遇系统拦截，请在「系统设置 → 隐私与安全性」中点击 **「仍要打开」** 即可正常使用。
 
