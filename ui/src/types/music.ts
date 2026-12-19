@@ -1,5 +1,5 @@
 export type PlayMode = 'wait' | 'follow' | 'demo';
-export type LayoutMode = 'flow' | '21' | '36';
+export type LayoutMode = 'flow' | '21' | '36' | 'cluster';
 export type HarmonyMode = 'off' | 'soft' | 'rich';
 export type TranscribePreset = 'piano' | 'vocal' | 'full';
 export type NoteRole = 'melody' | 'accompaniment';

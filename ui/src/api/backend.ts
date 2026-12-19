@@ -13,6 +13,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
+import { backendLayoutMode } from '../constants/keyboard';
 import { listMockSongs, loadMockSong, saveMockProgress } from './mockSongs';
 import { WebPianoAudio } from './webAudio';
 import { normalizeProgressPct } from '../utils/progressTracker';
@@ -155,11 +156,9 @@ export const backend = {
 
   async loadSong(id: string, layout: LayoutMode, track?: number | null): Promise<LoadedSong> {
     if (isTauriRuntime()) {
-      const rustLayout =
-        layout === 'flow' ? 'flow8' : layout === '36' ? 'chromatic36' : 'white21';
       return await invoke<LoadedSong>('load_song', {
         id,
-        layout: rustLayout,
+        layout: backendLayoutMode(layout),
         track: track ?? null,
       });
     }

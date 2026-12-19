@@ -1,4 +1,5 @@
 import React from 'react';
+import { CLUSTER_KEYS, type OctaveZone } from '../constants/keyboard';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
@@ -11,6 +12,17 @@ import type {
 import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
 import { PianoTierPicker } from './PianoTierPicker';
+
+const clusterZoneKeys = (zone: OctaveZone) =>
+  CLUSTER_KEYS.filter((k) => k.zone === zone)
+    .map((k) => k.label)
+    .join(' ');
+
+const CLUSTER_GUIDE = [
+  { zone: 'high', prefix: 'guideHighPrefix', keys: clusterZoneKeys('high') },
+  { zone: 'mid', prefix: 'guideMidPrefix', keys: clusterZoneKeys('mid') },
+  { zone: 'low', prefix: 'guideLowPrefix', keys: clusterZoneKeys('low') },
+] as const;
 
 interface SidebarProps {
   locale: Locale;
@@ -223,6 +235,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {t.guideFlowHintLine1Suffix}
             <br />
             {t.guideFlowHintLine2}
+          </div>
+        </div>
+      ) : layout === 'cluster' ? (
+        <div className="side-guide">
+          <div className="side-guide-head">{t.guidePianoHead}</div>
+          {CLUSTER_GUIDE.map(({ zone, prefix, keys }) => (
+            <div key={zone}>
+              <span className="zone-dot" style={{ background: `var(--${zone})` }} />
+              {t[prefix]}
+              <b>{keys}</b>
+            </div>
+          ))}
+          <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
+            {t.guidePianoHintLine1Prefix}
+            <b>Space</b>
+            {t.guidePianoHintLine1Suffix}
+            <br />
+            <b>G + H + J</b>
+            {t.guideClusterExample}
           </div>
         </div>
       ) : (

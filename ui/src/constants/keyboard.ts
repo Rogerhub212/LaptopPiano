@@ -149,7 +149,7 @@ BLACK_KEYS.forEach((k) => {
 });
 
 export function effectivePitch(pitch: number, layout: LayoutMode): number {
-  if (layout === '36' || layout === 'flow') return pitch;
+  if (layout === '36' || layout === 'flow' || layout === 'cluster') return pitch;
   const info = ALL_KEYS_BY_PITCH.get(pitch);
   if (info && info.isBlack) return pitch - 1;
   return pitch;
@@ -198,4 +198,89 @@ export function zoneColor(zone: OctaveZone): string {
     case 'high':
       return '#d28a7c';
   }
+}
+
+export interface ClusterKeyDef {
+  pitch: number;
+  /** Physical key (KeyboardEvent.code), so Shift, CapsLock and IMEs never change the note. */
+  code: string;
+  label: string;
+  zone: OctaveZone;
+  isBlack: boolean;
+  /** Position on a real ANSI keyboard: row 0 is the number row, x is in key widths. */
+  row: number;
+  x: number;
+}
+
+/** Chord Cluster key table, the only copy: C C# D Eb E F F# G Ab A Bb B for each octave. */
+const CLUSTER_TABLE: { zone: OctaveZone; basePitch: number; keys: string }[] = [
+  { zone: 'low', basePitch: 48, keys: 'A Z Q X S W C D E F V R' },
+  { zone: 'mid', basePitch: 60, keys: 'G B T N H Y M J U K , I' },
+  { zone: 'high', basePitch: 72, keys: "L . O / ; P - ' [ ] = \\" },
+];
+
+/** Physical rows of an ANSI keyboard, from the key at x to the right. */
+const KEYBOARD_ROWS = [
+  { x: 11, keys: '- =' },
+  { x: 1.5, keys: 'Q W E R T Y U I O P [ ] \\' },
+  { x: 1.75, keys: "A S D F G H J K L ; '" },
+  { x: 2.25, keys: 'Z X C V B N M , . /' },
+];
+
+const PUNCTUATION_CODES: Record<string, string> = {
+  '-': 'Minus',
+  '=': 'Equal',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '\\': 'Backslash',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  ',': 'Comma',
+  '.': 'Period',
+  '/': 'Slash',
+};
+
+const KEY_POSITIONS = new Map(
+  KEYBOARD_ROWS.flatMap(({ x, keys }, row) =>
+    keys.split(' ').map((label, i) => [label, { row, x: x + i }] as const),
+  ),
+);
+
+export const CLUSTER_KEYS: ClusterKeyDef[] = CLUSTER_TABLE.flatMap(({ zone, basePitch, keys }) =>
+  keys.split(' ').map((label, i) => {
+    const position = KEY_POSITIONS.get(label);
+    if (!position) throw new Error(`Chord Cluster key ${label} has no keyboard position`);
+    return {
+      pitch: basePitch + i,
+      code: PUNCTUATION_CODES[label] ?? `Key${label}`,
+      label,
+      zone,
+      isBlack: [1, 3, 6, 8, 10].includes(i),
+      ...position,
+    };
+  }),
+);
+
+const CLUSTER_PITCH_BY_CODE = new Map(CLUSTER_KEYS.map((k) => [k.code, k.pitch]));
+const CLUSTER_LABEL_BY_PITCH = new Map(CLUSTER_KEYS.map((k) => [k.pitch, k.label]));
+
+/** Pitch of a physical key in Chord Cluster mode; null for unmapped keys and shortcuts. */
+export function clusterPitchForKey(
+  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'metaKey'>,
+): number | null {
+  if (e.ctrlKey || e.altKey || e.metaKey) return null;
+  return CLUSTER_PITCH_BY_CODE.get(e.code) ?? null;
+}
+
+/** The key to press for a pitch in the given layout, as shown on screen. */
+export function keyLabelForPitch(pitch: number, layout: LayoutMode): string | undefined {
+  return layout === 'cluster'
+    ? CLUSTER_LABEL_BY_PITCH.get(pitch)
+    : ALL_KEYS_BY_PITCH.get(pitch)?.label;
+}
+
+/** Mapping mode the backend understands; Chord Cluster only renames the keys of chromatic36. */
+export function backendLayoutMode(layout: LayoutMode): 'flow8' | 'white21' | 'chromatic36' {
+  if (layout === 'flow') return 'flow8';
+  return layout === '21' ? 'white21' : 'chromatic36';
 }
