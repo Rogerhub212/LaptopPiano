@@ -5,6 +5,8 @@ import type {
   BeatAccent,
   LayoutMode,
   LoadedSong,
+  PianoTierId,
+  PianoTierState,
   SongSummary,
   TranscribeDone,
   TranscribePreset,
@@ -114,6 +116,22 @@ export const backend = {
       }
     }
     return 'Web Audio 预览引擎 · 大厅混响';
+  },
+
+  /** Null in the browser preview, which has no sampled pianos to switch between. */
+  async getPianoTiers(): Promise<PianoTierState | null> {
+    if (!isTauriRuntime()) return null;
+    return await invoke<PianoTierState>('get_piano_tiers');
+  },
+
+  async setPianoTier(id: PianoTierId): Promise<PianoTierState | null> {
+    if (!isTauriRuntime()) return null;
+    return await invoke<PianoTierState>('set_piano_tier', { id });
+  },
+
+  async onPianoTiersChanged(cb: (state: PianoTierState) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return await listen<PianoTierState>('piano-tiers-changed', (ev) => cb(ev.payload));
   },
 
   async listSongs(): Promise<SongSummary[]> {
