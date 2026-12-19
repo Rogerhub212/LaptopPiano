@@ -630,6 +630,138 @@ body,
   vertical-align: middle;
 }
 
+/* Piano sound picker */
+.tier-panel {
+  padding: 12px;
+  border-top: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.tier-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 4px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.tier-head strong {
+  color: var(--gold);
+  font-weight: 500;
+}
+
+.tier-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.tier-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.tier-btn small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tier-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(214, 169, 87, 0.4);
+}
+
+/* Playing keys after a click turns on the focus ring; keep it quieter than the active tier. */
+.tier-btn:focus-visible {
+  outline: 1px solid var(--text-muted);
+  outline-offset: 1px;
+}
+
+.tier-btn.missing {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.tier-btn.active {
+  background: var(--gold-soft);
+  border-color: rgba(214, 169, 87, 0.5);
+  color: var(--gold);
+}
+
+.tier-btn.active small,
+.tier-btn.loading small {
+  color: var(--gold);
+}
+
+.tier-btn.loading small {
+  animation: tierPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes tierPulse {
+  50% { opacity: 0.4; }
+}
+
+.tier-hint {
+  margin-top: 8px;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.tier-hint.error > p:first-child {
+  color: var(--danger);
+}
+
+.tier-hint > p + p {
+  margin-top: 4px;
+}
+
+.tier-hint .tier-retry {
+  margin-top: 4px;
+  padding-left: 0;
+}
+
+.tier-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0;
+  padding: 5px 4px 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.tier-path code {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text);
+  user-select: text;
+}
+
+.tier-path button {
+  flex-shrink: 0;
+}
+
 /* ==================== STAGE ==================== */
 .stage {
   flex: 1;

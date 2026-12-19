@@ -98,6 +98,19 @@ export interface AudioSettings {
   accomp_mode: 'band' | 'piano';
 }
 
+export type PianoTierId = 'plus' | 'pro' | 'ultra';
+
+/** Mirrors PianoTierState in src-tauri/src/audio/tiers.rs. */
+export interface PianoTierState {
+  tiers: { id: PianoTierId; name: string; installed: boolean }[];
+  active: PianoTierId | 'custom';
+  loading: PianoTierId | null;
+  /** Ready to show to the user as is. */
+  error: string | null;
+  customName: string | null;
+  soundfontDir: string;
+}
+
 export interface TranscribeProgress {
   job_id: string;
   title: string;

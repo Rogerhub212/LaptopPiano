@@ -11,13 +11,13 @@
 //! - Register-aware Natural Release Tail (自然尾音): bass rings warmer/longer, treble decays crisply.
 //! - True Stereo Studio Concert Hall Reverb (22 ms pre-delay + 8 parallel Freeverb combs + 4 allpass
 //!   diffusers per channel) preserving natural left-to-right soundboard imaging and crisp hammer attacks.
-//! - Clean gain staging with DC blocker, subtle wooden body warmth, and transparent soft-knee limiter.
+//! - Clean gain staging with DC blocker and transparent soft-knee limiter.
 //! - Zero-latency woody metronome click synthesized directly inside the audio callback.
 
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
@@ -25,18 +25,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::piano::Piano;
 
+pub mod tiers;
+
 /// Frames per audio buffer we request for low latency (~5.3 ms at 48 kHz).
 const TARGET_BUFFER: u32 = 256;
 const MIDI_KEYS: usize = 16 * 128;
 
 /// Base master gain for the dedicated Concert Grand Piano SoundFont (clean headroom for dynamics).
 const PIANO_BASE_VOLUME: f32 = 1.25;
+const C5_BANK: &str = "LaptopPiano C5 Bright v1";
+const C5_VOLUME: f32 = PIANO_BASE_VOLUME * 1.24 / 0.604_471_3;
+const ULTRA_BANK: &str = "LaptopPiano Steinway D v2";
+const ULTRA_VOLUME: f32 = 64.0;
 
 /// Base master gain for the accompaniment band SoundFont.
 const BAND_BASE_VOLUME: f32 = 1.20;
 
 /// 5-velocity-layer 44.1 kHz Yamaha Disklavier Pro Concert Grand Piano SoundFont.
-const EMBEDDED_GRAND_PIANO: &[u8] = include_bytes!("../../assets/grand_piano.sf2");
+static EMBEDDED_GRAND_PIANO: &[u8] = include_bytes!("../../assets/grand_piano.sf2");
 
 /// Curated 25-instrument band + drum kit SoundFont for non-piano accompaniment tracks.
 const EMBEDDED_BAND: &[u8] = include_bytes!("../../assets/band.sf2");
@@ -163,35 +169,57 @@ pub enum Msg {
 // so we keep the stream alive on a dedicated background thread and expose a `Send + Sync` handle.
 pub struct AudioHandle {
     tx: Sender<Msg>,
-    pub status: String,
+    pub tiers: tiers::Tiers,
+    status_rx: Mutex<Receiver<String>>,
+    status: OnceLock<String>,
 }
 
 impl AudioHandle {
-    pub fn start() -> Self {
+    pub fn start(emit: impl Fn(tiers::PianoTierState) + Send + Sync + 'static) -> Self {
         let (status_tx, status_rx) = channel();
         let (msg_tx, msg_rx) = channel();
+        let (tiers, loader) = tiers::Tiers::new(emit);
 
         std::thread::Builder::new()
             .name("laptoppiano-audio".into())
             .spawn(move || {
                 let result = build_stream(true, msg_rx).or_else(|(rx, _)| build_stream(false, rx));
                 match result {
-                    Ok((_stream, status)) => {
+                    Ok((_stream, status, swaps, rate)) => {
                         let _ = status_tx.send(status);
-                        loop {
-                            std::thread::park();
-                        }
+                        loader.run(rate, swaps);
                     }
                     Err((_, e)) => {
+                        loader.failed(&e);
                         let _ = status_tx.send(format!("没有声音输出：{e}"));
                     }
                 }
             })
             .expect("failed to spawn audio thread");
 
-        let status = status_rx.recv().unwrap_or_else(|_| "音频初始化失败".to_string());
+        AudioHandle {
+            tx: msg_tx,
+            tiers,
+            status_rx: Mutex::new(status_rx),
+            status: OnceLock::new(),
+        }
+    }
 
-        AudioHandle { tx: msg_tx, status }
+    pub fn status(&self) -> String {
+        let device = self
+            .status
+            .get_or_init(|| {
+                self.status_rx
+                    .lock()
+                    .unwrap()
+                    .recv()
+                    .unwrap_or_else(|_| "音频初始化失败".to_string())
+            })
+            .clone();
+        if device.starts_with("没有声音输出") || device == "音频初始化失败" {
+            return device;
+        }
+        format!("音色：{} · {device}", self.tiers.snapshot().display_name())
     }
 
     pub fn send(&self, msg: Msg) {
@@ -498,18 +526,14 @@ impl HallReverb {
     }
 }
 
-/// Subtle stereo DC blocker + warm wooden soundboard shelf filter.
-/// Removes sub-20 Hz rumble and adds gentle low-mid acoustic body (+1.4 dB below ~240 Hz)
-/// so laptop speakers still convey rich wooden piano resonance.
+/// Stereo DC blocker: removes DC offset and sub-20 Hz rumble, leaves the audible band flat.
+/// Deliberately adds no low-mid boost; the piano samples are already dark on their own.
 struct SoundboardPolish {
     dc_x_l: f32,
     dc_y_l: f32,
     dc_x_r: f32,
     dc_y_r: f32,
     dc_r: f32,
-    lp_l: f32,
-    lp_r: f32,
-    lp_alpha: f32,
 }
 
 impl SoundboardPolish {
@@ -517,17 +541,12 @@ impl SoundboardPolish {
         let sr = sample_rate.max(8000) as f32;
         // 18 Hz DC blocker pole
         let dc_r = 1.0 - (TAU * 18.0 / sr).min(0.05);
-        // 240 Hz 1-pole low-pass for subtle wooden body shelf (+1.4 dB -> ~0.16 additive blend)
-        let lp_alpha = (TAU * 240.0 / sr).clamp(0.005, 0.25);
         SoundboardPolish {
             dc_x_l: 0.0,
             dc_y_l: 0.0,
             dc_x_r: 0.0,
             dc_y_r: 0.0,
             dc_r,
-            lp_l: 0.0,
-            lp_r: 0.0,
-            lp_alpha,
         }
     }
 
@@ -541,17 +560,7 @@ impl SoundboardPolish {
         self.dc_x_r = in_r;
         self.dc_y_r = if y_r.abs() < 1e-20 { 0.0 } else { y_r };
 
-        self.lp_l += self.lp_alpha * (y_l - self.lp_l);
-        self.lp_r += self.lp_alpha * (y_r - self.lp_r);
-        // Flush the low-pass state as well as the DC blocker during silence.
-        if self.lp_l.abs() < 1e-20 {
-            self.lp_l = 0.0;
-        }
-        if self.lp_r.abs() < 1e-20 {
-            self.lp_r = 0.0;
-        }
-
-        (y_l + self.lp_l * 0.14, y_r + self.lp_r * 0.14)
+        (self.dc_y_l, self.dc_y_r)
     }
 }
 
@@ -563,6 +572,8 @@ enum TargetSynth {
 }
 
 struct Engine {
+    swaps: Option<Receiver<tiers::Swap>>,
+    fading: Option<tiers::Fade>,
     backend: SynthBackend,
     sample_rate: u32,
     settings: AudioSettings,
@@ -579,7 +590,7 @@ struct Engine {
     clicks: Vec<ClickVoice>,
     /// True stereo concert-hall reverb tail.
     hall_reverb: HallReverb,
-    /// Gentle acoustic soundboard warmth + DC blocker.
+    /// DC blocker.
     polish: SoundboardPolish,
 }
 
@@ -587,6 +598,8 @@ impl Engine {
     fn new(backend: SynthBackend, sample_rate: u32) -> Self {
         let settings = AudioSettings::default();
         let mut engine = Engine {
+            swaps: None,
+            fading: None,
             backend,
             sample_rate,
             settings: settings.clone(),
@@ -612,7 +625,8 @@ impl Engine {
                 piano_synth,
                 band_synth,
             } => {
-                piano_synth.set_master_volume(PIANO_BASE_VOLUME * master);
+                let volume = piano_volume(piano_synth.get_sound_font().get_info().get_bank_name());
+                piano_synth.set_master_volume(volume * master);
                 if let Some(band) = band_synth {
                     band.set_master_volume(BAND_BASE_VOLUME * master);
                     // Keep band internal reverb/chorus subtle since master HallReverb handles room ambience.
@@ -727,7 +741,7 @@ impl Engine {
                             ..
                         } => {
                             if use_piano_synth || band_synth.is_none() {
-                                piano_synth.note_on(ch, i32::from(pitch), scaled);
+                                strike_piano(piano_synth, ch, pitch, scaled);
                             } else if let Some(band) = band_synth {
                                 if ch != 9 && self.band_programs[ch as usize] != target_prog {
                                     band.process_midi_message(ch, 0xC0, target_prog, 0);
@@ -750,7 +764,7 @@ impl Engine {
                         .shape_player_velocity(pitch, base_vel, self.sample_rate);
                     match &mut self.backend {
                         SynthBackend::DualSoundFont { piano_synth, .. } => {
-                            piano_synth.note_on(0, i32::from(pitch), expressive_vel);
+                            strike_piano(piano_synth, 0, pitch, expressive_vel);
                         }
                         SynthBackend::Builtin(piano) => {
                             piano.note_on(pitch, expressive_vel as u8);
@@ -932,6 +946,11 @@ impl Engine {
                 // Fixed scratch space, including the first callback and partial final blocks.
                 let [mut piano_l, mut piano_r, mut band_l, mut band_r] = [[0.0; TARGET_BUFFER as usize]; 4];
                 piano_synth.render(&mut piano_l[..frames], &mut piano_r[..frames]);
+                if let Some(fade) = &mut self.fading {
+                    if fade.mix(&mut piano_l[..frames], &mut piano_r[..frames]) {
+                        self.fading.take().unwrap().finish();
+                    }
+                }
                 if let Some(band) = band_synth {
                     band.render(&mut band_l[..frames], &mut band_r[..frames]);
                 }
@@ -992,12 +1011,36 @@ fn user_soundfont_candidates() -> Vec<PathBuf> {
     v
 }
 
+fn piano_volume(bank: &str) -> f32 {
+    match bank {
+        C5_BANK => C5_VOLUME,
+        ULTRA_BANK => ULTRA_VOLUME,
+        _ => PIANO_BASE_VOLUME,
+    }
+}
+
+fn strike_piano(synth: &mut rustysynth::Synthesizer, channel: i32, pitch: u8, velocity: i32) {
+    let velocity = if synth.get_sound_font().get_info().get_bank_name() == ULTRA_BANK {
+        match velocity {
+            1..=24 => 24,
+            25..=48 => 48,
+            _ => ((velocity + 7) / 8 * 8).min(127),
+        }
+    } else {
+        velocity
+    };
+    synth.note_on(channel, i32::from(pitch), velocity);
+}
+
 fn make_synth(
     sf: &Arc<rustysynth::SoundFont>,
     sample_rate: u32,
     enable_effects: bool,
 ) -> Option<Box<rustysynth::Synthesizer>> {
     let mut settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
+    if !enable_effects {
+        settings.maximum_polyphony = 256;
+    }
     settings.enable_reverb_and_chorus = enable_effects;
     rustysynth::Synthesizer::new(sf, &settings).ok().map(Box::new)
 }
@@ -1007,41 +1050,26 @@ fn load_band_synth(sample_rate: u32) -> Option<Box<rustysynth::Synthesizer>> {
     make_synth(&Arc::new(sf), sample_rate, true)
 }
 
+fn load_plus_synth(sample_rate: u32) -> Option<Box<rustysynth::Synthesizer>> {
+    let sf = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_GRAND_PIANO)).ok()?;
+    make_synth(&Arc::new(sf), sample_rate, false)
+}
+
+#[cfg(test)]
 fn make_engine(sample_rate: u32) -> (Engine, String) {
+    make_engine_with_candidates(sample_rate, user_soundfont_candidates())
+}
+
+fn make_engine_with_candidates(sample_rate: u32, candidates: Vec<PathBuf>) -> (Engine, String) {
     let band_synth = load_band_synth(sample_rate);
 
     // 1. User-supplied SoundFont override (for custom piano banks).
-    for path in user_soundfont_candidates() {
-        let Ok(mut file) = std::fs::File::open(&path) else {
-            continue;
-        };
-        if let Ok(sf) = rustysynth::SoundFont::new(&mut file) {
-            if let Some(piano_synth) = make_synth(&Arc::new(sf), sample_rate, false) {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                return (
-                    Engine::new(
-                        SynthBackend::DualSoundFont {
-                            piano_synth,
-                            band_synth,
-                        },
-                        sample_rate,
-                    ),
-                    format!("音色：{name}"),
-                );
-            }
-        }
-    }
-
-    // 2. Embedded 5-velocity-layer 44.1 kHz Yamaha Concert Grand Piano + Band accompaniment.
-    if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::Cursor::new(EMBEDDED_GRAND_PIANO)) {
-        if let Some(piano_synth) = make_synth(&Arc::new(sf), sample_rate, false) {
-            let status = if band_synth.is_some() {
-                "音色：Yamaha 音乐厅大钢琴 + 原曲乐队音源".to_string()
-            } else {
-                "音色：Yamaha 音乐厅大钢琴音源".to_string()
+    for path in candidates {
+        if let Some(piano_synth) = tiers::load_file(&path, sample_rate, None) {
+            let name = match piano_synth.get_sound_font().get_info().get_bank_name() {
+                C5_BANK => "Yamaha C5 · Salamander Bright".to_owned(),
+                ULTRA_BANK => "Steinway D · bitKlavier Grand".to_owned(),
+                _ => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             };
             return (
                 Engine::new(
@@ -1051,9 +1079,28 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
                     },
                     sample_rate,
                 ),
-                status,
+                format!("音色：{name}"),
             );
         }
+    }
+
+    // 2. Embedded 5-velocity-layer 44.1 kHz Yamaha Concert Grand Piano + Band accompaniment.
+    if let Some(piano_synth) = load_plus_synth(sample_rate) {
+        let status = if band_synth.is_some() {
+            "音色：Yamaha 音乐厅大钢琴 + 原曲乐队音源".to_string()
+        } else {
+            "音色：Yamaha 音乐厅大钢琴音源".to_string()
+        };
+        return (
+            Engine::new(
+                SynthBackend::DualSoundFont {
+                    piano_synth,
+                    band_synth,
+                },
+                sample_rate,
+            ),
+            status,
+        );
     }
 
     // 3. Fallback to band.sf2 piano if grand_piano.sf2 somehow failed.
@@ -1076,7 +1123,9 @@ fn make_engine(sample_rate: u32) -> (Engine, String) {
     )
 }
 
-fn build_stream(low_latency: bool, rx: Receiver<Msg>) -> Result<(cpal::Stream, String), (Receiver<Msg>, String)> {
+type RunningStream = (cpal::Stream, String, Sender<tiers::Swap>, u32);
+
+fn build_stream(low_latency: bool, rx: Receiver<Msg>) -> Result<RunningStream, (Receiver<Msg>, String)> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         return Err((rx, "找不到音频输出设备".into()));
@@ -1094,43 +1143,57 @@ fn build_stream(low_latency: bool, rx: Receiver<Msg>) -> Result<(cpal::Stream, S
     let mut config: StreamConfig = supported.into();
     config.buffer_size = buffer_size;
 
-    let (engine, sound) = make_engine(config.sample_rate);
+    let rate = config.sample_rate;
+    let (mut engine, _) = make_engine_with_candidates(rate, vec![]);
+    let (swaps, receive) = channel();
+    engine.swaps = Some(receive);
     let latency = match buffer_size {
         BufferSize::Fixed(n) => format!("缓冲 {:.1} ms", n as f32 * 1000.0 / config.sample_rate as f32),
         BufferSize::Default => "缓冲 系统默认".to_string(),
     };
-    let status = format!("{sound} · {} Hz · {latency}", config.sample_rate);
+    let status = format!("{} Hz · {latency}", config.sample_rate);
 
+    let (handoff, input) = channel();
     let stream = match format {
-        SampleFormat::F32 => run::<f32>(&device, config, engine, rx),
-        SampleFormat::I16 => run::<i16>(&device, config, engine, rx),
-        SampleFormat::U16 => run::<u16>(&device, config, engine, rx),
-        SampleFormat::I32 => run::<i32>(&device, config, engine, rx),
+        SampleFormat::F32 => run::<f32>(&device, config, engine, input),
+        SampleFormat::I16 => run::<i16>(&device, config, engine, input),
+        SampleFormat::U16 => run::<u16>(&device, config, engine, input),
+        SampleFormat::I32 => run::<i32>(&device, config, engine, input),
         other => return Err((rx, format!("不支持的音频格式 {other}"))),
     };
     let stream = match stream {
         Ok(s) => s,
-        Err(e) => return Err((channel().1, e)),
+        Err(e) => return Err((rx, e)),
     };
     if let Err(e) = stream.play() {
-        return Err((channel().1, e.to_string()));
+        return Err((rx, e.to_string()));
     }
-    Ok((stream, status))
+    if let Err(error) = handoff.send(rx) {
+        return Err((error.0, "音频输出已停止".into()));
+    }
+    Ok((stream, status, swaps, rate))
 }
 
 fn run<T: SizedSample + FromSample<f32> + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
     mut engine: Engine,
-    rx: Receiver<Msg>,
+    input: Receiver<Receiver<Msg>>,
 ) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
+    let mut messages = None;
     device
         .build_output_stream(
             config,
             move |out: &mut [T], _| {
-                while let Ok(msg) = rx.try_recv() {
-                    engine.handle(msg);
+                engine.accept_swap();
+                if messages.is_none() {
+                    messages = input.try_recv().ok();
+                }
+                if let Some(rx) = &messages {
+                    while let Ok(msg) = rx.try_recv() {
+                        engine.handle(msg);
+                    }
                 }
                 engine.render(out, channels);
             },
@@ -1145,8 +1208,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_piano_uses_embedded_grand() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/piano.sf2");
+        let (_, status) = make_engine_with_candidates(48_000, vec![path]);
+        assert!(status.contains("Yamaha 音乐厅大钢琴"));
+    }
+
+    #[test]
+    fn invalid_piano_uses_embedded_grand() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(path.is_file());
+        let (_, status) = make_engine_with_candidates(48_000, vec![path]);
+        assert!(status.contains("Yamaha 音乐厅大钢琴"));
+    }
+
+    #[test]
+    fn only_versioned_c5_bank_gets_gain_compensation() {
+        assert_eq!(piano_volume("LaptopPiano C5 Bright v1"), C5_VOLUME);
+        for bank in ["piano.sf2", "Sound Bank", "Grand Piano", "LaptopPiano C5 Bright v2"] {
+            assert_eq!(piano_volume(bank), PIANO_BASE_VOLUME);
+        }
+    }
+
+    #[test]
+    fn only_bright_steinway_v2_gets_ultra_gain() {
+        assert_eq!(piano_volume("LaptopPiano Steinway D v2"), 64.0);
+        assert_eq!(piano_volume("LaptopPiano Steinway D v1"), PIANO_BASE_VOLUME);
+    }
+
+    #[test]
+    #[ignore = "Set LAPTOPPIANO_PACKS to the folder containing both tier banks"]
+    fn tier_pedal_mix_preserves_all_88_keys() {
+        let dir = PathBuf::from(std::env::var_os("LAPTOPPIANO_PACKS").unwrap());
+        for (id, name, volume) in [
+            ("plus", "Yamaha 音乐厅大钢琴", PIANO_BASE_VOLUME),
+            ("pro", "Yamaha C5", C5_VOLUME),
+            ("ultra", "Steinway D", ULTRA_VOLUME),
+        ] {
+            let (engine, status) = make_engine_with_candidates(48_000, vec![dir.join(format!("piano-{id}.sf2"))]);
+            assert!(status.contains(name));
+            println!("{status}");
+            check_pedal_mix(engine, volume);
+        }
+    }
+
+    fn check_pedal_mix(engine: Engine, volume: f32) {
+        let SynthBackend::DualSoundFont { mut piano_synth, .. } = engine.backend else {
+            panic!("missing C5 synth");
+        };
+        assert_eq!(piano_synth.get_maximum_polyphony(), 256);
+        assert_eq!(piano_synth.get_master_volume(), volume * engine.settings.master_volume);
+        let mut render = |group: Option<u8>| {
+            piano_synth.reset();
+            piano_synth.process_midi_message(0, 0xB0, 64, 127);
+            let mut samples = vec![0.0; 2 * 6 * 48_000];
+            let (left, right) = samples.split_at_mut(6 * 48_000);
+            for (index, (left, right)) in left.chunks_mut(7680).zip(right.chunks_mut(7680)).enumerate() {
+                let chord = index as u8;
+                let play = chord < 11 && group.is_none_or(|part| part == chord % 4);
+                if play {
+                    for key in 0..8 {
+                        piano_synth.note_on(0, 21 + 11 * key + i32::from(chord), 88);
+                    }
+                }
+                piano_synth.render(left, right);
+                if play {
+                    for key in 0..8 {
+                        piano_synth.note_off(0, 21 + 11 * key + i32::from(chord));
+                    }
+                }
+            }
+            samples
+        };
+        let start = std::time::Instant::now();
+        let mut residual = render(None);
+        println!("Pedal mix: {:.1}x real time", 6.0 / start.elapsed().as_secs_f64());
+        assert!(residual[5 * 48_000..6 * 48_000].iter().any(|value| value.abs() > 0.001));
+        for part in 0..4 {
+            for (sample, reference) in residual.iter_mut().zip(render(Some(part))) {
+                *sample -= reference;
+            }
+        }
+        assert!(residual.iter().all(|value| value.abs() < 0.00001));
+    }
+
+    #[test]
     fn embedded_grand_piano_loads_and_renders_dynamics() {
-        let (mut engine, status) = make_engine(44_100);
+        let (mut engine, status) = make_engine_with_candidates(44_100, vec![]);
         assert!(
             status.contains("Yamaha"),
             "expected Yamaha Concert Grand SoundFont to load, got: {status}"
@@ -1338,8 +1486,40 @@ mod tests {
             for _ in 0..2 * rate {
                 polish.process(0.0, 0.0);
             }
-            assert_eq!((polish.lp_l, polish.lp_r), (0.0, 0.0));
+            assert_eq!((polish.dc_y_l, polish.dc_y_r), (0.0, 0.0));
             assert_eq!(polish.process(0.0, 0.0), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn soundboard_is_flat_in_audible_band_and_blocks_dc() {
+        for rate in [44_100, 48_000, 96_000] {
+            for freq in [100.0f32, 240.0, 300.0, 1_000.0, 2_500.0, 8_000.0] {
+                let mut polish = SoundboardPolish::new(rate);
+                let (mut energy_in, mut energy_out) = (0.0f64, [0.0f64; 2]);
+                for i in 0..rate {
+                    let phase = (f64::from(i) * f64::from(freq) / f64::from(rate)).fract() as f32;
+                    let x = (TAU * phase).sin() * 0.5;
+                    let (l, r) = polish.process(x, x);
+                    // Skip the first half second so only the steady state is measured.
+                    if i >= rate / 2 {
+                        energy_in += f64::from(x * x);
+                        energy_out[0] += f64::from(l * l);
+                        energy_out[1] += f64::from(r * r);
+                    }
+                }
+                for out in energy_out {
+                    let gain_db = 10.0 * (out / energy_in).log10();
+                    assert!(gain_db.abs() < 0.2, "{freq} Hz at {rate}: {gain_db:.2} dB");
+                }
+            }
+
+            let mut polish = SoundboardPolish::new(rate);
+            let mut last = (1.0, 1.0);
+            for _ in 0..rate {
+                last = polish.process(0.5, -0.5);
+            }
+            assert!(last.0.abs() < 1e-4 && last.1.abs() < 1e-4, "DC leaked: {last:?}");
         }
     }
 

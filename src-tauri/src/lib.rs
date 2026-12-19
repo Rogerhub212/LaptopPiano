@@ -12,6 +12,7 @@ use laptoppiano_transcribe::{transcribe_file_with_preset, TranscribePreset};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::audio::tiers::PianoTierState;
 use crate::audio::{AudioHandle, AudioSettings, MetronomeAccent, Msg};
 use crate::storage::{now_secs, LibraryState, Storage, StoredSong};
 
@@ -383,8 +384,20 @@ fn update_audio_settings(state: State<'_, AppState>, settings: AudioSettings) {
 }
 
 #[tauri::command]
-fn get_audio_status(state: State<'_, AppState>) -> String {
-    state.audio.status.clone()
+fn get_piano_tiers(state: State<'_, AppState>) -> PianoTierState {
+    state.audio.tiers.snapshot()
+}
+
+#[tauri::command]
+fn set_piano_tier(state: State<'_, AppState>, id: String) -> PianoTierState {
+    state.audio.tiers.select(&id)
+}
+
+#[tauri::command]
+async fn get_audio_status(app: AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().audio.status())
+        .await
+        .unwrap_or_else(|_| "音频初始化失败".to_string())
 }
 
 #[tauri::command]
@@ -567,11 +580,16 @@ fn save_progress(state: State<'_, AppState>, id: String, progress_pct: Option<f6
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let audio = AudioHandle::start();
-    let library = LibraryStore::load_from(Storage::user());
-
     tauri::Builder::default()
-        .manage(AppState { audio, library })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let audio = AudioHandle::start(move |state| {
+                let _ = handle.emit("piano-tiers-changed", state);
+            });
+            let library = LibraryStore::load_from(Storage::user());
+            app.manage(AppState { audio, library });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             note_on,
             note_off,
@@ -580,6 +598,8 @@ pub fn run() {
             play_metronome,
             update_audio_settings,
             get_audio_status,
+            get_piano_tiers,
+            set_piano_tier,
             list_songs,
             load_song,
             import_midi_file,

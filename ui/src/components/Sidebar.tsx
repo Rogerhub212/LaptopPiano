@@ -2,11 +2,14 @@ import React from 'react';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
+  PianoTierId,
   SongSummary,
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
+import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
+import { PianoTierPicker } from './PianoTierPicker';
 
 interface SidebarProps {
   locale: Locale;
@@ -21,6 +24,9 @@ interface SidebarProps {
   preset: TranscribePreset;
   onPresetChange: (preset: TranscribePreset) => void;
   transcribing: TranscribeProgress | null;
+  pianoTiers: PianoTierView;
+  onSelectPianoTier: (id: PianoTierId) => void;
+  onRetryPianoTiers: () => Promise<void>;
 }
 
 const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
@@ -38,6 +44,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   preset,
   onPresetChange,
   transcribing,
+  pianoTiers,
+  onSelectPianoTier,
+  onRetryPianoTiers,
 }) => {
   const t = STRINGS[locale];
   const builtinSongs = songs.filter((s) => s.source_type === 'builtin');
@@ -180,6 +189,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      <PianoTierPicker
+        locale={locale}
+        view={pianoTiers}
+        onSelect={onSelectPianoTier}
+        onRetry={onRetryPianoTiers}
+      />
 
       {layout === 'flow' ? (
         <div className="side-guide">

@@ -3,6 +3,9 @@ src-tauri/target/
 ui/node_modules/
 ui/dist/
 *.wav
+piano.sf2
+piano-pro.sf2
+piano-ultra.sf2
 *.msi
 *-setup.exe
 

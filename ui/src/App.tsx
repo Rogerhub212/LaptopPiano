@@ -29,6 +29,7 @@ import type {
   HarmonyMode,
   LayoutMode,
   LoadedSong,
+  PianoTierId,
   PlayMode,
   RuntimeNote,
   SongSummary,
@@ -61,6 +62,8 @@ import {
   type PlaybackResetEffects,
   type RuntimePedalEvent,
 } from './utils/playbackState';
+import { PianoTierController, type PianoTierView } from './utils/pianoTiers';
+import { isSelectTypeahead, isTextEntryTarget } from './utils/keyboardTarget';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
 import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
@@ -670,7 +673,6 @@ export const App: React.FC = () => {
   // Initial load: audio settings, audio status, song list, first song
   useEffect(() => {
     backend.updateAudioSettings(audioSettings);
-    void backend.getAudioStatus().then((status) => setAudioStatus(status));
 
     void (async () => {
       const list = await refreshSongList();
@@ -685,6 +687,54 @@ export const App: React.FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const [pianoTiers, setPianoTiers] = useState<PianoTierView>({
+    state: null,
+    missing: null,
+    failed: false,
+  });
+  const pianoTierRef = useRef<PianoTierController | null>(null);
+  useEffect(() => {
+    const controller = new PianoTierController(
+      {
+        get: backend.getPianoTiers,
+        set: backend.setPianoTier,
+        listen: backend.onPianoTiersChanged,
+      },
+      setPianoTiers,
+    );
+    pianoTierRef.current = controller;
+    void controller.start();
+    // Coming back from the file manager: a sound file may have just been added.
+    const onFocus = () => void controller.start();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      controller.dispose();
+    };
+  }, []);
+
+  const handleSelectPianoTier = (id: PianoTierId) => {
+    pianoTierRef.current?.select(id).catch((err: unknown) => {
+      showToast(t.toastTierFailed(err instanceof Error ? err.message : String(err)), true);
+    });
+  };
+
+  const handleRetryPianoTiers = async () => {
+    await pianoTierRef.current?.start();
+  };
+
+  // The footer names the piano in use, so re-read it after every switch.
+  const activePiano = pianoTiers.state?.active;
+  useEffect(() => {
+    let stale = false;
+    void backend.getAudioStatus().then((status) => {
+      if (!stale) setAudioStatus(status);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [activePiano]);
 
   // File import helper (shared by button pickers and drag-and-drop)
   const handlePathsImport = useCallback(
@@ -1049,9 +1099,10 @@ export const App: React.FC = () => {
   // Keyboard event bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isTextEntryTarget(e.target)) return;
+      // Before the repeat check: a held key must not reach the dropdown either.
+      if (isSelectTypeahead(e)) e.preventDefault();
       if (e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1654,6 +1705,9 @@ export const App: React.FC = () => {
           preset={preset}
           onPresetChange={setPreset}
           transcribing={transcribing}
+          pianoTiers={pianoTiers}
+          onSelectPianoTier={handleSelectPianoTier}
+          onRetryPianoTiers={handleRetryPianoTiers}
         />
 
         <main className="stage">

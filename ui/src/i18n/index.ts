@@ -1,3 +1,5 @@
+import type { PianoTierId } from '../types/music';
+
 export type Locale = 'zh' | 'en';
 
 const LOCALE_STORAGE_KEY = 'laptoppiano_locale';
@@ -139,6 +141,25 @@ export interface Strings {
   guidePianoHintLine1Prefix: string;
   guidePianoHintLine1Suffix: string;
   guidePianoHintLine2Suffix: string;
+
+  // Piano sound picker
+  tierHeading: string;
+  tierLabels: Record<PianoTierId, string>;
+  tierNotes: Record<PianoTierId, string>;
+  tierNotInstalled: string;
+  tierLoadingTag: string;
+  tierCustom: string;
+  tierCustomHint: (name: string | null) => string;
+  tierLoading: (label: string) => string;
+  tierMissing: (label: string, file: string) => string;
+  tierMissingAlt: string;
+  tierFolder: string;
+  tierCopyPath: string;
+  tierCopied: string;
+  tierStartFailed: string;
+  tierRetry: string;
+  tierRetrying: string;
+  toastTierFailed: (msg: string) => string;
 
   // PianoDeck
   leftHand: string;
@@ -302,6 +323,26 @@ export const STRINGS: Record<Locale, Strings> = {
     guidePianoHintLine1Suffix: ' 踩延音踏板',
     guidePianoHintLine2Suffix: ' 无缝跨八度，音条主次同显',
 
+    tierHeading: '钢琴音色',
+    tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
+    tierNotes: { plus: '自带', pro: '雅马哈', ultra: '施坦威' },
+    tierNotInstalled: '未安装',
+    tierLoadingTag: '加载中',
+    tierCustom: '自定义音源',
+    tierCustomHint: (name) =>
+      `正在用你自己放的音源${name ? `：${name}` : ''}。想换的话，点上面任意一档。`,
+    tierLoading: (label) => `正在加载 ${label}，可以接着弹，好了会自动换上。`,
+    tierMissing: (label, file) =>
+      `${label} 还没装。把 ${file} 放进下面这个文件夹（没有就新建），再点一次 ${label}。`,
+    tierMissingAlt: '也可以直接放在本程序旁边。',
+    tierFolder: '音色目录：',
+    tierCopyPath: '复制路径',
+    tierCopied: '已复制',
+    tierStartFailed: '没读到钢琴音色，暂时不能切换。',
+    tierRetry: '重试',
+    tierRetrying: '正在重试…',
+    toastTierFailed: (msg) => `切换音色失败：${msg}`,
+
     leftHand: '左手',
     rightHand: '右手',
 
@@ -460,6 +501,26 @@ export const STRINGS: Record<Locale, Strings> = {
     guidePianoHintLine1Suffix: ' for sustain pedal',
     guidePianoHintLine2Suffix: ' bridges octaves seamlessly',
 
+    tierHeading: 'Piano Sound',
+    tierLabels: { plus: 'Plus', pro: 'Pro', ultra: 'Ultra' },
+    tierNotes: { plus: 'Built-in', pro: 'Yamaha', ultra: 'Steinway' },
+    tierNotInstalled: 'Not installed',
+    tierLoadingTag: 'Loading',
+    tierCustom: 'Custom sound',
+    tierCustomHint: (name) =>
+      `Using your own sound file${name ? `: ${name}` : ''}. Pick any option above to switch.`,
+    tierLoading: (label) => `Loading ${label}. Keep playing, it switches when ready.`,
+    tierMissing: (label, file) =>
+      `${label} is not installed. Put ${file} in this folder (create it if needed), then click ${label} again.`,
+    tierMissingAlt: 'Or put it right next to the app.',
+    tierFolder: 'Sound folder:',
+    tierCopyPath: 'Copy path',
+    tierCopied: 'Copied',
+    tierStartFailed: 'Could not read the piano sounds, so switching is unavailable for now.',
+    tierRetry: 'Retry',
+    tierRetrying: 'Retrying…',
+    toastTierFailed: (msg) => `Could not switch the piano sound: ${msg}`,
+
     leftHand: 'Left',
     rightHand: 'Right',
 
@@ -553,6 +614,7 @@ export function localizeAudioStatus(status: string, locale: Locale): string {
     .replace(/音色：Yamaha\s*音乐厅大钢琴音源/g, 'Yamaha Concert Grand SoundFont')
     .replace(/音色：音乐厅大钢琴\s*\+\s*原曲乐队音源/g, 'Concert Grand + Band SoundFont')
     .replace(/音色：音乐厅大钢琴音源/g, 'Concert Grand SoundFont')
+    .replace(/自定义音源/g, 'Custom sound')
     .replace(/本地钢琴音源/g, 'Local Piano Engine')
     .replace(/Web Audio 预览引擎/g, 'Web Audio Preview')
     .replace(/音乐厅大钢琴/g, 'Concert Grand')

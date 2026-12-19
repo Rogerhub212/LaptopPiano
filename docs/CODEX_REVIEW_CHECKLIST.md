@@ -17,7 +17,7 @@
 ### 核心改动
 - `SynthBackend::DualSoundFont`：双音源架构（`piano_synth` 加载 5 力度层 44.1 kHz `grand_piano.sf2` 且关闭内部 Reverb/Chorus；`band_synth` 加载 `band.sf2` 处理非钢琴乐队与鼓组）。
 - `HallReverb`：升级为 22 ms 立体声预延迟 + 每声道 8 路 Freeverb 梳状滤波 + 4 路全通扩散。
-- `SoundboardPolish`：18 Hz DC blocker + 240 Hz 低中频木质琴体润色。
+- `SoundboardPolish`：仅 18 Hz DC blocker（原 240 Hz 低中频抬升已去掉，避免声音发闷）。
 - `TouchHumanizer`：基于按键间隔（IOI）、音区平衡与微随机抖动的力度人性化。
 - `register_tail_ms`：按低/中/高音区缩放自然尾音（默认 `natural_tail_ms: 420`、`reverb: 0.36`）。
 
