@@ -21,6 +21,10 @@ Thank you for your interest in contributing to **LaptopPiano**!
 Please run all checks locally before submitting:
 
 ```bash
+# Release metadata (Python 3.11+)
+python tools/version.py check
+python -B -m unittest discover -s tools -p test_version.py
+
 # Rust formatting & linting
 cargo fmt --all --check
 cargo clippy -p laptoppiano-mapper -p laptoppiano-transcribe --all-targets -- -D warnings
@@ -34,6 +38,12 @@ pnpm --dir ui build
 # Tauri backend check
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
+
+## Releasing
+
+1. On a release branch, run `python tools/version.py set X.Y.Z` with a new, higher version. Add `## [X.Y.Z] - YYYY-MM-DD` and the user-facing changes to `CHANGELOG.md`.
+2. Run `python tools/version.py check --tag vX.Y.Z`. Include all updated files in a pull request to `main` and wait for checks and review before merging.
+3. Tag the merged commit `vX.Y.Z` and push that tag. The release workflow uploads both installers to one draft and publishes it after both builds succeed. Manual runs are limited to `main`. If a build fails, rerun the failed jobs in the same run. A new run rejects an existing release or draft for that version.
 
 ## Project Layout
 
