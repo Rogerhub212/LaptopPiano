@@ -442,7 +442,7 @@ fn beat_accent(beats_per_bar: u8, beat_denominator: u8, beat_in_bar: u8) -> Beat
     if beat_in_bar == 0 {
         return BeatAccent::Strong;
     }
-    if beat_denominator == 8 && beats_per_bar >= 6 && beats_per_bar % 3 == 0 && beat_in_bar % 3 == 0 {
+    if beat_denominator == 8 && beats_per_bar >= 6 && beats_per_bar.is_multiple_of(3) && beat_in_bar.is_multiple_of(3) {
         return BeatAccent::Medium;
     }
     if (beats_per_bar, beat_denominator) == (4, 4) && beat_in_bar == 2 {
@@ -1429,7 +1429,7 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
                 .map(|(k, n)| (k, n.pitch))
                 .collect();
             // Prefer the highest chord tones (closest to melody) and cap at dyad/triad (max 2 extra notes)
-            candidates.sort_by(|a, b| b.1.cmp(&a.1));
+            candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
             for (k, _) in candidates.into_iter().take(2) {
                 rh_chord_indices.push(k);
             }
