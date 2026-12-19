@@ -2,8 +2,12 @@ import type { LayoutMode, NoteRole, PlayMode } from '../types/music';
 
 /** Wait mode stops for notes up to this far ahead, so these count as one chord. */
 const CHORD_EPS_SEC = 0.055;
-/** Follow mode accepts a key this far from its note, early or late. */
+/** Follow mode accepts a key less than this far from its note, early or late. */
 const FOLLOW_HIT_SEC = 0.3;
+/**
+ * A missed note leaves the hints well before it stops counting. Showing it for the whole scoring
+ * window would light it together with the notes after it, which reads as one chord.
+ */
 const LATE_GRACE_SEC = 0.06;
 const PLAYING_LEAD_SEC = 0.5;
 
@@ -47,7 +51,10 @@ export function judgeableNotes<T extends PlayableNote>(notes: readonly T[], stat
   const { time, autoAccomp } = state;
   if (state.mode === 'wait') return notesToPlay(notes, -Infinity, time + CHORD_EPS_SEC, autoAccomp);
   if (state.mode !== 'follow' || !state.playing) return [];
-  return notesToPlay(notes, time - FOLLOW_HIT_SEC, time + FOLLOW_HIT_SEC, autoAccomp);
+  // The scan reaches past the window so that only the strict check below decides the edges.
+  return notesToPlay(notes, -Infinity, time + 2 * FOLLOW_HIT_SEC, autoAccomp).filter(
+    (n) => Math.abs(n.time - time) < FOLLOW_HIT_SEC,
+  );
 }
 
 /**

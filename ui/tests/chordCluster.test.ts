@@ -142,6 +142,24 @@ describe('next chord', () => {
     assert.deepEqual(at(1.75, false), [[60], []]);
   });
 
+  it('keeps the follow scoring edge strictly inside 0.3s, early and late', () => {
+    // [note time, press time, counts]
+    const presses: [number, number, boolean][] = [
+      [2, 1.7, false], // 2 - 1.7 is just over 0.3 in floating point
+      [2, 1.701, true],
+      [0.3, 0, false],
+      [0.299, 0, true],
+      [0, 0.3, false],
+      [0, 0.299, true],
+      [2, 2.3, true], // 2 - 2.3 is just under 0.3 in floating point
+      [2, 2.301, false],
+    ];
+    for (const [at, time, counts] of presses) {
+      assert.equal(Math.abs(at - time) < 0.3, counts, `original rule: note ${at}, press ${time}`);
+      assert.equal(judged([note(at, 60)], { time, playing: true }).length === 1, counts, `note ${at}, press ${time}`);
+    }
+  });
+
   it('skips drums and automatic accompaniment', () => {
     const notes = [note(1, 48, { role: 'accompaniment' }), note(1, 36, { is_drum: true }), note(1, 60)];
     assert.deepEqual(next(notes), [60]);
