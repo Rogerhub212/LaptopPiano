@@ -688,7 +688,11 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const [pianoTiers, setPianoTiers] = useState<PianoTierView>({ state: null, missing: null });
+  const [pianoTiers, setPianoTiers] = useState<PianoTierView>({
+    state: null,
+    missing: null,
+    failed: false,
+  });
   const pianoTierRef = useRef<PianoTierController | null>(null);
   useEffect(() => {
     const controller = new PianoTierController(
@@ -700,9 +704,9 @@ export const App: React.FC = () => {
       setPianoTiers,
     );
     pianoTierRef.current = controller;
-    void controller.start().catch(() => {});
+    void controller.start();
     // Coming back from the file manager: a sound file may have just been added.
-    const onFocus = () => void controller.refresh().catch(() => {});
+    const onFocus = () => void controller.start();
     window.addEventListener('focus', onFocus);
     return () => {
       window.removeEventListener('focus', onFocus);
@@ -714,6 +718,10 @@ export const App: React.FC = () => {
     pianoTierRef.current?.select(id).catch((err: unknown) => {
       showToast(t.toastTierFailed(err instanceof Error ? err.message : String(err)), true);
     });
+  };
+
+  const handleRetryPianoTiers = async () => {
+    await pianoTierRef.current?.start();
   };
 
   // The footer names the piano in use, so re-read it after every switch.
@@ -1699,6 +1707,7 @@ export const App: React.FC = () => {
           transcribing={transcribing}
           pianoTiers={pianoTiers}
           onSelectPianoTier={handleSelectPianoTier}
+          onRetryPianoTiers={handleRetryPianoTiers}
         />
 
         <main className="stage">

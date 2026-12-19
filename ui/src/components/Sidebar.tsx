@@ -26,6 +26,7 @@ interface SidebarProps {
   transcribing: TranscribeProgress | null;
   pianoTiers: PianoTierView;
   onSelectPianoTier: (id: PianoTierId) => void;
+  onRetryPianoTiers: () => Promise<void>;
 }
 
 const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
@@ -45,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   transcribing,
   pianoTiers,
   onSelectPianoTier,
+  onRetryPianoTiers,
 }) => {
   const t = STRINGS[locale];
   const builtinSongs = songs.filter((s) => s.source_type === 'builtin');
@@ -188,7 +190,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <PianoTierPicker locale={locale} view={pianoTiers} onSelect={onSelectPianoTier} />
+      <PianoTierPicker
+        locale={locale}
+        view={pianoTiers}
+        onSelect={onSelectPianoTier}
+        onRetry={onRetryPianoTiers}
+      />
 
       {layout === 'flow' ? (
         <div className="side-guide">

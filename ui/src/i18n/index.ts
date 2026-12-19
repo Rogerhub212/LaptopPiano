@@ -156,6 +156,9 @@ export interface Strings {
   tierFolder: string;
   tierCopyPath: string;
   tierCopied: string;
+  tierStartFailed: string;
+  tierRetry: string;
+  tierRetrying: string;
   toastTierFailed: (msg: string) => string;
 
   // PianoDeck
@@ -335,6 +338,9 @@ export const STRINGS: Record<Locale, Strings> = {
     tierFolder: '音色目录：',
     tierCopyPath: '复制路径',
     tierCopied: '已复制',
+    tierStartFailed: '没读到钢琴音色，暂时不能切换。',
+    tierRetry: '重试',
+    tierRetrying: '正在重试…',
     toastTierFailed: (msg) => `切换音色失败：${msg}`,
 
     leftHand: '左手',
@@ -510,6 +516,9 @@ export const STRINGS: Record<Locale, Strings> = {
     tierFolder: 'Sound folder:',
     tierCopyPath: 'Copy path',
     tierCopied: 'Copied',
+    tierStartFailed: 'Could not read the piano sounds, so switching is unavailable for now.',
+    tierRetry: 'Retry',
+    tierRetrying: 'Retrying…',
     toastTierFailed: (msg) => `Could not switch the piano sound: ${msg}`,
 
     leftHand: 'Left',
