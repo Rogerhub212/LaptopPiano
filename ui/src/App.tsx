@@ -61,6 +61,7 @@ import {
   type PlaybackResetEffects,
   type RuntimePedalEvent,
 } from './utils/playbackState';
+import { isSelectTypeahead, isTextEntryTarget } from './utils/keyboardTarget';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
 import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
@@ -1049,9 +1050,10 @@ export const App: React.FC = () => {
   // Keyboard event bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isTextEntryTarget(e.target)) return;
+      // Before the repeat check: a held key must not reach the dropdown either.
+      if (isSelectTypeahead(e)) e.preventDefault();
       if (e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
       if (e.code === 'Space') {
         e.preventDefault();
