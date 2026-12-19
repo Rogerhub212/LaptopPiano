@@ -11,10 +11,12 @@ export interface PianoTierView {
   state: PianoTierState | null;
   /** Tier the user clicked whose sound file is not there: explain how to install it. */
   missing: PianoTierId | null;
+  /** The first read failed, so there is no state to show yet. */
+  failed: boolean;
 }
 
 export type PianoTierHint =
-  | { kind: 'missing'; id: PianoTierId; file: string; dir: string }
+  | { kind: 'missing'; id: PianoTierId; file: string; dir: string; error: string | null }
   | { kind: 'loading'; id: PianoTierId }
   | { kind: 'error'; message: string; dir: string | null }
   | { kind: 'custom'; name: string | null };
@@ -23,11 +25,17 @@ export function tierFileName(id: PianoTierId): string {
   return `piano-${id}.sf2`;
 }
 
-/** The single message worth showing now. What the user just clicked comes first. */
+/** The message worth showing now. Install help never hides a backend error: it carries it along. */
 export function pianoTierHint({ state, missing }: PianoTierView): PianoTierHint | null {
   if (!state) return null;
   if (missing && !state.tiers.find((tier) => tier.id === missing)?.installed) {
-    return { kind: 'missing', id: missing, file: tierFileName(missing), dir: state.soundfontDir };
+    return {
+      kind: 'missing',
+      id: missing,
+      file: tierFileName(missing),
+      dir: state.soundfontDir,
+      error: state.error,
+    };
   }
   if (state.loading) return { kind: 'loading', id: state.loading };
   if (state.error) {
@@ -45,10 +53,16 @@ export function pianoTierHint({ state, missing }: PianoTierView): PianoTierHint 
 export class PianoTierController {
   private readonly api: PianoTierApi;
   private readonly onChange: (view: PianoTierView) => void;
-  private view: PianoTierView = { state: null, missing: null };
-  private events = 0;
+  private view: PianoTierView = { state: null, missing: null, failed: false };
+  /** Grows with every request and event; a reply only counts if nothing newer came up. */
+  private version = 0;
   private clicks = 0;
+  /** Last tier asked for, until the backend has answered and finished loading. */
+  private goal: PianoTierId | null = null;
+  private sent = 0;
+  private unanswered = 0;
   private disposed = false;
+  private connection: Promise<void> | null = null;
   private unlisten: (() => void) | null = null;
 
   constructor(api: PianoTierApi, onChange: (view: PianoTierView) => void) {
@@ -56,18 +70,18 @@ export class PianoTierController {
     this.onChange = onChange;
   }
 
+  /** Never rejects: a failure shows up as `failed`. Call again to retry or to re-read. */
   async start(): Promise<void> {
-    // Subscribe first, so a load that finishes during startup is not missed.
-    const unlisten = await this.api.listen((state) => {
-      this.events++;
-      this.update({ state });
-    });
-    if (this.disposed) {
-      unlisten();
-      return;
+    try {
+      // Subscribe first, so a load that finishes during startup is not missed.
+      this.connection ??= this.connect();
+      await this.connection;
+      if (this.disposed) return;
+      await this.refresh();
+      this.update({ failed: false });
+    } catch {
+      this.update({ failed: !this.view.state });
     }
-    this.unlisten = unlisten;
-    await this.refresh();
   }
 
   /** Re-reads the state; also picks up sound files added while the app is open. */
@@ -88,9 +102,19 @@ export class PianoTierController {
       }
     }
     this.update({ missing: null });
-    if (state.loading === id) return;
-    if (state.active === id && !state.loading && !state.error) return;
-    await this.request(() => this.api.set(id));
+    if (this.isRedundant(id, state)) return;
+    const sent = ++this.sent;
+    this.goal = id;
+    this.unanswered++;
+    try {
+      await this.request(() => this.api.set(id));
+    } catch (err) {
+      if (sent === this.sent) this.goal = null;
+      throw err;
+    } finally {
+      this.unanswered--;
+      this.settle();
+    }
   }
 
   dispose(): void {
@@ -99,14 +123,41 @@ export class PianoTierController {
     this.unlisten = null;
   }
 
+  private async connect(): Promise<void> {
+    try {
+      const unlisten = await this.api.listen((state) => {
+        this.version++;
+        this.update({ state });
+        this.settle();
+      });
+      if (this.disposed) unlisten();
+      else this.unlisten = unlisten;
+    } catch (err) {
+      this.connection = null;
+      throw err;
+    }
+  }
+
+  /** While a switch is under way the known state may be old, so compare with the last request. */
+  private isRedundant(id: PianoTierId, state: PianoTierState): boolean {
+    if (this.goal) return this.goal === id;
+    if (this.unanswered > 0) return false;
+    if (state.loading) return state.loading === id;
+    return state.active === id && !state.error;
+  }
+
+  private settle(): void {
+    if (this.unanswered === 0 && !this.view.state?.loading) this.goal = null;
+  }
+
   private async request(
     call: () => Promise<PianoTierState | null>,
   ): Promise<PianoTierState | null> {
-    const before = this.events;
+    const version = ++this.version;
     const state = await call();
-    // An event that arrived meanwhile is newer than this reply. Applying the reply could
-    // bring back "loading" after the load has already finished.
-    if (state && before === this.events) this.update({ state });
+    // An event or request made meanwhile is newer than this reply. Applying the reply could
+    // bring back "loading" after the load has already finished or been cancelled.
+    if (state && version === this.version) this.update({ state });
     return state;
   }
 

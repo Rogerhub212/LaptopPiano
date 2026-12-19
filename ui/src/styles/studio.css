@@ -729,6 +729,15 @@ body,
   color: var(--danger);
 }
 
+.tier-hint > p + p {
+  margin-top: 4px;
+}
+
+.tier-hint .tier-retry {
+  margin-top: 4px;
+  padding-left: 0;
+}
+
 .tier-path {
   display: flex;
   align-items: center;

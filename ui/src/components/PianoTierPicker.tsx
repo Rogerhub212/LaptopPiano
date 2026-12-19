@@ -7,6 +7,7 @@ interface PianoTierPickerProps {
   locale: Locale;
   view: PianoTierView;
   onSelect: (id: PianoTierId) => void;
+  onRetry: () => Promise<void>;
 }
 
 const FolderPath: React.FC<{ locale: Locale; dir: string }> = ({ locale, dir }) => {
@@ -38,11 +39,50 @@ const FolderPath: React.FC<{ locale: Locale; dir: string }> = ({ locale, dir }) 
   );
 };
 
-export const PianoTierPicker: React.FC<PianoTierPickerProps> = ({ locale, view, onSelect }) => {
+const StartFailed: React.FC<{ locale: Locale; onRetry: () => Promise<void> }> = ({
+  locale,
+  onRetry,
+}) => {
+  const t = STRINGS[locale];
+  const [retrying, setRetrying] = useState(false);
+
+  const retry = async () => {
+    setRetrying(true);
+    await onRetry();
+    setRetrying(false);
+  };
+
+  return (
+    <section className="tier-panel" aria-label={t.tierHeading}>
+      <div className="tier-head">
+        <span>{t.tierHeading}</span>
+      </div>
+      <div className="tier-hint error" role="status">
+        <p>{t.tierStartFailed}</p>
+        <button
+          type="button"
+          className="pop-link-btn tier-retry"
+          disabled={retrying}
+          onClick={() => void retry()}
+        >
+          {retrying ? t.tierRetrying : t.tierRetry}
+        </button>
+      </div>
+    </section>
+  );
+};
+
+export const PianoTierPicker: React.FC<PianoTierPickerProps> = ({
+  locale,
+  view,
+  onSelect,
+  onRetry,
+}) => {
   const t = STRINGS[locale];
   const { state } = view;
-  if (!state) return null;
+  if (!state) return view.failed ? <StartFailed locale={locale} onRetry={onRetry} /> : null;
   const hint = pianoTierHint(view);
+  const isError = hint?.kind === 'error' || (hint?.kind === 'missing' && hint.error !== null);
 
   return (
     <section className="tier-panel" aria-label={t.tierHeading}>
@@ -79,9 +119,10 @@ export const PianoTierPicker: React.FC<PianoTierPickerProps> = ({ locale, view, 
 
       <div role="status">
         {hint && (
-          <div className={`tier-hint${hint.kind === 'error' ? ' error' : ''}`}>
+          <div className={`tier-hint${isError ? ' error' : ''}`}>
             {hint.kind === 'missing' && (
               <>
+                {hint.error && <p>{hint.error}</p>}
                 <p>{t.tierMissing(t.tierLabels[hint.id], hint.file)}</p>
                 <FolderPath locale={locale} dir={hint.dir} />
                 <p>{t.tierMissingAlt}</p>

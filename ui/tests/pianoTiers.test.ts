@@ -32,7 +32,7 @@ async function setup(initial: PianoTierState | null) {
   const calls: PianoTierId[] = [];
   const env = {
     current: initial,
-    view: { state: null, missing: null } as PianoTierView,
+    view: { state: null, missing: null, failed: false } as PianoTierView,
     calls,
     emit: (_state: PianoTierState) => {},
     unlistened: 0,
@@ -105,6 +105,7 @@ describe('PianoTierController', () => {
       id: 'pro',
       file: 'piano-pro.sf2',
       dir: DIR,
+      error: null,
     });
     await controller.select('plus');
     assert.equal(pianoTierHint(env.view), null);
@@ -148,11 +149,122 @@ describe('PianoTierController', () => {
     assert.deepEqual(env.calls, ['pro', 'plus', 'plus']);
   });
 
+  /** A backend that has received the clicks but not answered any of them yet. */
+  async function setupSlow() {
+    const { env, controller } = await setup(makeState());
+    const replies: {
+      resolve: (state: PianoTierState) => void;
+      reject: (err: Error) => void;
+    }[] = [];
+    env.set = (id) => {
+      env.calls.push(id);
+      return new Promise((resolve, reject) => replies.push({ resolve, reject }));
+    };
+    return { env, controller, replies };
+  }
+
+  it('sends a click back to the current tier before the first switch is answered', async () => {
+    const { env, controller, replies } = await setupSlow();
+    const first = controller.select('pro');
+    const second = controller.select('plus');
+    assert.deepEqual(env.calls, ['pro', 'plus']);
+    // Replies may arrive out of order; the older one must not bring "loading" back.
+    replies[1].resolve(makeState());
+    await second;
+    replies[0].resolve(makeState({ loading: 'pro' }));
+    await first;
+    assert.equal(env.view.state?.active, 'plus');
+    assert.equal(env.view.state?.loading, null);
+  });
+
+  it('sends every change of mind but not a repeat of the unanswered click', async () => {
+    const { env, controller, replies } = await setupSlow();
+    const clicks = (['pro', 'pro', 'plus', 'plus', 'pro'] as const).map((id) =>
+      controller.select(id),
+    );
+    assert.deepEqual(env.calls, ['pro', 'plus', 'pro']);
+    replies.forEach((reply) => reply.resolve(makeState({ loading: 'pro' })));
+    await Promise.all(clicks);
+    assert.equal(env.view.state?.loading, 'pro');
+    env.emit(makeState({ active: 'pro' }));
+    await controller.select('pro');
+    assert.deepEqual(env.calls, ['pro', 'plus', 'pro']);
+  });
+
+  it('is not misled by a late event from the switch that was cancelled', async () => {
+    const { env, controller, replies } = await setupSlow();
+    const first = controller.select('pro');
+    const second = controller.select('plus');
+    env.emit(makeState({ loading: 'pro' }));
+    replies[0].resolve(makeState({ loading: 'pro' }));
+    replies[1].resolve(makeState());
+    await Promise.all([first, second]);
+    // The event for the second click is still on its way, so the view says "loading pro".
+    const third = controller.select('pro');
+    assert.deepEqual(env.calls, ['pro', 'plus', 'pro']);
+    replies[2].resolve(makeState({ loading: 'pro' }));
+    await third;
+  });
+
+  it('sends the click again after a request failed', async () => {
+    const { env, controller, replies } = await setupSlow();
+    const first = controller.select('pro');
+    const second = controller.select('plus');
+    replies[1].reject(new Error('ipc'));
+    await assert.rejects(second, /ipc/);
+    const third = controller.select('plus');
+    assert.deepEqual(env.calls, ['pro', 'plus', 'plus']);
+    replies[0].resolve(makeState({ loading: 'pro' }));
+    replies[2].resolve(makeState());
+    await Promise.all([first, third]);
+    assert.equal(env.view.state?.loading, null);
+  });
+
+  it('shows a load error that arrives while a missing tier is explained', async () => {
+    const { env, controller } = await setup(makeState({}, ['plus', 'pro']));
+    await controller.select('pro');
+    await controller.select('ultra');
+    const before = pianoTierHint(env.view);
+    assert.equal(before?.kind, 'missing');
+    const error = '无法读取 piano-pro.sf2，请检查文件是否完整、版本是否正确。';
+    env.emit(makeState({ error }, ['plus', 'pro']));
+    assert.deepEqual(pianoTierHint(env.view), { ...before, error });
+  });
+
+  it('reports a failed start and recovers on retry with a single subscription', async () => {
+    let view: PianoTierView | null = null;
+    let listens = 0;
+    let gets = 0;
+    const controller = new PianoTierController(
+      {
+        get: async () => {
+          if (++gets === 1) throw new Error('get');
+          return makeState();
+        },
+        set: async () => null,
+        listen: async () => {
+          if (++listens === 1) throw new Error('listen');
+          return () => {};
+        },
+      },
+      (next) => (view = next),
+    );
+    await controller.start();
+    assert.deepEqual(view, { state: null, missing: null, failed: true });
+    await controller.start();
+    assert.deepEqual([listens, gets], [2, 1]);
+    assert.deepEqual(view, { state: null, missing: null, failed: true });
+    await controller.start();
+    assert.deepEqual([listens, gets], [2, 2]);
+    assert.deepEqual(view, { state: makeState(), missing: null, failed: false });
+  });
+
   it('stays empty without a backend and stops updating after dispose', async () => {
     const { env, controller } = await setup(null);
     await controller.select('pro');
     assert.deepEqual(env.calls, []);
     assert.equal(env.view.state, null);
+    assert.equal(env.view.failed, false);
     controller.dispose();
     assert.equal(env.unlistened, 1);
     env.emit(makeState());
@@ -162,7 +274,7 @@ describe('PianoTierController', () => {
 
 describe('pianoTierHint', () => {
   const hint = (change: Partial<PianoTierState>) =>
-    pianoTierHint({ state: makeState(change), missing: null });
+    pianoTierHint({ state: makeState(change), missing: null, failed: false });
 
   it('shows the folder only for sound file errors', () => {
     const file = '无法读取 piano-pro.sf2，请检查文件是否完整、版本是否正确。';
