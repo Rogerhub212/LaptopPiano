@@ -36,6 +36,7 @@ Most laptop piano apps feel like typing tests: flat sounds that cut off the inst
 
 - **Ergonomic 8-Key Flow Mode (`A S D F` | `J K L ;`)** — Keep your hands naturally on the typing home row. A contour-aware solver maps any melody onto 8 smooth ivory lanes while playing **100% authentic 88-key pitches** (preserving every sharp, flat, and modulation).
 - **21-Key Beginner & 36-Key Authentic Piano Modes** — Prefer fixed-pitch piano layouts? Switch in one click between **21 white keys** (`Q–U / A–J / Z–M`, with ergonomic `K / L` overlap) and **36 chromatic keys** (`Shift + white key`, with progressive disclosure for unused black keys).
+- **Chord Cluster Mode** — All 36 notes on single keys, arranged so the notes of a chord sit next to each other: `G + H + J` is C major. No `Shift` for black keys, and an on-screen keyboard map lights up the keys to press next.
 - **Smart Harmony Engine** — Automatically detects the song's key and layers soft, clash-free diatonic harmonies (3rds/6ths or concert octaves) with subtle human roll timing, plus automatic broken-chord accompaniment for solo melodies.
 - **Full-Band MIDI & Solo Piano Accompaniment** — Ships with a curated 25-instrument General MIDI + drum kit SoundFont (`assets/band.sf2`). Play the melody on a concert grand while strings, guitars, bass, and drums follow the original MIDI — or toggle **Solo Piano** in one click.
 - **Concert Hall Audio & Sustain Pedal** — Low-latency `cpal` + RustySynth engine with a custom stereo Schroeder hall reverb, warm soft-knee limiter, adjustable natural release tail, and real MIDI **CC 64 Sustain Pedal** (`Spacebar`) with visual left-edge `PED` guidance.
@@ -78,6 +79,7 @@ LaptopPiano checks the file before installing it and switches to the new piano u
 | **Flow 8-Key** *(default)* | Left: `A S D F` · Right: `J K L ;` | Zero awkward jumps, typing muscle memory, 100% authentic 88-key sound |
 | **21-Key Beginner** | High: `Q–U` · Mid: `A–J` · Low: `Z–M` (`K / L` bridge) | Learning 3-octave diatonic positions with auto-transposition |
 | **36-Key Authentic** | White keys + `Shift` for sharps/flats | Full chromatic 3-octave keyboard with zero note snapping |
+| **Chord Cluster** | Low: `A Z Q X S W C D E F V R` · Mid: `G B T N H Y M J U K , I` · High: `L . O / ; P - ' [ ] = \` (each from C up to B by semitone) | Playing chords with one hand in one spot, black keys without `Shift` |
 
 **Global Shortcuts**
 - **`Space`** (hold): Sustain Pedal (`CC 64`), guided by the left-edge `PED` ribbon

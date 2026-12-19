@@ -4,6 +4,16 @@ All notable changes to **LaptopPiano** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Chord Cluster layout: 36 notes on single keys, with the notes of a chord next to each other (`G + H + J` plays C major) and no `Shift` for black keys. A computer keyboard map lights up the keys to press next.
+
+### Fixed
+
+- The top bar no longer runs past the window edge at narrow window sizes.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
