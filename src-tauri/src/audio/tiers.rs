@@ -132,6 +132,7 @@ impl Tiers {
             .data
             .as_ref()
             .map(|dir| dir.join("soundfonts"))
+            .filter(|dir| fs::create_dir_all(dir).is_ok())
             .unwrap_or_else(|| paths.exe.clone());
         let state = PianoTierState {
             tiers,
@@ -171,8 +172,14 @@ impl Tiers {
     pub fn select(&self, id: &str) -> PianoTierState {
         let mut state = self.shared.state.lock().unwrap();
         if let Some(&(id, _)) = TIERS.iter().find(|entry| entry.0 == id) {
+            if id == state.active && state.loading.is_none() {
+                if state.error.take().is_some() {
+                    (self.shared.emit)(state.clone());
+                }
+                return state.clone();
+            }
             let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            state.loading = Some(id);
+            state.loading = (id != state.active).then_some(id);
             state.error = None;
             if self.requests.send((generation, id)).is_err() {
                 state.loading = None;
@@ -233,7 +240,7 @@ impl Loader {
                 }
             }
         }
-        if id == "plus" && self.shared.state.lock().unwrap().active == "plus" {
+        if self.shared.state.lock().unwrap().active == id {
             return Ok(None);
         }
         let piano = if id == "plus" {
@@ -447,6 +454,40 @@ mod tests {
     }
 
     #[test]
+    fn startup_creates_soundfont_directory_or_points_to_executable_directory() {
+        let fixture = Fixture::new();
+        let (tiers, _) = Tiers::with_paths(fixture.paths(), |_| {});
+        let dir = PathBuf::from(tiers.snapshot().soundfont_dir);
+        assert_eq!(dir, fixture.0.join("data/soundfonts"));
+        assert!(dir.is_dir());
+
+        let blocked = Fixture::new();
+        fs::write(blocked.0.join("data"), b"file").unwrap();
+        let (tiers, _) = Tiers::with_paths(blocked.paths(), |_| {});
+        assert_eq!(PathBuf::from(tiers.snapshot().soundfont_dir), blocked.0);
+    }
+
+    #[test]
+    fn reselecting_active_tier_skips_reload_and_cancels_pending_swap() {
+        for (active, other) in [("pro", "ultra"), ("ultra", "pro")] {
+            let fixture = Fixture::new();
+            let (tiers, loader) = Tiers::with_paths(fixture.paths(), |_| {});
+            loader.requests.recv().unwrap();
+            tiers.shared.state.lock().unwrap().active = active;
+            assert!(tiers.select(active).loading.is_none());
+            assert!(loader.requests.try_recv().is_err());
+            assert_eq!(tiers.select(other).loading, Some(other));
+            let (pending, _) = loader.requests.recv().unwrap();
+            assert!(tiers.select(active).loading.is_none());
+            let (latest, id) = loader.requests.recv().unwrap();
+            assert_ne!(pending, latest);
+            assert_eq!(latest, tiers.shared.generation.load(Ordering::SeqCst));
+            assert_eq!(id, active);
+            assert!(loader.load(48_000, id, false).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn executable_precedes_data_and_saved_choice_survives_restart() {
         let fixture = Fixture::new();
         let paths = fixture.paths();
@@ -531,6 +572,31 @@ mod tests {
         let (restarted, mut engine, events) = start(fixture.paths());
         assert_eq!(settle(&mut engine, &events).active, "plus");
         assert!(restarted.snapshot().error.is_none());
+    }
+
+    #[test]
+    #[ignore = "Set LAPTOPPIANO_PACKS to the folder containing both tier banks"]
+    fn missing_and_truncated_real_pro_keep_ultra() {
+        let fixture = Fixture::new();
+        let packs = PathBuf::from(std::env::var_os("LAPTOPPIANO_PACKS").unwrap());
+        let ultra = "piano-ultra.sf2";
+        fs::copy(packs.join(ultra), fixture.0.join(ultra)).unwrap();
+        let (tiers, mut engine, events) = start(fixture.paths());
+        assert_eq!(settle(&mut engine, &events).active, "ultra");
+        for message in ["未安装", "无法读取"] {
+            if message == "无法读取" {
+                let pro = "piano-pro.sf2";
+                let mut source = fs::File::open(packs.join(pro)).unwrap().take(4096);
+                let mut file = fs::File::create(fixture.0.join(pro)).unwrap();
+                assert_eq!(std::io::copy(&mut source, &mut file).unwrap(), 4096);
+            }
+            tiers.select("pro");
+            let state = settle(&mut engine, &events);
+            assert_eq!(state.active, "ultra");
+            let error = state.error.unwrap();
+            assert!(error.contains(message) && error.contains("piano-pro.sf2"), "{error}");
+            eprintln!("{}: {error}", state.active);
+        }
     }
 
     #[test]
