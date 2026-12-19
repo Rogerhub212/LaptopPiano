@@ -4,6 +4,24 @@ All notable changes to **LaptopPiano** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- Choose a piano in the sidebar. Plus (Yamaha Disklavier Pro) is built in. Pro (Yamaha C5) and Ultra (Steinway D) are optional downloads.
+- Download a piano while playing, track its progress, cancel and resume later. The app verifies the file before installation and remembers your piano selection.
+
+### Changed
+
+- The metronome and generated accompaniment follow tempo and meter changes in the score.
+- Audio transcription better preserves repeated attacks and independent octave notes, and places triplets closer to their played rhythm.
+
+### Fixed
+
+- Pausing and resuming a preview restores sustained notes. Changing instruments or seeking no longer leaves the pedal stuck down.
+- Releasing a key no longer cuts off a harmony note still held by another key. Chord notes that share a key in 21-key mode get separate targets.
+- Late import results no longer switch away from the selected song. Deleting a library entry keeps MIDI files used by other entries, and replaying a piece preserves your furthest progress.
+
 ## [0.1.0] - 2026-12-18
 
 ### Initial Studio Release

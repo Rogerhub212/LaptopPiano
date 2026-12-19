@@ -50,10 +50,26 @@
 
 | 平台 | 安装包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `LaptopPiano_0.1.0_x64-setup.exe` | 标准 NSIS 安装向导，当前用户安装，无需管理员权限 |
-| **macOS (通用版)** | `LaptopPiano_0.1.0_universal.dmg` | 原生支持 Apple Silicon (M 系列) 与 Intel，拖入「应用程序」即可 |
+| **Windows (x64)** | `LaptopPiano_0.2.0_x64-setup.exe` | 标准 NSIS 安装向导，当前用户安装，无需管理员权限 |
+| **macOS (通用版)** | `LaptopPiano_0.2.0_universal.dmg` | 原生支持 Apple Silicon (M 系列) 与 Intel，拖入「应用程序」即可 |
 
 > **macOS 首次打开提示**：由于目前为自编译未公证版本，首次打开如遇系统拦截，请在「系统设置 → 隐私与安全性」中点击 **「仍要打开」** 即可正常使用。
+
+---
+
+## 钢琴音色
+
+在侧栏的「钢琴音色」里可以切换已安装的钢琴。**Plus** 随程序安装。想用 **Pro** 或 **Ultra**，点对应的「下载」即可。一次可以下载一档，下载时能继续弹琴。取消、断网或重启程序后，再点同一档的下载按钮就能续传。
+
+| 音色 | 下载大小 | 录音来源与许可 |
+| :--- | :--- | :--- |
+| Plus | 已内置 | 雅马哈 Disklavier Pro，Zenph Studios 为 OLPC 录制，Roberto 为 [FreePats YDP Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) 制作音色库 · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| Pro | 约 400 MB | 雅马哈 C5，Alexander Holm 录制的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| Ultra | 约 380 MB | 施坦威 D，Dan Trueman 带领的普林斯顿大学 [bitKlavier Grand](https://doi.org/10.34770/r75s-9j74) 团队录制 · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+下载完成后，程序会校验文件、安装并切换到新音色。如果你在下载期间手动换了音色，程序会保留你的选择。安装后可以离线使用。
+
+LaptopPiano 缩短了三档采样的尾音，对 Pro 和 Ultra 做了力度层筛选和高频提亮，并调整了 Ultra 的立体声混音。详见[采样处理与署名](assets/README.md)。
 
 ---
 

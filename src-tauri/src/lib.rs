@@ -394,6 +394,16 @@ fn set_piano_tier(state: State<'_, AppState>, id: String) -> PianoTierState {
 }
 
 #[tauri::command]
+fn download_piano_tier(state: State<'_, AppState>, id: String) -> PianoTierState {
+    state.audio.tiers.download(&id)
+}
+
+#[tauri::command]
+fn cancel_piano_download(state: State<'_, AppState>) -> PianoTierState {
+    state.audio.tiers.cancel_download()
+}
+
+#[tauri::command]
 async fn get_audio_status(app: AppHandle) -> String {
     tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().audio.status())
         .await
@@ -600,6 +610,8 @@ pub fn run() {
             get_audio_status,
             get_piano_tiers,
             set_piano_tier,
+            download_piano_tier,
+            cancel_piano_download,
             list_songs,
             load_song,
             import_midi_file,

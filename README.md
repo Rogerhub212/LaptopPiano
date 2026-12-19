@@ -50,10 +50,24 @@ Grab the latest prebuilt installer from [**GitHub Releases**](https://github.com
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `LaptopPiano_0.1.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
-| **macOS (Universal)** | `LaptopPiano_0.1.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
+| **Windows (x64)** | `LaptopPiano_0.2.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
+| **macOS (Universal)** | `LaptopPiano_0.2.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
 
 > **macOS First Launch**: Builds are currently unsigned. If macOS Gatekeeper blocks the first launch, open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+---
+
+## Piano sounds
+
+Open **Piano Sound** in the sidebar to switch between installed pianos. **Plus** comes with the app. Click **Pro** or **Ultra** (marked **Get**) to download one at a time. You can keep playing while the download runs. After a cancellation, lost connection or restart, click the same piano again to resume.
+
+| Piano | Download | Recording and license |
+| :--- | :--- | :--- |
+| Plus | Built in | Yamaha Disklavier Pro recorded by Zenph Studios for OLPC, adapted by Roberto for [FreePats YDP Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| Pro | About 400 MB | Yamaha C5 recorded by Alexander Holm for [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| Ultra | About 380 MB | Steinway D recorded by Princeton University's [bitKlavier Grand](https://doi.org/10.34770/r75s-9j74) team led by Dan Trueman · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+LaptopPiano checks the file before installing it and switches to the new piano unless you chose another one during the download. Installed pianos work offline. We shortened the sample tails for all three pianos, selected velocity layers and adjusted the treble for Pro and Ultra, and adjusted Ultra's stereo mix. See [sample processing and credits](assets/README.md) for details.
 
 ---
 

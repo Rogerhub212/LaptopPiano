@@ -11,8 +11,73 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: laptoppiano-release
+  cancel-in-progress: false
+
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft.outputs.result }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Require main for manual releases
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo '::error::Manual releases must run from main.'
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check release version and changelog
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$(python tools/version.py check --tag "$GITHUB_REF_NAME")
+          else
+            version=$(python tools/version.py check)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Reject existing releases and create one shared draft
+        id: draft
+        uses: actions/github-script@v7
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        with:
+          script: |
+            const version = process.env.VERSION
+            const tag = `v${version}`
+            const repo = context.repo
+            for await (const page of github.paginate.iterator(github.rest.repos.listReleases, {
+              ...repo, per_page: 100
+            })) {
+              if (page.data.some(release => release.tag_name === tag)) {
+                throw new Error(`A release or draft for ${tag} already exists.`)
+              }
+            }
+            const { data } = await github.rest.repos.createRelease({
+              ...repo,
+              tag_name: tag,
+              target_commitish: context.sha,
+              name: `LaptopPiano ${tag}`,
+              draft: true,
+              body: [
+                '**Downloads / 下载安装**',
+                `- **Windows (x64)**: Run \`LaptopPiano_${version}_x64-setup.exe\`.`,
+                `- **macOS (Universal · Apple Silicon & Intel)**: Open \`LaptopPiano_${version}_universal.dmg\` and drag **LaptopPiano** into Applications.`,
+                '',
+                'If macOS blocks the unsigned app, open **System Settings → Privacy & Security → Open Anyway**. 首次打开如提示未签名，请在「系统设置 → 隐私与安全性」中点击「仍要打开」。',
+                '',
+                `[CHANGELOG.md](${context.serverUrl}/${repo.owner}/${repo.repo}/blob/${tag}/CHANGELOG.md)`
+              ].join('\n')
+            })
+            return data.id
+
   publish-tauri:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -59,17 +124,29 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: "LaptopPiano v__VERSION__"
-          releaseBody: |
-            ### LaptopPiano v__VERSION__ — Studio Desktop Release
-
-            **Downloads / 下载安装**
-            - **Windows (x64)**: Download `LaptopPiano___VERSION___x64-setup.exe` and run the installer.
-            - **macOS (Universal · Apple Silicon & Intel)**: Download `LaptopPiano___VERSION___universal.dmg` and drag **LaptopPiano** into Applications.
-              *(First launch on macOS: if Gatekeeper warns about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway** / 首次打开如提示未签名，请在「系统设置 → 隐私与安全性」中点击「仍要打开」.)*
-
-            See [CHANGELOG.md](https://github.com/Rogerhub212/LaptopPiano/blob/main/CHANGELOG.md) for full release notes.
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.preflight.outputs.release_id }}
           args: ${{ matrix.args }}
+
+  publish-release:
+    needs: [preflight, publish-tauri]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ needs.preflight.outputs.release_id }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        with:
+          script: |
+            const release = { ...context.repo, release_id: Number(process.env.RELEASE_ID) }
+            const { data } = await github.rest.repos.getRelease(release)
+            const version = process.env.VERSION
+            if (!data.draft || data.tag_name !== `v${version}`) {
+              throw new Error(`Expected the draft for v${version}.`)
+            }
+            for (const suffix of ['x64-setup.exe', 'universal.dmg']) {
+              const name = `LaptopPiano_${version}_${suffix}`
+              if (!data.assets.some(asset => asset.name === name && asset.state === 'uploaded')) {
+                throw new Error(`Missing installer ${name}.`)
+              }
+            }
+            await github.rest.repos.updateRelease({ ...release, draft: false })
