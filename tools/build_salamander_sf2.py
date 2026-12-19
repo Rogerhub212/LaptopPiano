@@ -69,11 +69,10 @@ def trim(stereo, pitch, rate, limits):
     return stereo
 
 
-def brighten(stereo, pitch):
-    stereo = trim(stereo, pitch, RATE, [9.6, 6.85, 4.7, 2.4])
+def brighten(stereo, rate):
     length = stereo.shape[1]
     size = 1 << (length + 1023).bit_length()
-    freq_sq = np.fft.rfftfreq(size, 1/RATE)**2
+    freq_sq = np.fft.rfftfreq(size, 1/rate)**2
     gain = 10 ** (0.4 * freq_sq / (freq_sq + 2200**2))
     return np.fft.irfft(np.fft.rfft(stereo, size) * gain)[:, :length].astype(np.float32)
 
@@ -94,7 +93,8 @@ def build(source, output):
             continue
         pair = headers[index:index+2]
         stereo = np.array([samples[row[1]:row[2]] for row in pair], dtype=np.float32)
-        for side, wave in enumerate(brighten(stereo, pair[0][6])):
+        stereo = trim(stereo, pair[0][6], RATE, [9.6, 6.85, 4.7, 2.4])
+        for side, wave in enumerate(brighten(stereo, RATE)):
             zone = zones[index + side]
             if layer == 2:
                 zone[44] = 1 | (39 << 8)

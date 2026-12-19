@@ -35,8 +35,8 @@ const MIDI_KEYS: usize = 16 * 128;
 const PIANO_BASE_VOLUME: f32 = 1.25;
 const C5_BANK: &str = "LaptopPiano C5 Bright v1";
 const C5_VOLUME: f32 = PIANO_BASE_VOLUME * 1.24 / 0.604_471_3;
-const ULTRA_BANK: &str = "LaptopPiano Steinway D v1";
-const ULTRA_VOLUME: f32 = 59.0;
+const ULTRA_BANK: &str = "LaptopPiano Steinway D v2";
+const ULTRA_VOLUME: f32 = 64.0;
 
 /// Base master gain for the accompaniment band SoundFont.
 const BAND_BASE_VOLUME: f32 = 1.20;
@@ -1228,6 +1228,12 @@ mod tests {
         for bank in ["piano.sf2", "Sound Bank", "Grand Piano", "LaptopPiano C5 Bright v2"] {
             assert_eq!(piano_volume(bank), PIANO_BASE_VOLUME);
         }
+    }
+
+    #[test]
+    fn only_bright_steinway_v2_gets_ultra_gain() {
+        assert_eq!(piano_volume("LaptopPiano Steinway D v2"), 64.0);
+        assert_eq!(piano_volume("LaptopPiano Steinway D v1"), PIANO_BASE_VOLUME);
     }
 
     #[test]

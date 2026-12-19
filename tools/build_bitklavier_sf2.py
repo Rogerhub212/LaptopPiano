@@ -8,11 +8,11 @@ from pathlib import Path
 
 import numpy as np
 
-from build_salamander_sf2 import PAIR, trim, write_bank
+from build_salamander_sf2 import PAIR, brighten, trim, write_bank
 
 
 RATE = 44100
-BANK = b'LaptopPiano Steinway D v1\0'
+BANK = b'LaptopPiano Steinway D v2\0'
 LAYERS = {2: 24, 5: 48, **{layer: min(127, 8 * layer) for layer in range(7, 17)}}
 
 
@@ -40,6 +40,7 @@ def stereo_stats(stereo):
 def build(source, output):
     channels = []
     before, after = [], []
+    tails = []
     for pitch in range(21, 109, 3):
         note = ('C', 'D#', 'F#', 'A')[pitch % 12 // 3] + str(pitch // 12 - 1)
         keys = max(21, pitch-1) | (min(108, pitch+1) << 8)
@@ -58,6 +59,12 @@ def build(source, output):
             if stereo_stats(stereo)[0] < -0.5:
                 stereo[1] *= -1
             stereo = 0.9 * stereo + 0.1 * stereo[::-1]
+            bright = brighten(stereo, RATE)
+            if layer == min(LAYERS):
+                end = stereo.shape[1] - min(stereo.shape[1] // 4, RATE * 3 // 2)
+                tails.append([np.mean((signal[:, end-RATE//2:end] / 32768)**2, dtype=np.float64)
+                              for signal in (stereo, bright)])
+            stereo = bright
             after.append(stereo_stats(stereo))
             high = LAYERS[layer]
             attenuation = round(1000 * math.log10(high / 24))
@@ -66,13 +73,16 @@ def build(source, output):
                 header = (name, 0, 0, 0, 0, RATE, pitch, 0, 0, (4, 2)[side])
                 zone = {43: keys, 44: low | (high << 8), 17: (65036, 500)[side],
                         38: (-900 if pitch < 90 else 1800) & 65535, 48: attenuation}
-                channels.append((header, zone, samples.clip(-32768, 32767)))
+                channels.append((header, zone, samples))
             low = high + 1
     for label, stats in [('source', before), ('output', after)]:
         correlation, loss = np.array(stats).T
         print(f'{label} n={len(stats)}, correlation min/median {correlation.min():.3f}/{np.median(correlation):.3f}, '
               f'mono dB min/median {loss.min():.2f}/{np.median(loss):.2f}, below -6 dB: {(loss < -6).sum()}')
-    write_bank(output, tables(), channels, BANK, RATE, len(LAYERS), 1.0)
+    dry, bright = 10 * np.log10(np.median(tails, axis=0))
+    print(f'Softest layer median pre-fade 500 ms RMS, before/after EQ: {dry:.2f}/{bright:.2f} dBFS')
+    gain = 32000 / float(max(np.abs(samples).max() for _, _, samples in channels))
+    write_bank(output, tables(), channels, BANK, RATE, len(LAYERS), gain)
 
 
 if __name__ == '__main__':
