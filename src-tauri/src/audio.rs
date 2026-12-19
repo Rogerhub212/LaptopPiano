@@ -11,7 +11,7 @@
 //! - Register-aware Natural Release Tail (自然尾音): bass rings warmer/longer, treble decays crisply.
 //! - True Stereo Studio Concert Hall Reverb (22 ms pre-delay + 8 parallel Freeverb combs + 4 allpass
 //!   diffusers per channel) preserving natural left-to-right soundboard imaging and crisp hammer attacks.
-//! - Clean gain staging with DC blocker, subtle wooden body warmth, and transparent soft-knee limiter.
+//! - Clean gain staging with DC blocker and transparent soft-knee limiter.
 //! - Zero-latency woody metronome click synthesized directly inside the audio callback.
 
 use std::f32::consts::TAU;
@@ -498,18 +498,14 @@ impl HallReverb {
     }
 }
 
-/// Subtle stereo DC blocker + warm wooden soundboard shelf filter.
-/// Removes sub-20 Hz rumble and adds gentle low-mid acoustic body (+1.4 dB below ~240 Hz)
-/// so laptop speakers still convey rich wooden piano resonance.
+/// Stereo DC blocker: removes DC offset and sub-20 Hz rumble, leaves the audible band flat.
+/// Deliberately adds no low-mid boost; the piano samples are already dark on their own.
 struct SoundboardPolish {
     dc_x_l: f32,
     dc_y_l: f32,
     dc_x_r: f32,
     dc_y_r: f32,
     dc_r: f32,
-    lp_l: f32,
-    lp_r: f32,
-    lp_alpha: f32,
 }
 
 impl SoundboardPolish {
@@ -517,17 +513,12 @@ impl SoundboardPolish {
         let sr = sample_rate.max(8000) as f32;
         // 18 Hz DC blocker pole
         let dc_r = 1.0 - (TAU * 18.0 / sr).min(0.05);
-        // 240 Hz 1-pole low-pass for subtle wooden body shelf (+1.4 dB -> ~0.16 additive blend)
-        let lp_alpha = (TAU * 240.0 / sr).clamp(0.005, 0.25);
         SoundboardPolish {
             dc_x_l: 0.0,
             dc_y_l: 0.0,
             dc_x_r: 0.0,
             dc_y_r: 0.0,
             dc_r,
-            lp_l: 0.0,
-            lp_r: 0.0,
-            lp_alpha,
         }
     }
 
@@ -541,17 +532,7 @@ impl SoundboardPolish {
         self.dc_x_r = in_r;
         self.dc_y_r = if y_r.abs() < 1e-20 { 0.0 } else { y_r };
 
-        self.lp_l += self.lp_alpha * (y_l - self.lp_l);
-        self.lp_r += self.lp_alpha * (y_r - self.lp_r);
-        // Flush the low-pass state as well as the DC blocker during silence.
-        if self.lp_l.abs() < 1e-20 {
-            self.lp_l = 0.0;
-        }
-        if self.lp_r.abs() < 1e-20 {
-            self.lp_r = 0.0;
-        }
-
-        (y_l + self.lp_l * 0.14, y_r + self.lp_r * 0.14)
+        (self.dc_y_l, self.dc_y_r)
     }
 }
 
@@ -579,7 +560,7 @@ struct Engine {
     clicks: Vec<ClickVoice>,
     /// True stereo concert-hall reverb tail.
     hall_reverb: HallReverb,
-    /// Gentle acoustic soundboard warmth + DC blocker.
+    /// DC blocker.
     polish: SoundboardPolish,
 }
 
@@ -1338,8 +1319,40 @@ mod tests {
             for _ in 0..2 * rate {
                 polish.process(0.0, 0.0);
             }
-            assert_eq!((polish.lp_l, polish.lp_r), (0.0, 0.0));
+            assert_eq!((polish.dc_y_l, polish.dc_y_r), (0.0, 0.0));
             assert_eq!(polish.process(0.0, 0.0), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn soundboard_is_flat_in_audible_band_and_blocks_dc() {
+        for rate in [44_100, 48_000, 96_000] {
+            for freq in [100.0f32, 240.0, 300.0, 1_000.0, 2_500.0, 8_000.0] {
+                let mut polish = SoundboardPolish::new(rate);
+                let (mut energy_in, mut energy_out) = (0.0f64, [0.0f64; 2]);
+                for i in 0..rate {
+                    let phase = (f64::from(i) * f64::from(freq) / f64::from(rate)).fract() as f32;
+                    let x = (TAU * phase).sin() * 0.5;
+                    let (l, r) = polish.process(x, x);
+                    // Skip the first half second so only the steady state is measured.
+                    if i >= rate / 2 {
+                        energy_in += f64::from(x * x);
+                        energy_out[0] += f64::from(l * l);
+                        energy_out[1] += f64::from(r * r);
+                    }
+                }
+                for out in energy_out {
+                    let gain_db = 10.0 * (out / energy_in).log10();
+                    assert!(gain_db.abs() < 0.2, "{freq} Hz at {rate}: {gain_db:.2} dB");
+                }
+            }
+
+            let mut polish = SoundboardPolish::new(rate);
+            let mut last = (1.0, 1.0);
+            for _ in 0..rate {
+                last = polish.process(0.5, -0.5);
+            }
+            assert!(last.0.abs() < 1e-4 && last.1.abs() < 1e-4, "DC leaked: {last:?}");
         }
     }
 
