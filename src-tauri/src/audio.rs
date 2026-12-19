@@ -17,7 +17,7 @@
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
@@ -31,6 +31,8 @@ const MIDI_KEYS: usize = 16 * 128;
 
 /// Base master gain for the dedicated Concert Grand Piano SoundFont (clean headroom for dynamics).
 const PIANO_BASE_VOLUME: f32 = 1.25;
+const C5_BANK: &str = "LaptopPiano C5 Bright v1";
+const C5_VOLUME: f32 = PIANO_BASE_VOLUME * 1.24 / 0.604_471_3;
 
 /// Base master gain for the accompaniment band SoundFont.
 const BAND_BASE_VOLUME: f32 = 1.20;
@@ -163,7 +165,8 @@ pub enum Msg {
 // so we keep the stream alive on a dedicated background thread and expose a `Send + Sync` handle.
 pub struct AudioHandle {
     tx: Sender<Msg>,
-    pub status: String,
+    status_rx: Mutex<Receiver<String>>,
+    status: OnceLock<String>,
 }
 
 impl AudioHandle {
@@ -189,9 +192,23 @@ impl AudioHandle {
             })
             .expect("failed to spawn audio thread");
 
-        let status = status_rx.recv().unwrap_or_else(|_| "音频初始化失败".to_string());
+        AudioHandle {
+            tx: msg_tx,
+            status_rx: Mutex::new(status_rx),
+            status: OnceLock::new(),
+        }
+    }
 
-        AudioHandle { tx: msg_tx, status }
+    pub fn status(&self) -> String {
+        self.status
+            .get_or_init(|| {
+                self.status_rx
+                    .lock()
+                    .unwrap()
+                    .recv()
+                    .unwrap_or_else(|_| "音频初始化失败".to_string())
+            })
+            .clone()
     }
 
     pub fn send(&self, msg: Msg) {
@@ -593,7 +610,8 @@ impl Engine {
                 piano_synth,
                 band_synth,
             } => {
-                piano_synth.set_master_volume(PIANO_BASE_VOLUME * master);
+                let volume = piano_volume(piano_synth.get_sound_font().get_info().get_bank_name());
+                piano_synth.set_master_volume(volume * master);
                 if let Some(band) = band_synth {
                     band.set_master_volume(BAND_BASE_VOLUME * master);
                     // Keep band internal reverb/chorus subtle since master HallReverb handles room ambience.
@@ -973,12 +991,23 @@ fn user_soundfont_candidates() -> Vec<PathBuf> {
     v
 }
 
+fn piano_volume(bank: &str) -> f32 {
+    if bank == C5_BANK {
+        C5_VOLUME
+    } else {
+        PIANO_BASE_VOLUME
+    }
+}
+
 fn make_synth(
     sf: &Arc<rustysynth::SoundFont>,
     sample_rate: u32,
     enable_effects: bool,
 ) -> Option<Box<rustysynth::Synthesizer>> {
     let mut settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
+    if sf.get_info().get_bank_name() == C5_BANK {
+        settings.maximum_polyphony = 256;
+    }
     settings.enable_reverb_and_chorus = enable_effects;
     rustysynth::Synthesizer::new(sf, &settings).ok().map(Box::new)
 }
@@ -989,19 +1018,24 @@ fn load_band_synth(sample_rate: u32) -> Option<Box<rustysynth::Synthesizer>> {
 }
 
 fn make_engine(sample_rate: u32) -> (Engine, String) {
+    make_engine_with_candidates(sample_rate, user_soundfont_candidates())
+}
+
+fn make_engine_with_candidates(sample_rate: u32, candidates: Vec<PathBuf>) -> (Engine, String) {
     let band_synth = load_band_synth(sample_rate);
 
     // 1. User-supplied SoundFont override (for custom piano banks).
-    for path in user_soundfont_candidates() {
-        let Ok(mut file) = std::fs::File::open(&path) else {
+    for path in candidates {
+        let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        if let Ok(sf) = rustysynth::SoundFont::new(&mut file) {
+        if let Ok(sf) = rustysynth::SoundFont::new(&mut std::io::BufReader::new(file)) {
+            let name = if sf.get_info().get_bank_name() == C5_BANK {
+                "Yamaha C5 · Salamander Bright".to_owned()
+            } else {
+                path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            };
             if let Some(piano_synth) = make_synth(&Arc::new(sf), sample_rate, false) {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 return (
                     Engine::new(
                         SynthBackend::DualSoundFont {
@@ -1126,8 +1160,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_piano_uses_embedded_grand() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/piano.sf2");
+        let (_, status) = make_engine_with_candidates(48_000, vec![path]);
+        assert!(status.contains("Yamaha 音乐厅大钢琴"));
+    }
+
+    #[test]
+    fn invalid_piano_uses_embedded_grand() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(path.is_file());
+        let (_, status) = make_engine_with_candidates(48_000, vec![path]);
+        assert!(status.contains("Yamaha 音乐厅大钢琴"));
+    }
+
+    #[test]
+    fn only_versioned_c5_bank_gets_gain_compensation() {
+        assert_eq!(piano_volume("LaptopPiano C5 Bright v1"), C5_VOLUME);
+        for bank in ["piano.sf2", "Sound Bank", "Grand Piano", "LaptopPiano C5 Bright v2"] {
+            assert_eq!(piano_volume(bank), PIANO_BASE_VOLUME);
+        }
+    }
+
+    #[test]
+    #[ignore = "Set LAPTOPPIANO_SF2 to the generated Salamander bank"]
+    fn c5_pedal_mix_preserves_all_88_keys() {
+        let path = PathBuf::from(std::env::var_os("LAPTOPPIANO_SF2").unwrap());
+        let (engine, status) = make_engine_with_candidates(48_000, vec![path]);
+        assert!(status.contains("Yamaha C5"));
+        let SynthBackend::DualSoundFont { mut piano_synth, .. } = engine.backend else {
+            panic!("missing C5 synth");
+        };
+        assert_eq!(piano_synth.get_maximum_polyphony(), 256);
+        assert_eq!(
+            piano_synth.get_master_volume(),
+            C5_VOLUME * engine.settings.master_volume
+        );
+        let mut render = |group: Option<u8>| {
+            piano_synth.reset();
+            piano_synth.process_midi_message(0, 0xB0, 64, 127);
+            let mut samples = vec![0.0; 2 * 6 * 48_000];
+            let (left, right) = samples.split_at_mut(6 * 48_000);
+            for (index, (left, right)) in left.chunks_mut(7680).zip(right.chunks_mut(7680)).enumerate() {
+                let chord = index as u8;
+                let play = chord < 11 && group.is_none_or(|part| part == chord % 4);
+                if play {
+                    for key in 0..8 {
+                        piano_synth.note_on(0, 21 + 11 * key + i32::from(chord), 88);
+                    }
+                }
+                piano_synth.render(left, right);
+                if play {
+                    for key in 0..8 {
+                        piano_synth.note_off(0, 21 + 11 * key + i32::from(chord));
+                    }
+                }
+            }
+            samples
+        };
+        let start = std::time::Instant::now();
+        let mut residual = render(None);
+        println!("Pedal mix: {:.1}x real time", 6.0 / start.elapsed().as_secs_f64());
+        assert!(residual[5 * 48_000..6 * 48_000].iter().any(|value| value.abs() > 0.001));
+        for part in 0..4 {
+            for (sample, reference) in residual.iter_mut().zip(render(Some(part))) {
+                *sample -= reference;
+            }
+        }
+        assert!(residual.iter().all(|value| value.abs() < 0.00001));
+    }
+
+    #[test]
     fn embedded_grand_piano_loads_and_renders_dynamics() {
-        let (mut engine, status) = make_engine(44_100);
+        let (mut engine, status) = make_engine_with_candidates(44_100, vec![]);
         assert!(
             status.contains("Yamaha"),
             "expected Yamaha Concert Grand SoundFont to load, got: {status}"

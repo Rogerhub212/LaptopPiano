@@ -383,8 +383,10 @@ fn update_audio_settings(state: State<'_, AppState>, settings: AudioSettings) {
 }
 
 #[tauri::command]
-fn get_audio_status(state: State<'_, AppState>) -> String {
-    state.audio.status.clone()
+async fn get_audio_status(app: AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().audio.status())
+        .await
+        .unwrap_or_else(|_| "音频初始化失败".to_string())
 }
 
 #[tauri::command]
