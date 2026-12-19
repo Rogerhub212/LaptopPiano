@@ -846,9 +846,7 @@ fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool,
         // If this is a lower note of a simultaneous right-hand chord (a higher melody note sounds at the same onset),
         // leave it unharmonized so we don't stack extra harmony on top of an existing RH chord.
         let has_higher_simul = mel_indices.iter().any(|&other| {
-            other != idx
-                && (notes[other].time_ms - time_ms).abs() <= 25.0
-                && notes[other].sound_pitch > sp
+            other != idx && (notes[other].time_ms - time_ms).abs() <= 25.0 && notes[other].sound_pitch > sp
         });
         if has_higher_simul {
             notes[idx].harmony_pitches.clear();
@@ -948,10 +946,10 @@ fn populate_smart_harmony(notes: &mut [TimelineNote], tonic: u8, is_minor: bool,
             }
 
             let interval_score = match interval {
-                3 | 4 => 4.0,  // sweet 3rds
-                5 | 7 => 3.0,  // warm 4th / open 5th
-                8 | 9 => 2.8,  // expressive 6ths
-                10 => 0.8,     // minor 7th
+                3 | 4 => 4.0, // sweet 3rds
+                5 | 7 => 3.0, // warm 4th / open 5th
+                8 | 9 => 2.8, // expressive 6ths
+                10 => 0.8,    // minor 7th
                 _ => 0.0,
             };
 
@@ -1072,8 +1070,7 @@ fn synthesize_solo_accompaniment(notes: &mut Vec<TimelineNote>, tonic: u8, is_mi
         };
         // Keep the upper accompaniment tone underneath the melody without causing a large bass jump
         if p10 > bar_min_mel {
-            let can_shift_all =
-                p1 >= 48 && prev_bass.is_none_or(|pb| (i32::from(p1 - 12) - i32::from(pb)).abs() <= 5);
+            let can_shift_all = p1 >= 48 && prev_bass.is_none_or(|pb| (i32::from(p1 - 12) - i32::from(pb)).abs() <= 5);
             if can_shift_all {
                 p1 -= 12;
                 p5 -= 12;
@@ -1354,8 +1351,7 @@ fn classify_melody_and_accompaniment(notes: &[Note], score: &Score, tpb: u64) ->
         let onset_ms = score.tick_to_ms(onset);
         let mut j = i;
         while j < sorted.len()
-            && (sorted[j].start <= onset + same_time
-                || (score.tick_to_ms(sorted[j].start) - onset_ms).abs() <= 25.0)
+            && (sorted[j].start <= onset + same_time || (score.tick_to_ms(sorted[j].start) - onset_ms).abs() <= 25.0)
         {
             j += 1;
         }
@@ -1779,13 +1775,13 @@ mod tests {
     fn smart_harmony_skips_fast_passing_notes_and_voice_leads_smoothly() {
         // 4/4 at 120 BPM (480 ticks = 500ms, 144 ticks = 150ms)
         let notes = vec![
-            n(0, 480, 72),      // Beat 1 (strong, 500ms): C5 -> harmonize
-            n(480, 624, 74),    // Off-beat passing (150ms): D5 -> solo
-            n(624, 768, 76),    // Off-beat passing (150ms): E5 -> solo
-            n(768, 912, 77),    // Off-beat passing (150ms): F5 -> solo
-            n(960, 1920, 79),   // Beat 3 (strong, 1000ms): G5 -> harmonize
-            n(1920, 2880, 77),  // Bar 2 Beat 1 (strong, 1000ms): F5 -> harmonize
-            n(2880, 3840, 76),  // Bar 2 Beat 3 (strong, 1000ms): E5 -> harmonize
+            n(0, 480, 72),     // Beat 1 (strong, 500ms): C5 -> harmonize
+            n(480, 624, 74),   // Off-beat passing (150ms): D5 -> solo
+            n(624, 768, 76),   // Off-beat passing (150ms): E5 -> solo
+            n(768, 912, 77),   // Off-beat passing (150ms): F5 -> solo
+            n(960, 1920, 79),  // Beat 3 (strong, 1000ms): G5 -> harmonize
+            n(1920, 2880, 77), // Bar 2 Beat 1 (strong, 1000ms): F5 -> harmonize
+            n(2880, 3840, 76), // Bar 2 Beat 3 (strong, 1000ms): E5 -> harmonize
         ];
         let mapped = map_timeline(
             &score(notes),
@@ -1804,10 +1800,22 @@ mod tests {
         assert!(mel[3].harmony_pitches.is_empty(), "passing F5 should be solo");
 
         // Strong / sustained notes must be harmonized
-        assert!(!mel[0].harmony_pitches.is_empty(), "strong beat 1 C5 should be harmonized");
-        assert!(!mel[4].harmony_pitches.is_empty(), "strong beat 3 G5 should be harmonized");
-        assert!(!mel[5].harmony_pitches.is_empty(), "bar 2 beat 1 F5 should be harmonized");
-        assert!(!mel[6].harmony_pitches.is_empty(), "bar 2 beat 3 E5 should be harmonized");
+        assert!(
+            !mel[0].harmony_pitches.is_empty(),
+            "strong beat 1 C5 should be harmonized"
+        );
+        assert!(
+            !mel[4].harmony_pitches.is_empty(),
+            "strong beat 3 G5 should be harmonized"
+        );
+        assert!(
+            !mel[5].harmony_pitches.is_empty(),
+            "bar 2 beat 1 F5 should be harmonized"
+        );
+        assert!(
+            !mel[6].harmony_pitches.is_empty(),
+            "bar 2 beat 3 E5 should be harmonized"
+        );
 
         // Smooth voice leading: consecutive harmony pitches move by small intervals
         let harm_line: Vec<u8> = [0, 4, 5, 6].iter().map(|&i| mel[i].harmony_pitches[0]).collect();
@@ -1851,8 +1859,16 @@ mod tests {
                 keep_original_key: true,
             },
         );
-        let accomp: Vec<_> = mapped.notes.iter().filter(|x| x.role == NoteRole::Accompaniment).collect();
-        assert!(accomp.len() >= 12, "expected flowing 4-bar accompaniment, got {}", accomp.len());
+        let accomp: Vec<_> = mapped
+            .notes
+            .iter()
+            .filter(|x| x.role == NoteRole::Accompaniment)
+            .collect();
+        assert!(
+            accomp.len() >= 12,
+            "expected flowing 4-bar accompaniment, got {}",
+            accomp.len()
+        );
 
         // Check open 1-5-10 voicing in bar 0 (beats 0, 1, 2, 3): 10th is at least 15 semitones above root
         let bar0: Vec<_> = accomp.iter().filter(|x| x.beat < 3.9).collect();
@@ -1860,7 +1876,10 @@ mod tests {
         let p1 = bar0[0].sound_pitch;
         let p5 = bar0[1].sound_pitch;
         let p10 = bar0[2].sound_pitch;
-        assert!(p5 > p1 && p10 > p5, "expected ascending 1-5-10 arpeggio: {p1}, {p5}, {p10}");
+        assert!(
+            p5 > p1 && p10 > p5,
+            "expected ascending 1-5-10 arpeggio: {p1}, {p5}, {p10}"
+        );
         assert!(
             p10 - p1 >= 15,
             "expected open 10th voicing (>= 15 semitones), got {} ({p1} -> {p10})",
@@ -1869,8 +1888,14 @@ mod tests {
 
         // Varied dynamic curve (not flat 60/52/50)
         let mut vels: Vec<u8> = bar0.iter().map(|x| x.velocity).collect();
-        assert!(bar0[0].velocity > bar0[1].velocity, "beat 1 should be warmer than beat 2");
-        assert!(bar0[2].velocity > bar0[3].velocity, "beat 3 lift should be stronger than delicate beat 4");
+        assert!(
+            bar0[0].velocity > bar0[1].velocity,
+            "beat 1 should be warmer than beat 2"
+        );
+        assert!(
+            bar0[2].velocity > bar0[3].velocity,
+            "beat 3 lift should be stronger than delicate beat 4"
+        );
         vels.sort_unstable();
         vels.dedup();
         assert!(vels.len() >= 4, "expected varied dynamic curve, got {:?}", vels);
@@ -1888,7 +1913,11 @@ mod tests {
         assert_eq!(downbeat_basses.len(), 4);
         for w in downbeat_basses.windows(2) {
             let jump = (i32::from(w[1]) - i32::from(w[0])).abs();
-            assert!(jump <= 5, "bass jumped too far: {:?} ({jump} semitones)", downbeat_basses);
+            assert!(
+                jump <= 5,
+                "bass jumped too far: {:?} ({jump} semitones)",
+                downbeat_basses
+            );
         }
 
         // 3/4 waltz pattern: oom-pah-pah (1 bass on beat 1, 2-note chords on beats 2 & 3)
@@ -1908,7 +1937,11 @@ mod tests {
             .iter()
             .filter(|x| x.role == NoteRole::Accompaniment && x.beat < 2.9)
             .collect();
-        assert_eq!(waltz_bar0.len(), 5, "3/4 waltz bar should have 1 bass + 2 + 2 chord notes");
+        assert_eq!(
+            waltz_bar0.len(),
+            5,
+            "3/4 waltz bar should have 1 bass + 2 + 2 chord notes"
+        );
         assert!(waltz_bar0[0].velocity > waltz_bar0[1].velocity);
         assert!(waltz_bar0[1].velocity > waltz_bar0[3].velocity);
     }
@@ -1949,7 +1982,11 @@ mod tests {
         assert_eq!(beat0_mel, vec![60, 64, 67], "RH triad should be preserved as Melody");
         assert_eq!(beat0_acc, vec![48], "LH bass C3 should remain Accompaniment");
 
-        let beat1: Vec<_> = mapped.notes.iter().filter(|x| (x.time_ms - 500.0).abs() < 50.0).collect();
+        let beat1: Vec<_> = mapped
+            .notes
+            .iter()
+            .filter(|x| (x.time_ms - 500.0).abs() < 50.0)
+            .collect();
         let beat1_mel: Vec<u8> = beat1
             .iter()
             .filter(|x| x.role == NoteRole::Melody)
@@ -1961,7 +1998,11 @@ mod tests {
             .map(|x| x.original_pitch)
             .collect();
         assert_eq!(beat1_mel, vec![74]);
-        assert_eq!(beat1_acc, vec![60], "wide interval (>10 semitones) should stay Accompaniment");
+        assert_eq!(
+            beat1_acc,
+            vec![60],
+            "wide interval (>10 semitones) should stay Accompaniment"
+        );
     }
 
     #[test]
@@ -2114,7 +2155,10 @@ mod tests {
                 BeatAccent::Weak,
             ]
         );
-        assert!(first_bar.iter().enumerate().all(|(i, b)| b.bar_index == 0 && b.beat_in_bar == i as u8));
+        assert!(first_bar
+            .iter()
+            .enumerate()
+            .all(|(i, b)| b.bar_index == 0 && b.beat_in_bar == i as u8));
 
         // Second measure starts at 1500ms (measure duration = 1500ms), 4th eighth note at 2250ms is Medium.
         let bar2_start = &mapped.beat_events[6];
@@ -2182,7 +2226,12 @@ mod tests {
         let common_beats = map_timeline(&score(vec![n(0, 480, 60)]), &TimelineOptions::default()).beat_events;
         assert_eq!(
             common_beats.iter().take(4).map(|b| b.accent).collect::<Vec<_>>(),
-            vec![BeatAccent::Strong, BeatAccent::Weak, BeatAccent::Medium, BeatAccent::Weak]
+            vec![
+                BeatAccent::Strong,
+                BeatAccent::Weak,
+                BeatAccent::Medium,
+                BeatAccent::Weak
+            ]
         );
 
         // Verify 9/8 compound triple (strong on 0, medium on 3 and 6).
@@ -2249,7 +2298,10 @@ mod tests {
                 .iter()
                 .find(|note| note.role == NoteRole::Accompaniment && note.beat == beat as f64)
                 .unwrap();
-            assert_eq!(ev.time_ms, acc.time_ms, "mid-beat beat {beat} drifted from accompaniment");
+            assert_eq!(
+                ev.time_ms, acc.time_ms,
+                "mid-beat beat {beat} drifted from accompaniment"
+            );
         }
         assert_eq!(mapped_mid.beat_events[4].accent, BeatAccent::Strong);
     }

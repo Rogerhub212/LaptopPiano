@@ -631,7 +631,12 @@ pub fn decode_notes_with_options(act: &Activations, opts: &DecodeOptions) -> Vec
         // Peaks run backwards. A rejected short peak must not erase a held note's tail.
         let amplitude = mean(&act.note, start, i, p);
         if amplitude < opts.min_amplitude
-            || weak_fragment(i - start, amplitude, opts.short_ghost_max_frames, opts.short_ghost_amp_thresh)
+            || weak_fragment(
+                i - start,
+                amplitude,
+                opts.short_ghost_max_frames,
+                opts.short_ghost_amp_thresh,
+            )
         {
             continue;
         }
@@ -822,10 +827,7 @@ mod tests {
         ];
         let kept = suppress_harmonics(&events, 0.72);
         let summary: Vec<(usize, u8)> = kept.iter().map(|e| (e.start, e.pitch)).collect();
-        assert_eq!(
-            summary,
-            vec![(20, 48), (80, 48), (82, 72), (140, 48), (145, 72)]
-        );
+        assert_eq!(summary, vec![(20, 48), (80, 48), (82, 72), (140, 48), (145, 72)]);
     }
 
     #[test]
@@ -846,10 +848,10 @@ mod tests {
     #[test]
     fn filters_short_fragments_and_kick_drum_bass_blips() {
         let events = vec![
-            ev(10, 14, 60, 0.40), // 4 frames (< 6, low amp) -> dropped by short fragment filter
-            ev(20, 35, 60, 0.80), // real note -> kept
-            ev(50, 56, 30, 0.75), // isolated low-bass (< 36) 6-frame kick blip -> dropped
-            ev(50, 80, 64, 0.85), // simultaneous melody note -> kept
+            ev(10, 14, 60, 0.40),   // 4 frames (< 6, low amp) -> dropped by short fragment filter
+            ev(20, 35, 60, 0.80),   // real note -> kept
+            ev(50, 56, 30, 0.75),   // isolated low-bass (< 36) 6-frame kick blip -> dropped
+            ev(50, 80, 64, 0.85),   // simultaneous melody note -> kept
             ev(100, 125, 32, 0.78), // real sustained low bass (25 frames) -> kept
             ev(150, 156, 48, 0.75), // short note >= MIDI 36 -> kept by bass blip filter
         ];
@@ -863,7 +865,7 @@ mod tests {
     #[test]
     fn soft_quantize_reduces_grid_offset_and_preserves_expressive_timing() {
         let tpb = 480u16; // 16th note = 120 ticks
-        // 15 ticks (~12.5% of 16th) off beat -> pulled 70% toward 120 => 120 + 4.5 ≈ 125
+                          // 15 ticks (~12.5% of 16th) off beat -> pulled 70% toward 120 => 120 + 4.5 ≈ 125
         let q = soft_quantize_tick(135.0, tpb);
         assert!((q as i64 - 125).abs() <= 1, "expected ~125, got {q}");
 
@@ -888,10 +890,7 @@ mod tests {
                 / ticks.len() as f64
         };
         let before_ms = mean_offset(&raw_ticks);
-        let quant_ticks: Vec<f64> = raw_ticks
-            .iter()
-            .map(|&t| soft_quantize_tick(t, tpb) as f64)
-            .collect();
+        let quant_ticks: Vec<f64> = raw_ticks.iter().map(|&t| soft_quantize_tick(t, tpb) as f64).collect();
         let after_ms = mean_offset(&quant_ticks);
         assert!(
             after_ms < before_ms * 0.4,
@@ -910,7 +909,11 @@ mod tests {
         ];
         let m = analyze_events(&events, 120.0);
         // 1 of 4 notes (C#4) is outside C major
-        assert!((m.out_of_key_ratio - 0.25).abs() < 1e-4, "out_of_key={}", m.out_of_key_ratio);
+        assert!(
+            (m.out_of_key_ratio - 0.25).abs() < 1e-4,
+            "out_of_key={}",
+            m.out_of_key_ratio
+        );
         // 1 of 4 notes (4 frames = 46.5 ms) is < 100 ms
         assert!(
             (m.short_fragment_ratio - 0.25).abs() < 1e-4,
@@ -923,7 +926,11 @@ mod tests {
             "overtone={}",
             m.overtone_coincidence_ratio
         );
-        assert!(m.mean_grid_offset_ms >= 0.0 && m.mean_grid_offset_ms < 20.0, "grid={}", m.mean_grid_offset_ms);
+        assert!(
+            m.mean_grid_offset_ms >= 0.0 && m.mean_grid_offset_ms < 20.0,
+            "grid={}",
+            m.mean_grid_offset_ms
+        );
     }
 
     fn activations(notes: &[NoteEvent]) -> Activations {
@@ -976,13 +983,13 @@ mod tests {
     #[test]
     fn mixed_presets_decide_short_notes_by_attack_amplitude_and_bass_context() {
         let mut act = activations(&[
-            ev(5, 10, 60, 0.80),   // clear five-frame strike
-            ev(15, 20, 62, 0.45),  // weak fragment above both amplitude floors
-            ev(25, 30, 64, 0.80),  // inferred edge, no explicit attack
-            ev(35, 43, 30, 0.80),  // isolated low blip
-            ev(55, 63, 32, 0.80),  // short bass in a line
+            ev(5, 10, 60, 0.80),  // clear five-frame strike
+            ev(15, 20, 62, 0.45), // weak fragment above both amplitude floors
+            ev(25, 30, 64, 0.80), // inferred edge, no explicit attack
+            ev(35, 43, 30, 0.80), // isolated low blip
+            ev(55, 63, 32, 0.80), // short bass in a line
             ev(65, 82, 35, 0.80),
-            ev(85, 89, 67, 0.90),  // below the hard floor
+            ev(85, 89, 67, 0.90), // below the hard floor
         ]);
         act.onset[25][usize::from(64 - MIDI_OFFSET)] = 0.0;
         for preset in [TranscribePreset::Vocals, TranscribePreset::FullMix] {

@@ -18,10 +18,9 @@ use tract_onnx::prelude::*;
 
 pub use audio::{decode_file, high_pass_filter, normalize_loudness, preprocess_audio, resample};
 pub use notes::{
-    amplitude_to_velocity, analyze_events, decode_notes, decode_notes_with_options, estimate_bpm,
-    filter_low_amplitude, filter_percussive_bass_blips, filter_short_fragments,
-    merge_sustain_retriggers, soft_quantize_tick, suppress_harmonics, DecodeOptions, NoteEvent,
-    TranscribePreset, TranscriptionMetrics,
+    amplitude_to_velocity, analyze_events, decode_notes, decode_notes_with_options, estimate_bpm, filter_low_amplitude,
+    filter_percussive_bass_blips, filter_short_fragments, merge_sustain_retriggers, soft_quantize_tick,
+    suppress_harmonics, DecodeOptions, NoteEvent, TranscribePreset, TranscriptionMetrics,
 };
 
 /// Basic Pitch works on 22.05 kHz mono audio.

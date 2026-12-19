@@ -258,7 +258,10 @@ mod tests {
         // Measure steady-state after filter settles (second half)
         let steady_rumble = &filtered_rumble[rate as usize..];
         let rumble_rms = rms(steady_rumble);
-        assert!(rumble_rms < 0.15, "expected <20 Hz rumble attenuated, got rms={rumble_rms}");
+        assert!(
+            rumble_rms < 0.15,
+            "expected <20 Hz rumble attenuated, got rms={rumble_rms}"
+        );
 
         // 440 Hz musical tone should pass with ~unity gain
         let tone = sine(440.0, rate, 1.0);
@@ -281,7 +284,10 @@ mod tests {
         let in_rms = rms(&quiet);
         let out_rms = rms(&norm);
         let gain = out_rms / in_rms;
-        assert!(gain > 3.5 && gain <= 3.99, "expected gain capped near +12 dB, got {gain}");
+        assert!(
+            gain > 3.5 && gain <= 3.99,
+            "expected gain capped near +12 dB, got {gain}"
+        );
         let peak = norm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak <= 0.92 + 1e-4, "peak exceeded ceiling: {peak}");
 
