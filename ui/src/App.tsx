@@ -67,7 +67,7 @@ import {
 } from './utils/playbackState';
 import { PianoTierController, type PianoTierView } from './utils/pianoTiers';
 import { isSelectTypeahead, isTextEntryTarget } from './utils/keyboardTarget';
-import { nextChordPitches } from './utils/nextKeys';
+import { activeCaptureLane, judgeableNotes, nextChordPitches } from './utils/nextKeys';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
 import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
@@ -545,6 +545,7 @@ export const App: React.FC = () => {
     setSelectedTrack(activeTrackRef.current);
     if (activeSongIdRef.current !== null) {
       releaseAllUserKeys();
+      setCapturingFlowLane(null);
       engineRef.current.layout = activeLayoutRef.current;
       setLayout(activeLayoutRef.current);
       prevTargetPitchesRef.current.clear();
@@ -888,15 +889,7 @@ export const App: React.FC = () => {
   // Waiting notes helper
   const getWaitingNotes = useCallback((): RuntimeNote[] => {
     const eng = engineRef.current;
-    const eps = 0.055;
-    const pending: RuntimeNote[] = [];
-    for (const n of eng.notes) {
-      if (n.hit) continue;
-      if (eng.autoAccomp && n.role === 'accompaniment') continue;
-      if (n.time <= eng.time + eps) pending.push(n);
-      else break;
-    }
-    return pending;
+    return judgeableNotes(eng.notes, eng);
   }, []);
 
   const triggerUserPress = useCallback(
@@ -943,10 +936,8 @@ export const App: React.FC = () => {
         }
       } else if (eng.mode === 'follow' && eng.playing) {
         let best: RuntimeNote | null = null;
-        let bestDiff = 0.3;
-        for (const n of eng.notes) {
-          if (n.hit) continue;
-          if (eng.autoAccomp && n.role === 'accompaniment') continue;
+        let bestDiff = Infinity;
+        for (const n of judgeableNotes(eng.notes, eng)) {
           if (effectivePitch(n.pitch, eng.layout) !== pitch) continue;
           const diff = Math.abs(n.time - eng.time);
           if (diff < bestDiff) {
@@ -1153,7 +1144,7 @@ export const App: React.FC = () => {
       const eng = engineRef.current;
 
       // Custom keybinding capture for Flow 8-key slots
-      const capLane = capturingFlowLaneRef.current;
+      const capLane = activeCaptureLane(capturingFlowLaneRef.current, eng.layout);
       if (capLane !== null) {
         e.preventDefault();
         if (e.key === 'Escape') {
@@ -1479,6 +1470,7 @@ export const App: React.FC = () => {
           mapElementsRef.current,
           keyElementsRef.current,
           nextChordPitches(eng.notes, eng),
+          new Set(judgeableNotes(eng.notes, eng).map((n) => n.pitch)),
         );
       }
 
@@ -1626,6 +1618,7 @@ export const App: React.FC = () => {
   const handleLayoutChange = (nextLayout: LayoutMode) => {
     importSelection.current.invalidate();
     releaseAllUserKeys();
+    setCapturingFlowLane(null);
     setLayout(nextLayout);
     engineRef.current.layout = nextLayout;
     prevTargetPitchesRef.current.clear();

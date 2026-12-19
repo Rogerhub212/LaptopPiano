@@ -50,14 +50,16 @@ export const KeyboardMap: React.FC<KeyboardMapProps> = ({ locale, mapElementsRef
   );
 };
 
-/** Mirrors the piano's pressed keys and marks the next chord, touching only changed classes. */
+/** Mirrors the piano's pressed keys and marks the next chord: 'target' is coming up, 'ready' already counts. */
 export function syncKeyboardMap(
   mapElements: Map<number, HTMLDivElement>,
   pianoElements: Map<number, HTMLDivElement>,
   targets: Set<number>,
+  judgeable: Set<number>,
 ): void {
   mapElements.forEach((el, pitch) => {
     el.classList.toggle('pressed', pianoElements.get(pitch)?.classList.contains('pressed') ?? false);
     el.classList.toggle('target', targets.has(pitch));
+    el.classList.toggle('ready', targets.has(pitch) && judgeable.has(pitch));
   });
 }

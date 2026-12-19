@@ -9,7 +9,7 @@ import {
   keyLabelForPitch,
   pitchToName,
 } from '../src/constants/keyboard.ts';
-import { nextChordPitches } from '../src/utils/nextKeys.ts';
+import { activeCaptureLane, judgeableNotes, nextChordPitches } from '../src/utils/nextKeys.ts';
 
 // Written out from the agreed key table, not derived from the source.
 const EXPECTED: [code: string, label: string, note: string][] = [
@@ -79,6 +79,11 @@ describe('chord cluster keys', () => {
   });
 });
 
+it('captures a new 8-key binding only while the 8-key layout is active', () => {
+  assert.equal(activeCaptureLane(0, 'flow'), 0);
+  for (const layout of ['21', '36', 'cluster'] as const) assert.equal(activeCaptureLane(0, layout), null);
+});
+
 describe('next chord', () => {
   const note = (time: number, pitch: number, extra = {}) =>
     ({ time, pitch, hit: false, role: 'melody' as const, ...extra });
@@ -100,6 +105,41 @@ describe('next chord', () => {
     const notes = [note(1, 60, { hit: true }), note(1, 64), note(3, 67)];
     assert.deepEqual(next(notes, { mode: 'wait', time: 1.5 }), [64]);
     assert.deepEqual(next(notes, { time: 1.5 }), [67]);
+  });
+
+  it('lights only what wait mode will accept when notes are 40ms apart', () => {
+    const notes = [note(1, 60), note(1.04, 64)];
+    // Ahead of the stop, stopped on the first note, then stopped on the second.
+    assert.deepEqual(next(notes, { mode: 'wait', time: 0 }), [60]);
+    assert.deepEqual(next(notes, { mode: 'wait', time: 0.95, playing: true }), [60]);
+    notes[0].hit = true;
+    assert.deepEqual(next(notes, { mode: 'wait', time: 0.95, playing: true }), [64]);
+  });
+
+  const judged = (notes: ReturnType<typeof note>[], over = {}) =>
+    judgeableNotes(notes, { ...state, ...over }).map((n) => n.pitch);
+
+  it('judges the same notes it lights while wait mode is stopped', () => {
+    const drum = note(0.9, 48, { role: 'accompaniment', is_drum: true });
+    const notes = [drum, note(1, 60), note(1, 64), note(1.04, 67), note(3, 72)];
+    const stopped = { mode: 'wait', time: 0.95, playing: true, autoAccomp: false };
+    assert.deepEqual(judged(notes, stopped), [60, 64]);
+    assert.deepEqual(next(notes, stopped), [60, 64]);
+  });
+
+  it('never asks for a drum, in any judged mode', () => {
+    const drum = [note(1, 48, { role: 'accompaniment', is_drum: true })];
+    for (const mode of ['wait', 'follow']) {
+      assert.deepEqual(judged(drum, { mode, time: 1, playing: true, autoAccomp: false }), []);
+    }
+  });
+
+  it('previews a follow note before it counts', () => {
+    const notes = [note(2, 60)];
+    const at = (time: number, playing = true) => [next(notes, { time, playing }), judged(notes, { time, playing })];
+    assert.deepEqual(at(1.6), [[60], []]);
+    assert.deepEqual(at(1.75), [[60], [60]]);
+    assert.deepEqual(at(1.75, false), [[60], []]);
   });
 
   it('skips drums and automatic accompaniment', () => {

@@ -1310,17 +1310,31 @@ canvas.waterfall-canvas {
   font-size: 8.5px;
 }
 
+/* Coming up: faint fill. Counts if pressed now: solid fill. */
 .map-key.target {
-  background: var(--zone);
+  z-index: 0;
   border-color: var(--zone);
+}
+
+.map-key.target::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--zone);
+  opacity: 0.3;
+}
+
+.map-key.ready::before {
+  opacity: 1;
 }
 
 .map-key.black.target {
   --zone: #c9cdd6;
 }
 
-.map-key.target b,
-.map-key.target small {
+.map-key.ready b,
+.map-key.ready small {
   color: #111318;
 }
 
