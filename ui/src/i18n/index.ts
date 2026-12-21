@@ -61,6 +61,71 @@ export interface ResultStrings {
   suggestion: (s: Suggestion, variant: number) => string;
 }
 
+/** 随心弹 (Freestyle), drawer, recording and 我的作品 (PLAN-next §8.1). */
+export interface FreestyleStrings {
+  appPractice: string;
+  appFreestyle: string;
+  appSwitchTitle: string;
+  traceHint: string;
+  traceHintKeys: (layout: '21' | '36') => string;
+  record: string;
+  recordTitle: string;
+  stop: string;
+  stopTitle: string;
+  countIn: (beat: number) => string;
+  recordingAria: (clock: string) => string;
+  settings: string;
+  works: string;
+  close: string;
+  savedAs: (title: string) => string;
+  rename: string;
+  practiceIt: string;
+  noTake: string;
+  saveFailed: (msg: string) => string;
+  autoStopped: string;
+  common: string;
+  advanced: string;
+  tone: string;
+  reverb: string;
+  transpose: string;
+  semitones: (n: number) => string;
+  metronome: string;
+  bpm: string;
+  keyLayout: string;
+  layout21: string;
+  layout36: string;
+  split: string;
+  splitDesc: string;
+  leftVoice: string;
+  programs: Record<number, string>;
+  splitPoint: string;
+  octave: string;
+  touch: string;
+  touchOptions: { soft: string; balanced: string; bright: string; breath: string };
+  touchBreathDesc: string;
+  pedal: string;
+  pedalHold: string;
+  pedalToggle: string;
+  countInLabel: string;
+  countInOff: string;
+  countInBar: string;
+  webPianoOnly: string;
+  worksHeading: string;
+  worksEmpty: string;
+  replay: string;
+  exportMidi: string;
+  delete: string;
+  confirmDelete: string;
+  save: string;
+  cancel: string;
+  renameInvalid: string;
+  renamed: (title: string) => string;
+  renameFailed: (msg: string) => string;
+  exported: (where: string) => string;
+  exportFailed: (msg: string) => string;
+  workSub: (bpm: number) => string;
+}
+
 export interface Strings {
   // TopBar
   toggleSidebarTitle: string;
@@ -267,6 +332,7 @@ export interface Strings {
   toastRecordsSaveFailed: string;
   toastRecordsReset: string;
   result: ResultStrings;
+  freestyle: FreestyleStrings;
 }
 
 /** Flow wording follows the 6 / 8 key setting; read at render time through getters below. */
@@ -554,6 +620,72 @@ export const STRINGS: Record<Locale, Strings> = {
               : '这首已经很熟了，想多弹几遍或换一首都好。';
         }
       },
+    },
+    freestyle: {
+      appPractice: '练习',
+      appFreestyle: '随心弹',
+      appSwitchTitle: '练习跟谱，或者随心弹',
+      traceHint: '随便弹，这里会留下音迹',
+      traceHintKeys: (layout) =>
+        layout === '36'
+          ? 'Z–M 低音 · A–J 中音 · Q–U 高音 · Shift 升半音 · Space 踏板'
+          : 'Z–M 低音 · A–J 中音 · Q–U 高音 · Space 踏板',
+      record: '录音',
+      recordTitle: '开始录音（停止后自动存进「我的作品」）',
+      stop: '停止',
+      stopTitle: '停止并保存',
+      countIn: (beat) => `预备 ${beat}`,
+      recordingAria: (clock) => `录音中 ${clock}`,
+      settings: '设置',
+      works: '我的作品',
+      close: '收起',
+      savedAs: (title) => `已存为 ${title}`,
+      rename: '改名',
+      practiceIt: '拿来练',
+      noTake: '没有录到音',
+      saveFailed: (msg) => `作品没存上：${msg}`,
+      autoStopped: '已录满 30 分钟，自动停止',
+      common: '常用',
+      advanced: '进阶',
+      tone: '音色',
+      reverb: '混响',
+      transpose: '移调',
+      semitones: (n) => (n === 0 ? '原调' : `${n > 0 ? '+' : ''}${n} 半音`),
+      metronome: '节拍器',
+      bpm: '速度',
+      keyLayout: '键位',
+      layout21: '21 键',
+      layout36: '36 键',
+      split: '左右手不同音色',
+      splitDesc: '切分点以下用左手音色',
+      leftVoice: '左手音色',
+      programs: { 4: '电钢', 48: '弦乐', 32: '原声贝斯', 19: '风琴' },
+      splitPoint: '切分点',
+      octave: '八度',
+      touch: '力度风格',
+      touchOptions: { soft: '柔和', balanced: '均衡', bright: '明亮', breath: '自动呼吸' },
+      touchBreathDesc: '同时按的键越多越轻，高音和快速连奏略轻',
+      pedal: '踏板（Space）',
+      pedalHold: '按住',
+      pedalToggle: '切换',
+      countInLabel: '录音前倒数',
+      countInOff: '关',
+      countInBar: '1 小节',
+      webPianoOnly: '网页预览只有钢琴声',
+      worksHeading: '我的作品',
+      worksEmpty: '还没有作品。点 ● 录一段，停下就自动存在这里。',
+      replay: '回放',
+      exportMidi: '导出 MIDI',
+      delete: '删除',
+      confirmDelete: '再点一次删除',
+      save: '保存',
+      cancel: '取消',
+      renameInvalid: '名字要 1–40 个字',
+      renamed: (title) => `已改名为 ${title}`,
+      renameFailed: (msg) => `改名失败：${msg}`,
+      exported: (where) => `已导出：${where}`,
+      exportFailed: (msg) => `导出失败：${msg}`,
+      workSub: (bpm) => `${Math.round(bpm)} BPM · 作品`,
     },
   },
 
@@ -847,6 +979,72 @@ export const STRINGS: Record<Locale, Strings> = {
               : "You've got this one down comfortably. Stay with it, or switch pieces whenever you like.";
         }
       },
+    },
+    freestyle: {
+      appPractice: 'Practice',
+      appFreestyle: 'Freestyle',
+      appSwitchTitle: 'Practice with a score, or just play',
+      traceHint: 'Play anything — your notes leave a trace here',
+      traceHintKeys: (layout) =>
+        layout === '36'
+          ? 'Z–M low · A–J middle · Q–U high · Shift for sharps · Space pedal'
+          : 'Z–M low · A–J middle · Q–U high · Space pedal',
+      record: 'Record',
+      recordTitle: 'Start recording (saved to My Takes when you stop)',
+      stop: 'Stop',
+      stopTitle: 'Stop and save',
+      countIn: (beat) => `Count-in ${beat}`,
+      recordingAria: (clock) => `Recording ${clock}`,
+      settings: 'Settings',
+      works: 'My Takes',
+      close: 'Close',
+      savedAs: (title) => `Saved as ${title}`,
+      rename: 'Rename',
+      practiceIt: 'Practice it',
+      noTake: 'Nothing was recorded',
+      saveFailed: (msg) => `Could not save the take: ${msg}`,
+      autoStopped: 'Reached 30 minutes — recording stopped',
+      common: 'Common',
+      advanced: 'Advanced',
+      tone: 'Piano',
+      reverb: 'Reverb',
+      transpose: 'Transpose',
+      semitones: (n) => (n === 0 ? 'Original' : `${n > 0 ? '+' : ''}${n} st`),
+      metronome: 'Metronome',
+      bpm: 'Tempo',
+      keyLayout: 'Keys',
+      layout21: '21 keys',
+      layout36: '36 keys',
+      split: 'Split hands',
+      splitDesc: 'Notes below the split use the left-hand voice',
+      leftVoice: 'Left-hand voice',
+      programs: { 4: 'E-Piano', 48: 'Strings', 32: 'Acoustic Bass', 19: 'Organ' },
+      splitPoint: 'Split point',
+      octave: 'Octave',
+      touch: 'Touch',
+      touchOptions: { soft: 'Soft', balanced: 'Balanced', bright: 'Bright', breath: 'Breathing' },
+      touchBreathDesc: 'Lighter with more keys held, up high, and in fast runs',
+      pedal: 'Pedal (Space)',
+      pedalHold: 'Hold',
+      pedalToggle: 'Toggle',
+      countInLabel: 'Count-in',
+      countInOff: 'Off',
+      countInBar: '1 bar',
+      webPianoOnly: 'The browser preview plays piano only',
+      worksHeading: 'My Takes',
+      worksEmpty: 'No takes yet. Press ● to record — it saves here when you stop.',
+      replay: 'Play back',
+      exportMidi: 'Export MIDI',
+      delete: 'Delete',
+      confirmDelete: 'Click again to delete',
+      save: 'Save',
+      cancel: 'Cancel',
+      renameInvalid: 'Names need 1–40 characters',
+      renamed: (title) => `Renamed to ${title}`,
+      renameFailed: (msg) => `Rename failed: ${msg}`,
+      exported: (where) => `Exported: ${where}`,
+      exportFailed: (msg) => `Export failed: ${msg}`,
+      workSub: (bpm) => `${Math.round(bpm)} BPM · Take`,
     },
   },
 };

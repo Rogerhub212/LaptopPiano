@@ -12,6 +12,7 @@ import type {
 import { handleSongDeleteKeyUp, handleSongItemKeyDown } from '../utils/songListKeys';
 import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
+import { WorksList, type WorksActions } from './FreestyleDrawer';
 import { PianoTierPicker } from './PianoTierPicker';
 
 const clusterZoneKeys = (zone: OctaveZone) =>
@@ -45,6 +46,10 @@ interface SidebarProps {
   onDownloadPianoTier: (id: PianoDownloadId) => void;
   onCancelPianoDownload: () => void;
   onRetryPianoTiers: () => Promise<void>;
+  /** 我的作品 (source_type 'work') actions. */
+  worksActions: WorksActions;
+  renameRequestId: string | null;
+  onRenameRequestHandled: () => void;
 }
 
 const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
@@ -68,10 +73,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDownloadPianoTier,
   onCancelPianoDownload,
   onRetryPianoTiers,
+  worksActions,
+  renameRequestId,
+  onRenameRequestHandled,
 }) => {
   const t = STRINGS[locale];
   const builtinSongs = songs.filter((s) => s.source_type === 'builtin');
-  const importedSongs = songs.filter((s) => s.source_type !== 'builtin');
+  const works = songs.filter((s) => s.source_type === 'work');
+  const importedSongs = songs.filter((s) => s.source_type !== 'builtin' && s.source_type !== 'work');
 
   return (
     <aside className={`sidebar${collapsed ? ' collapsed' : ''}`}>
@@ -158,6 +167,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
           })}
         </div>
+
+        <div className="side-title">{t.freestyle.worksHeading}</div>
+        <WorksList
+          locale={locale}
+          works={works}
+          activeSongId={activeSongId}
+          renameRequestId={renameRequestId}
+          onRenameRequestHandled={onRenameRequestHandled}
+          {...worksActions}
+        />
 
         <div className="side-title">{t.importedHeading}</div>
         {importedSongs.length === 0 ? (
