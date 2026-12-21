@@ -1453,7 +1453,7 @@ canvas.waterfall-canvas {
   50% { box-shadow: 0 0 14px rgba(214, 169, 87, 0.3); }
 }
 
-/* ==================== 8-KEY FLOW HOME-ROW DECK ==================== */
+/* ==================== FLOW HOME-ROW DECK (6 / 8 KEYS) ==================== */
 .flow-felt {
   max-width: 780px;
   width: 100%;
@@ -1508,6 +1508,68 @@ canvas.waterfall-canvas {
   color: rgba(17, 19, 24, 0.65);
 }
 
+/* 6 / 8 key switch, parked in the deck's left margin */
+.flow-count-switch {
+  position: absolute;
+  left: 22px;
+  top: 14px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.flow-count-btn {
+  min-width: 44px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.flow-count-btn:hover {
+  color: var(--text);
+  border-color: rgba(214, 169, 87, 0.45);
+}
+
+.flow-count-btn.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+/* Narrow decks: the keys fill the width, so the switch shrinks into the 22px side padding */
+.piano-deck.flow-count-6,
+.piano-deck.flow-count-8 {
+  container-type: inline-size;
+}
+@container (max-width: 920px) {
+  .flow-count-switch {
+    left: 1px;
+  }
+  .flow-count-btn {
+    min-width: 0;
+    width: 20px;
+    padding: 0;
+    font-size: 0;
+  }
+  .flow-count-btn::before {
+    font-size: 11px;
+  }
+  .flow-count-btn:first-child::before {
+    content: '6';
+  }
+  .flow-count-btn:last-child::before {
+    content: '8';
+  }
+}
+
 /* ==================== CUSTOM KEYBINDING GRID ==================== */
 .pop-link-btn {
   background: transparent;
@@ -1547,6 +1609,13 @@ canvas.waterfall-canvas {
   color: var(--gold);
 }
 .keybind-slot.split-right {
+  margin-left: 8px;
+}
+/* 6-key bindings split 3 | 3: move the hand gap from the 5th slot to the 4th */
+.keybind-grid:has(> .keybind-slot:nth-child(6):last-child) > .keybind-slot.split-right {
+  margin-left: 0;
+}
+.keybind-grid:has(> .keybind-slot:nth-child(6):last-child) > .keybind-slot:nth-child(4) {
   margin-left: 8px;
 }
 

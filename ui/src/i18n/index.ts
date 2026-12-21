@@ -1,3 +1,4 @@
+import { getActiveFlowKeyCount } from '../constants/keyboard.ts';
 import type { PianoTierId } from '../types/music';
 import type { Milestone, Suggestion } from '../types/records';
 
@@ -138,6 +139,12 @@ export interface Strings {
   showAccompBarsTitle: string;
   showAccompBarsDesc: string;
   customKeys: string;
+  /** 6 / 8 key switch on the Flow deck. */
+  flowCountSwitchTitle: string;
+  flowCount6Short: string;
+  flowCount8Short: string;
+  flowCount6Title: string;
+  flowCount8Title: string;
   pressAnyKey: string;
   resetKeys: string;
   melodyTrack: string;
@@ -265,6 +272,9 @@ export interface Strings {
   result: ResultStrings;
 }
 
+/** Flow wording follows the 6 / 8 key setting; read at render time through getters below. */
+const six = (): boolean => getActiveFlowKeyCount() === 6;
+
 export const STRINGS: Record<Locale, Strings> = {
   zh: {
     toggleSidebarTitle: '曲库',
@@ -273,9 +283,13 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: '跟随节奏',
       demo: '原曲试听',
     },
-    layoutCycleTitle: '点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声 / 和弦簇',
+    get layoutCycleTitle() {
+      return `点击切换：${six() ? '顺手 6 键 (SDF·JKL)' : '顺手 8 键 (ASDF·JKL;)'} / 21 键入门 / 36 键原声 / 和弦簇`;
+    },
     layouts: {
-      flow: '顺手 8 键',
+      get flow() {
+        return six() ? '顺手 6 键' : '顺手 8 键';
+      },
       '21': '21 键入门',
       '36': '36 键原声',
       cluster: '和弦簇',
@@ -311,13 +325,17 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: '键位布局',
     layoutLong: {
-      flow: '8 键演奏',
+      get flow() {
+        return six() ? '顺手 6 键' : '顺手 8 键（含小指）';
+      },
       '21': '21 键白键',
       '36': '36 键全音',
       cluster: '和弦簇',
     },
     layoutOptions: {
-      flow: '8 键演奏（单排顺手）',
+      get flow() {
+        return six() ? '顺手 6 键（S D F · J K L）' : '顺手 8 键（含小指，A S D F · J K L ;）';
+      },
       '21': '21 键白键（Q–U / A–J / Z–M）',
       '36': '36 键全音（含黑键）',
       cluster: '和弦簇（和弦挤在一小片键上）',
@@ -342,6 +360,11 @@ export const STRINGS: Record<Locale, Strings> = {
     showAccompBarsTitle: '显示伴奏音条',
     showAccompBarsDesc: '在瀑布流中展示伴奏音符',
     customKeys: '自定义键位',
+    flowCountSwitchTitle: '顺手键数',
+    flowCount6Short: '6 键',
+    flowCount8Short: '8 键',
+    flowCount6Title: '顺手 6 键：S D F | J K L，只用食指、中指、无名指',
+    flowCount8Title: '顺手 8 键（含小指）：A S D F | J K L ;',
     pressAnyKey: '请按任意键…',
     resetKeys: '恢复默认',
     melodyTrack: '主旋律音轨',
@@ -365,12 +388,16 @@ export const STRINGS: Record<Locale, Strings> = {
     importedHeading: 'Imported · 我的曲库',
     emptyDropHint: '拖入 MIDI 或音频文件至窗口即可快速导入并自动编配键位',
     deleteSongTitle: '删除曲目',
-    guideFlowHead: '顺手 8 键说明',
+    get guideFlowHead() {
+      return six() ? '顺手 6 键说明' : '顺手 8 键说明';
+    },
     guideFlowLeft: '左手：',
     guideFlowRight: '右手：',
     guideFlowHintLine1Prefix: '按住 ',
     guideFlowHintLine1Suffix: ' 踩延音踏板',
-    guideFlowHintLine2: '8 键轻松律动，100% 还原原曲音高',
+    get guideFlowHintLine2() {
+      return six() ? '6 键不用小指，100% 还原原曲音高' : '8 键含小指，100% 还原原曲音高';
+    },
     guidePianoHead: '顺手键位说明',
     guideHighPrefix: '高音：',
     guideHighAltPrefix: '（1\u0307 2\u0307 亦可按 ',
@@ -431,7 +458,9 @@ export const STRINGS: Record<Locale, Strings> = {
     pedalSustaining: '延音中 · 小节末轻抬换踏板',
     footerLeftHint: '左缘金色条 = 踩住空格延音 · 断口 = 轻抬换踏板',
     footerLayout: {
-      flow: '顺手律动 8 键 (ASDF · JKL;)',
+      get flow() {
+        return six() ? '顺手 6 键 (SDF · JKL)' : '顺手 8 键 · 含小指 (ASDF · JKL;)';
+      },
       '21': '21 键入门模式',
       '36': '36 键原声模式',
       cluster: '和弦簇模式',
@@ -541,9 +570,13 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: 'Follow',
       demo: 'Preview',
     },
-    layoutCycleTitle: 'Cycle layout: Flow 8-Key (ASDF·JKL;) / 21-Key / 36-Key / Chord Cluster',
+    get layoutCycleTitle() {
+      return `Cycle layout: ${six() ? 'Flow 6-Key (SDF·JKL)' : 'Flow 8-Key (ASDF·JKL;)'} / 21-Key / 36-Key / Chord Cluster`;
+    },
     layouts: {
-      flow: 'Flow 8-Key',
+      get flow() {
+        return six() ? 'Flow 6-Key' : 'Flow 8-Key';
+      },
       '21': '21-Key',
       '36': '36-Key',
       cluster: 'Chord Cluster',
@@ -579,13 +612,17 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: 'Keyboard Layout',
     layoutLong: {
-      flow: '8-Key Flow',
+      get flow() {
+        return six() ? 'Flow 6-Key' : 'Flow 8-Key (with pinkies)';
+      },
       '21': '21-Key',
       '36': '36-Key',
       cluster: 'Chord Cluster',
     },
     layoutOptions: {
-      flow: '8-Key Flow (Home Row)',
+      get flow() {
+        return six() ? 'Flow 6-Key (S D F · J K L)' : 'Flow 8-Key, with pinkies (A S D F · J K L ;)';
+      },
       '21': '21-Key White Keys',
       '36': '36-Key Chromatic',
       cluster: 'Chord Cluster (chords in one spot)',
@@ -610,6 +647,11 @@ export const STRINGS: Record<Locale, Strings> = {
     showAccompBarsTitle: 'Show Accompaniment',
     showAccompBarsDesc: 'Display backing notes in waterfall',
     customKeys: 'Key Bindings',
+    flowCountSwitchTitle: 'Flow keys',
+    flowCount6Short: '6 keys',
+    flowCount8Short: '8 keys',
+    flowCount6Title: 'Flow 6-Key: S D F | J K L, index, middle and ring fingers only',
+    flowCount8Title: 'Flow 8-Key, with pinkies: A S D F | J K L ;',
     pressAnyKey: 'Press a key…',
     resetKeys: 'Reset',
     melodyTrack: 'Melody Track',
@@ -633,12 +675,18 @@ export const STRINGS: Record<Locale, Strings> = {
     importedHeading: 'My Library',
     emptyDropHint: 'Drop MIDI or audio files here to import and auto-arrange',
     deleteSongTitle: 'Delete song',
-    guideFlowHead: 'Flow 8-Key Guide',
+    get guideFlowHead() {
+      return six() ? 'Flow 6-Key Guide' : 'Flow 8-Key Guide';
+    },
     guideFlowLeft: 'Left: ',
     guideFlowRight: 'Right: ',
     guideFlowHintLine1Prefix: 'Hold ',
     guideFlowHintLine1Suffix: ' for sustain pedal',
-    guideFlowHintLine2: 'Effortless 8-key flow with 100% original pitch',
+    get guideFlowHintLine2() {
+      return six()
+        ? 'No pinkies needed, 100% original pitch'
+        : '8 keys with pinkies, 100% original pitch';
+    },
     guidePianoHead: 'Keyboard Guide',
     guideHighPrefix: 'High: ',
     guideHighAltPrefix: ' (C5/D5 also on ',
@@ -700,7 +748,9 @@ export const STRINGS: Record<Locale, Strings> = {
     pedalSustaining: 'Sustaining · Lift at Bar End',
     footerLeftHint: 'Left gold ribbon = Hold Space · Gap = Lift to re-pedal',
     footerLayout: {
-      flow: 'Flow 8-Key (ASDF · JKL;)',
+      get flow() {
+        return six() ? 'Flow 6-Key (SDF · JKL)' : 'Flow 8-Key · with pinkies (ASDF · JKL;)';
+      },
       '21': '21-Key Mode',
       '36': '36-Key Chromatic',
       cluster: 'Chord Cluster',

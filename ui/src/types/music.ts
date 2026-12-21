@@ -49,6 +49,7 @@ export interface TimelineNote {
   program?: number;
   is_drum?: boolean;
   harmony_pitches?: number[];
+  /** Flow key: 0..=5 (S D F | J K L) for flow6, 0..=7 for flow8; left hand is the lower half. */
   flow_lane?: number;
 }
 
