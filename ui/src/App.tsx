@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import audio from './constants/audio.json';
 import { backend } from './api/backend';
+import {
+  FreestyleDrawer,
+  type FreestylePanel,
+  type WorksActions,
+} from './components/FreestyleDrawer';
+import { FreestyleView, type FreestyleViewHandle } from './components/FreestyleView';
 import { UploadDropIcon } from './components/Icons';
 import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
 import { ResultCard, type ResultView } from './components/ResultCard';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
-import { TopBar } from './components/TopBar';
+import { TopBar, type AppMode, type RecPhase } from './components/TopBar';
 import { WaterfallStage } from './components/WaterfallStage';
 import {
   KEY_TO_BLACK,
@@ -48,6 +54,17 @@ import type {
   TranscribeProgress,
 } from './types/music';
 import type { RunScope, SegmentPlan, SongRecord } from './types/records';
+import { MAX_TAKE_MS } from './types/freestyle';
+import {
+  loadFreestyleSettings,
+  normalizeFreestyleSettings,
+  saveFreestyleSettings,
+  soundingPitch,
+  touchVelocity,
+  type FreestyleSettings,
+} from './utils/freestyleSettings';
+import { takeToMidi } from './utils/midiWrite';
+import { TakeRecorder, takeTitle } from './utils/recording';
 import {
   drawWaterfall,
   flowLaneXAndW,
@@ -92,6 +109,24 @@ const MISS_AFTER_SEC = 0.34;
 /** Wait mode stops 55 ms before the next part's first note, so a part run ends just before it. */
 const PART_END_EPS_SEC = 0.06;
 const TIMELINE_CELLS = 48;
+/** 随心弹 time counts as playing for this long after the last key press. */
+const FREESTYLE_ACTIVE_MS = 10_000;
+const PLAY_MS_FLUSH_MS = 60_000;
+const SAVED_TOAST_MS = 4000;
+
+interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+interface ToastState {
+  msg: string;
+  error?: boolean;
+  actions?: ToastAction[];
+  /** Changes per toast so the fade animation restarts. */
+  key: number;
+  durationMs: number;
+}
 const EMPTY_PLAN: SegmentPlan = { fingerprint: 'v1:0:0', segments: [] };
 
 /** How the next run starts: set by restart / seek / part practice / timeline jumps. */
@@ -234,7 +269,7 @@ export const App: React.FC = () => {
   const [preset, setPreset] = useState<TranscribePreset>('piano');
   const [transcribing, setTranscribing] = useState<TranscribeProgress | null>(null);
   const [draggingOver, setDraggingOver] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [result, setResult] = useState<ResultView | null>(null);
   const resultOpenRef = useRef(false);
   useEffect(() => {
@@ -245,6 +280,37 @@ export const App: React.FC = () => {
     ...audio.levels,
     accomp_mode: 'band',
   });
+
+  // ---- 随心弹 (Freestyle) ----
+  const [appMode, setAppMode] = useState<AppMode>('practice');
+  const appModeRef = useRef<AppMode>('practice');
+  const [fsSettings, setFsSettings] = useState<FreestyleSettings>(() => loadFreestyleSettings());
+  const fsSettingsRef = useRef<FreestyleSettings>(fsSettings);
+  const [fsPanel, setFsPanel] = useState<FreestylePanel | null>(null);
+  const fsSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fsWorksBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fsIgnoreOutsideRefs = useMemo(() => [fsSettingsBtnRef, fsWorksBtnRef], []);
+  const fsViewRef = useRef<FreestyleViewHandle | null>(null);
+  /** Per on-screen key: the note it started, so a release ends that note even if settings changed. */
+  const fsSoundingRef = useRef<Map<number, { pitch: number; left: boolean }>>(new Map());
+  const fsLastPressRef = useRef(-Infinity);
+  const [fsMetroEpoch, setFsMetroEpoch] = useState(0);
+  const [recPhase, setRecPhase] = useState<RecPhase>('idle');
+  const recPhaseRef = useRef<RecPhase>('idle');
+  const [recElapsedMs, setRecElapsedMs] = useState(0);
+  const [countInBeat, setCountInBeat] = useState<number | null>(null);
+  const recorderRef = useRef<TakeRecorder | null>(null);
+  const recStartRef = useRef(0);
+  const recBpmRef = useRef(120);
+  const countInTimerRef = useRef<number | null>(null);
+  const [renameRequestId, setRenameRequestId] = useState<string | null>(null);
+  /** Practice layout; freestyle keeps its own (21 / 36) in `fsSettings`. */
+  const layoutRef = useRef<LayoutMode>('flow');
+  layoutRef.current = layout;
+  // play_ms counter: time since the last flush, merged into records meta every 60 s.
+  const lastKeyAtRef = useRef(-Infinity);
+  const playMsPendingRef = useRef(0);
+  const metaChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -322,15 +388,50 @@ export const App: React.FC = () => {
     autoTimers: new Set<number>(),
   });
 
-  const showToast = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 3600);
+  const showToast = useCallback(
+    (msg: string, error = false, actions?: ToastAction[], durationMs = 3600) => {
+      setToast({ msg, error, actions, key: Date.now(), durationMs });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, durationMs);
+    },
+    [],
+  );
+
+  /**
+   * Read–change–write of records meta `global`, one at a time so two updates never race.
+   * Counters are best effort: a failure is swallowed by the chain and reported to the caller.
+   */
+  const updateMetaGlobal = useCallback((change: (global: Record<string, number>) => void) => {
+    const job = metaChainRef.current.then(async () => {
+      const meta = await backend.getRecordsMeta();
+      const global = { ...meta.global };
+      change(global);
+      await backend.saveRecordsMeta({ ...meta, global });
+    });
+    metaChainRef.current = job.catch(() => {});
+    return job;
   }, []);
+
+  /** Adds the play time counted since the last flush to `play_ms`. */
+  const flushPlayMs = useCallback(() => {
+    const delta = Math.round(playMsPendingRef.current);
+    if (delta <= 0) return;
+    playMsPendingRef.current -= delta;
+    updateMetaGlobal((g) => {
+      g.play_ms = (Number(g.play_ms) || 0) + delta;
+    }).catch(() => {
+      playMsPendingRef.current += delta;
+    });
+  }, [updateMetaGlobal]);
+
+  useEffect(() => {
+    const id = window.setInterval(flushPlayMs, PLAY_MS_FLUSH_MS);
+    return () => window.clearInterval(id);
+  }, [flushPlayMs]);
 
   const showJudge = useCallback((text: string) => {
     setJudgeText(text);
@@ -583,8 +684,13 @@ export const App: React.FC = () => {
 
   const handleManualPedal = useCallback(
     (down: boolean) => {
-      engineRef.current.manualPedalDown = down;
+      const eng = engineRef.current;
+      const before = eng.pedalDown;
+      eng.manualPedalDown = down;
       setPedal(down);
+      if (eng.pedalDown !== before && recPhaseRef.current === 'rec') {
+        recorderRef.current?.pedal(eng.pedalDown, performance.now());
+      }
     },
     [setPedal],
   );
@@ -790,8 +896,8 @@ export const App: React.FC = () => {
   }, [mode]);
 
   useEffect(() => {
-    engineRef.current.layout = layout;
-  }, [layout]);
+    engineRef.current.layout = appMode === 'freestyle' ? fsSettings.layout : layout;
+  }, [appMode, fsSettings.layout, layout]);
 
   useEffect(() => {
     engineRef.current.harmonyMode = harmonyMode;
@@ -1081,6 +1187,46 @@ export const App: React.FC = () => {
     return judgeableNotes(eng.notes, eng);
   }, []);
 
+  /** 随心弹 key press: sound (transpose, octave, touch, split voice), record, leave a trace. */
+  const freestylePress = useCallback((keyPitch: number) => {
+    const s = fsSettingsRef.current;
+    const eng = engineRef.current;
+    const now = performance.now();
+    const pitch = soundingPitch(keyPitch, s);
+    const velocity = touchVelocity(s.touch, {
+      held: eng.pressedPitches.size,
+      pitch,
+      sinceLastMs: now - fsLastPressRef.current,
+      rand: Math.random(),
+    });
+    fsLastPressRef.current = now;
+    lastKeyAtRef.current = now;
+    const left = s.split && keyPitch < s.splitPoint;
+    const channel = left ? 1 : 0;
+    const program = left ? s.leftProgram : 0;
+    const prev = fsSoundingRef.current.get(keyPitch);
+    if (prev) backend.noteOff(prev.pitch, prev.left, prev.left ? 1 : 0, false);
+    fsSoundingRef.current.set(keyPitch, { pitch, left });
+    if (left) backend.noteOn(pitch, velocity, true, 1, program, false);
+    else backend.noteOn(pitch, velocity, false, 0, 0, false);
+    // Count-in presses are not part of the take (recorder only exists in 'rec').
+    if (recPhaseRef.current === 'rec') {
+      recorderRef.current?.noteOn(pitch, velocity, channel, program, now);
+    }
+    fsViewRef.current?.spawn(keyPitch, velocity);
+  }, []);
+
+  const freestyleRelease = useCallback((keyPitch: number) => {
+    const held = fsSoundingRef.current.get(keyPitch);
+    if (!held) return;
+    fsSoundingRef.current.delete(keyPitch);
+    const channel = held.left ? 1 : 0;
+    backend.noteOff(held.pitch, held.left, channel, false);
+    if (recPhaseRef.current === 'rec') {
+      recorderRef.current?.noteOff(held.pitch, channel, performance.now());
+    }
+  }, []);
+
   const triggerUserPress = useCallback(
     (pitch: number) => {
       const eng = engineRef.current;
@@ -1095,6 +1241,11 @@ export const App: React.FC = () => {
         keyElementsRef.current.get(pitch)?.classList.add('sustained');
       }
       clearAfterglow(`p${pitch}`);
+
+      if (appModeRef.current === 'freestyle') {
+        freestylePress(pitch);
+        return;
+      }
 
       let matchedNote: RuntimeNote | null = null;
       if (eng.mode === 'wait') {
@@ -1167,6 +1318,7 @@ export const App: React.FC = () => {
     [
       clearAfterglow,
       ensureRun,
+      freestylePress,
       getWaitingNotes,
       playWithSmartHarmony,
       resetCombo,
@@ -1208,6 +1360,8 @@ export const App: React.FC = () => {
     (pitch: number) => {
       const eng = engineRef.current;
       const wasPressed = eng.pressedPitches.has(pitch);
+      const freestyle = appModeRef.current === 'freestyle';
+      if (freestyle) freestyleRelease(pitch);
       releaseKeyPress(
         normalPressKey(pitch),
         eng.pressedPitches,
@@ -1215,9 +1369,9 @@ export const App: React.FC = () => {
         eng.activeHoldByPitch,
         keyElementsRef.current.get(pitch),
       );
-      if (wasPressed) spawnAfterglow(pitch, false);
+      if (wasPressed && !freestyle) spawnAfterglow(pitch, false);
     },
-    [releaseKeyPress, spawnAfterglow],
+    [freestyleRelease, releaseKeyPress, spawnAfterglow],
   );
 
   /** 8-key Home-Row Flow Mode press: plays 100% authentic original 88-key pitch + Smart Harmony! */
@@ -1365,14 +1519,19 @@ export const App: React.FC = () => {
       if (clusterPitch !== null) e.preventDefault();
       if (e.repeat) return;
 
+      const freestyle = appModeRef.current === 'freestyle';
       if (e.code === 'Space') {
         e.preventDefault();
-        handleManualPedal(true);
+        if (freestyle && fsSettingsRef.current.pedalMode === 'toggle') {
+          handleManualPedal(!engineRef.current.manualPedalDown);
+        } else {
+          handleManualPedal(true);
+        }
         return;
       }
       if (e.code === 'F5') {
         e.preventDefault();
-        restartSong(true);
+        if (!freestyle) restartSong(true);
         return;
       }
 
@@ -1437,7 +1596,9 @@ export const App: React.FC = () => {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         e.preventDefault();
-        handleManualPedal(false);
+        const toggle =
+          appModeRef.current === 'freestyle' && fsSettingsRef.current.pedalMode === 'toggle';
+        if (!toggle) handleManualPedal(false);
         return;
       }
       const heldPitch = heldClusterKeysRef.current.get(e.code);
@@ -1595,6 +1756,14 @@ export const App: React.FC = () => {
       const dt = Math.min(0.05, (ts - lastTs) / 1000);
       lastTs = ts;
       const eng = engineRef.current;
+
+      if (appModeRef.current === 'freestyle') {
+        // No waterfall, targets or judging in 随心弹; only the play-time counter.
+        if (ts - lastKeyAtRef.current < FREESTYLE_ACTIVE_MS) playMsPendingRef.current += dt * 1000;
+        rafId = window.requestAnimationFrame(loop);
+        return;
+      }
+      if (eng.playing && eng.mode !== 'demo') playMsPendingRef.current += dt * 1000;
 
       if (eng.playing) {
         let blocked = false;
@@ -1904,6 +2073,11 @@ export const App: React.FC = () => {
     if (!run || eng.mode === 'demo') return;
     const report = run.finish();
     if (!report) return; // E3: nothing to play in this run
+    updateMetaGlobal((g) => {
+      g.best_combo_any = Math.max(Number(g.best_combo_any) || 0, report.max_combo);
+      if (report.scope === 'segment') g.segment_runs = (Number(g.segment_runs) || 0) + 1;
+    }).catch(() => {});
+    flushPlayMs();
     const plan = segmentPlanRef.current;
     const totalMs = songMetaRef.current.total_ms;
     void (async () => {
@@ -2062,6 +2236,10 @@ export const App: React.FC = () => {
   };
 
   const handleSelectSong = (song: SongSummary) => {
+    if (appModeRef.current === 'freestyle') {
+      void leaveFreestyle().then(() => openSong(song, false));
+      return;
+    }
     importSelection.current.invalidate();
     requestedSongIdRef.current = song.id;
     requestedTrackRef.current = null;
@@ -2078,7 +2256,7 @@ export const App: React.FC = () => {
       if (activeSongIdRef.current === song.id && requestedSongIdRef.current === song.id && list.length > 0) {
         requestedTrackRef.current = null;
         setSelectedTrack(null);
-        await loadSongById(list[0].id, engineRef.current.layout, null, false);
+        await loadSongById(list[0].id, layoutRef.current, null, false);
       }
       showToast(t.toastDeleted(song.title));
     } catch (err) {
@@ -2125,6 +2303,256 @@ export const App: React.FC = () => {
     }
   };
 
+  // ==================== 随心弹 (Freestyle) ====================
+  const tf = t.freestyle;
+  const freestyle = appMode === 'freestyle';
+
+  const setRecPhaseBoth = (next: RecPhase) => {
+    recPhaseRef.current = next;
+    setRecPhase(next);
+  };
+
+  const clearCountIn = () => {
+    if (countInTimerRef.current !== null) {
+      window.clearInterval(countInTimerRef.current);
+      countInTimerRef.current = null;
+    }
+    setCountInBeat(null);
+  };
+
+  /** Take time starts here: on ● press, or once the count-in bar has ended. */
+  const beginTake = () => {
+    const s = fsSettingsRef.current;
+    const now = performance.now();
+    const rec = new TakeRecorder(now);
+    if (engineRef.current.pedalDown) rec.pedal(true, now);
+    recorderRef.current = rec;
+    recStartRef.current = now;
+    recBpmRef.current = s.metronome ? s.bpm : 120;
+    clearCountIn();
+    setRecElapsedMs(0);
+    setRecPhaseBoth('rec');
+    setFsMetroEpoch((e) => e + 1);
+  };
+
+  const handleRecord = () => {
+    if (recPhaseRef.current !== 'idle') return;
+    const s = fsSettingsRef.current;
+    if (s.countIn !== 'bar') {
+      beginTake();
+      return;
+    }
+    // One bar at the metronome BPM; presses meanwhile sound but are not recorded.
+    setRecPhaseBoth('countin');
+    let beat = 0;
+    const click = () => {
+      if (beat >= 4) {
+        beginTake();
+        return;
+      }
+      void backend.playMetronome(beat === 0 ? 'strong' : 'weak');
+      beat += 1;
+      setCountInBeat(beat);
+    };
+    click();
+    countInTimerRef.current = window.setInterval(click, 60000 / s.bpm);
+  };
+
+  const requestWorkRename = (id: string) => {
+    if (appModeRef.current === 'freestyle') setFsPanel('works');
+    else setSidebarCollapsed(false);
+    setRenameRequestId(id);
+  };
+
+  const stopRecording = async (auto = false) => {
+    const phase = recPhaseRef.current;
+    if (phase === 'countin') {
+      clearCountIn();
+      setRecPhaseBoth('idle');
+      return;
+    }
+    if (phase !== 'rec') return;
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    setRecPhaseBoth('saving');
+    const take = rec ? rec.finish(performance.now(), recBpmRef.current, 4) : null;
+    if (!take) {
+      setRecPhaseBoth('idle');
+      showToast(tf.noTake);
+      return;
+    }
+    try {
+      const title = takeTitle(new Date(), locale);
+      const saved = await backend.saveWork(title, takeToMidi(take), take);
+      await refreshSongList();
+      updateMetaGlobal((g) => {
+        g.works_saved = (Number(g.works_saved) || 0) + 1;
+      }).catch(() => {});
+      const msg = tf.savedAs(saved.title);
+      showToast(
+        auto ? `${tf.autoStopped} · ${msg}` : msg,
+        false,
+        [
+          { label: tf.rename, run: () => requestWorkRename(saved.id) },
+          { label: tf.practiceIt, run: () => void practiceWork(saved) },
+        ],
+        SAVED_TOAST_MS,
+      );
+    } catch (err) {
+      showToast(tf.saveFailed(err instanceof Error ? err.message : String(err)), true);
+    } finally {
+      setRecPhaseBoth('idle');
+    }
+  };
+  const stopRecordingRef = useRef(stopRecording);
+  stopRecordingRef.current = stopRecording;
+
+  // Recording clock; the UI owns the 30-minute cap (the recorder only marks itself full).
+  useEffect(() => {
+    if (recPhase !== 'rec') return;
+    const id = window.setInterval(() => {
+      const elapsed = performance.now() - recStartRef.current;
+      setRecElapsedMs(Math.min(elapsed, MAX_TAKE_MS));
+      if (elapsed >= MAX_TAKE_MS) void stopRecordingRef.current(true);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [recPhase]);
+
+  // Freestyle metronome (4/4); paused during the count-in, re-aligned when a take starts.
+  const countingIn = recPhase === 'countin';
+  useEffect(() => {
+    if (!freestyle || !fsSettings.metronome || countingIn) return;
+    let beat = 0;
+    const tick = () => {
+      void backend.playMetronome(beat % 4 === 0 ? 'strong' : 'weak');
+      beat += 1;
+    };
+    tick();
+    const id = window.setInterval(tick, 60000 / fsSettings.bpm);
+    return () => window.clearInterval(id);
+  }, [freestyle, fsSettings.metronome, fsSettings.bpm, countingIn, fsMetroEpoch]);
+
+  // Count-in never outlives the component.
+  useEffect(() => () => {
+    if (countInTimerRef.current !== null) window.clearInterval(countInTimerRef.current);
+  }, []);
+
+  const enterFreestyle = () => {
+    const eng = engineRef.current;
+    releaseAllUserKeys();
+    setCapturingFlowLane(null);
+    if (eng.playing) {
+      pausePlayback(eng, getResetEffects());
+      setPlaying(false);
+    }
+    dropRun(null);
+    setResult(null);
+    eng.manualPedalDown = false;
+    setPedal(false);
+    keyElementsRef.current.forEach((el) => el.classList.remove('target'));
+    prevTargetPitchesRef.current.clear();
+    lastKeyAtRef.current = -Infinity;
+    appModeRef.current = 'freestyle';
+    setAppMode('freestyle');
+    eng.layout = fsSettingsRef.current.layout;
+  };
+
+  const leaveFreestyle = async () => {
+    if (appModeRef.current !== 'freestyle') return;
+    if (recPhaseRef.current !== 'idle') await stopRecordingRef.current();
+    if (appModeRef.current !== 'freestyle') return;
+    releaseAllUserKeys();
+    handleManualPedal(false);
+    setFsPanel(null);
+    fsViewRef.current?.clear();
+    flushPlayMs();
+    appModeRef.current = 'practice';
+    setAppMode('practice');
+    engineRef.current.layout = layoutRef.current;
+  };
+
+  const handleAppModeChange = (next: AppMode) => {
+    if (next === appModeRef.current) return;
+    if (next === 'freestyle') enterFreestyle();
+    else void leaveFreestyle();
+  };
+
+  const handleFsSettingsChange = (patch: Partial<FreestyleSettings>) => {
+    const prev = fsSettingsRef.current;
+    const next = normalizeFreestyleSettings({ ...prev, ...patch });
+    if (next.layout !== prev.layout) {
+      releaseAllUserKeys();
+      if (appModeRef.current === 'freestyle') engineRef.current.layout = next.layout;
+    }
+    if (next.pedalMode !== prev.pedalMode && engineRef.current.manualPedalDown) {
+      handleManualPedal(false);
+    }
+    fsSettingsRef.current = next;
+    setFsSettings(next);
+    saveFreestyleSettings(next);
+  };
+
+  const openSong = async (song: SongSummary, autoPlay: boolean) => {
+    importSelection.current.invalidate();
+    requestedSongIdRef.current = song.id;
+    requestedTrackRef.current = null;
+    setSelectedTrack(null);
+    await loadSongById(song.id, layoutRef.current, null, autoPlay);
+  };
+
+  /** 拿来练: back to practice with the take loaded (demo switches to follow). */
+  const practiceWork = async (song: SongSummary) => {
+    await leaveFreestyle();
+    if (engineRef.current.mode === 'demo') handleModeChange('follow');
+    await openSong(song, false);
+  };
+
+  /** 回放: back to practice in demo mode, playing the take. */
+  const replayWork = async (song: SongSummary) => {
+    await leaveFreestyle();
+    const eng = engineRef.current;
+    if (eng.mode !== 'demo') {
+      setMode('demo');
+      eng.mode = 'demo';
+      dropRun(null);
+    }
+    await openSong(song, true);
+  };
+
+  const renameWork = async (song: SongSummary, title: string): Promise<boolean> => {
+    try {
+      await backend.renameSong(song.id, title);
+      await refreshSongList();
+      setLoadedSong((cur) => (cur && cur.id === song.id ? { ...cur, title } : cur));
+      if (songMetaRef.current.song_id === song.id) songMetaRef.current.title = title;
+      showToast(tf.renamed(title));
+      return true;
+    } catch (err) {
+      showToast(tf.renameFailed(err instanceof Error ? err.message : String(err)), true);
+      return false;
+    }
+  };
+
+  const exportWork = async (song: SongSummary) => {
+    try {
+      const where = await backend.exportSongMidi(song.id, `${song.title}.mid`);
+      if (where) showToast(tf.exported(where));
+    } catch (err) {
+      showToast(tf.exportFailed(err instanceof Error ? err.message : String(err)), true);
+    }
+  };
+
+  const worksActions: WorksActions = {
+    onReplay: (song) => void replayWork(song),
+    onPractice: (song) => void practiceWork(song),
+    onRename: renameWork,
+    onExport: (song) => void exportWork(song),
+    onDelete: (song) => void handleDeleteSong(song),
+  };
+
+  const works = songs.filter((song) => song.source_type === 'work');
+  const deckLayout: LayoutMode = freestyle ? fsSettings.layout : layout;
+
   songsRef.current = songs;
 
   const localizedActiveSong = loadedSong
@@ -2134,6 +2562,18 @@ export const App: React.FC = () => {
   return (
     <div className="app">
       <TopBar
+        appMode={appMode}
+        onAppModeChange={handleAppModeChange}
+        freestyle={{
+          recPhase,
+          recElapsedMs,
+          onRecord: handleRecord,
+          onStopRecord: () => void stopRecording(),
+          panel: fsPanel,
+          onTogglePanel: (panel) => setFsPanel((cur) => (cur === panel ? null : panel)),
+          settingsBtnRef: fsSettingsBtnRef,
+          worksBtnRef: fsWorksBtnRef,
+        }}
         locale={locale}
         onToggleLocale={handleToggleLocale}
         mode={mode}
@@ -2181,7 +2621,7 @@ export const App: React.FC = () => {
           locale={locale}
           layout={layout}
           flowKeyLabels={flowKeyLabels}
-          collapsed={sidebarCollapsed}
+          collapsed={sidebarCollapsed || freestyle}
           songs={songs}
           activeSongId={loadedSong?.id ?? null}
           onSelectSong={handleSelectSong}
@@ -2196,9 +2636,13 @@ export const App: React.FC = () => {
           onDownloadPianoTier={handleDownloadPianoTier}
           onCancelPianoDownload={handleCancelPianoDownload}
           onRetryPianoTiers={handleRetryPianoTiers}
+          worksActions={worksActions}
+          renameRequestId={freestyle ? null : renameRequestId}
+          onRenameRequestHandled={() => setRenameRequestId(null)}
         />
 
-        <main className="stage">
+        <main className={`stage${freestyle ? ' freestyle' : ''}`}>
+          <div className="practice-pane" hidden={freestyle}>
           <WaterfallStage
             locale={locale}
             wrapRef={wrapRef}
@@ -2213,10 +2657,22 @@ export const App: React.FC = () => {
             totalTimeFormatted={totalTimeFormatted}
             onSeek={handleSeek}
           />
+          </div>
+
+          {freestyle && (
+            <FreestyleView
+              ref={fsViewRef}
+              locale={locale}
+              layout={fsSettings.layout}
+              keyElementsRef={keyElementsRef}
+              countInBeat={countInBeat}
+            />
+          )}
 
           <PianoDeck
             locale={locale}
-            layout={layout}
+            layout={deckLayout}
+            freestyle={freestyle}
             ergoOverlap={ergoOverlap}
             flowKeyLabels={flowKeyLabels}
             flowKeyCount={flowKeyCount}
@@ -2232,7 +2688,7 @@ export const App: React.FC = () => {
             isFlowLanePressed={isFlowLanePressed}
           />
 
-          {layout === 'cluster' && (
+          {deckLayout === 'cluster' && (
             <KeyboardMap locale={locale} mapElementsRef={mapElementsRef} />
           )}
 
@@ -2242,9 +2698,33 @@ export const App: React.FC = () => {
             pedalCue={pedalCue}
             autoPedal={autoPedal}
             onPedalChange={handleManualPedal}
-            layout={layout}
+            layout={deckLayout}
             audioStatus={audioStatus}
           />
+
+          {freestyle && (
+            <FreestyleDrawer
+              locale={locale}
+              panel={fsPanel}
+              onClose={() => setFsPanel(null)}
+              ignoreOutsideRefs={fsIgnoreOutsideRefs}
+              settings={fsSettings}
+              onSettingsChange={handleFsSettingsChange}
+              reverb={audioSettings.reverb}
+              onReverbChange={(reverb) => handleAudioSettingsChange({ ...audioSettings, reverb })}
+              pianoTiers={pianoTiers}
+              onSelectPianoTier={handleSelectPianoTier}
+              onDownloadPianoTier={handleDownloadPianoTier}
+              onCancelPianoDownload={handleCancelPianoDownload}
+              onRetryPianoTiers={handleRetryPianoTiers}
+              pianoOnlyPreview={!backend.isTauri()}
+              works={works}
+              activeSongId={loadedSong?.id ?? null}
+              renameRequestId={freestyle ? renameRequestId : null}
+              onRenameRequestHandled={() => setRenameRequestId(null)}
+              {...worksActions}
+            />
+          )}
         </main>
       </div>
 
@@ -2258,7 +2738,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {result && (
+      {result && !freestyle && (
         <ResultCard
           locale={locale}
           view={{ ...result, title: localizedActiveSong?.title ?? result.title }}
@@ -2271,8 +2751,27 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div className={`toast${toast.error ? ' error' : ''}`}>
-          {toast.msg}
+        <div
+          key={toast.key}
+          className={`toast${toast.error ? ' error' : ''}${toast.actions ? ' has-actions' : ''}`}
+          style={{ '--toast-ms': `${toast.durationMs}ms` } as React.CSSProperties}
+          role="status"
+        >
+          <span className="toast-msg">{toast.msg}</span>
+          {toast.actions?.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              className="toast-action"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setToast(null);
+                action.run();
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
         </div>
       )}
     </div>

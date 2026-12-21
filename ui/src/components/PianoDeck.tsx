@@ -25,6 +25,8 @@ interface PianoDeckProps {
   onPressFlowLane: (lane: number) => void;
   onReleaseFlowLane: (lane: number) => void;
   isFlowLanePressed: (lane: number) => boolean;
+  /** 随心弹: every black key is live in 36-key layout (no song decides which ones are used). */
+  freestyle?: boolean;
 }
 
 export const PianoDeck: React.FC<PianoDeckProps> = ({
@@ -43,6 +45,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   onPressFlowLane,
   onReleaseFlowLane,
   isFlowLanePressed,
+  freestyle = false,
 }) => {
   const t = STRINGS[locale];
 
@@ -121,7 +124,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   }
 
   return (
-    <div className={`piano-deck${layout === 'cluster' ? ' cluster' : ''}`}>
+    <div className={`piano-deck${layout === 'cluster' ? ' cluster' : ''}${freestyle ? ' freestyle' : ''}`}>
       <div className="felt-strip" />
       <div className="keyboard">
         {WHITE_KEYS.map((wk) => (
@@ -147,7 +150,8 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
 
         {BLACK_KEYS.map((bk) => {
           const dimmed =
-            layout === '21' || (layout !== 'cluster' && !usedBlackPitches.has(bk.pitch));
+            layout === '21' ||
+            (!freestyle && layout !== 'cluster' && !usedBlackPitches.has(bk.pitch));
           const leftPct = ((bk.whiteIndex + 0.67) / WHITE_KEYS.length) * 100;
           const widthPct = (0.62 / WHITE_KEYS.length) * 100;
 
