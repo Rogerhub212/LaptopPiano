@@ -5,7 +5,7 @@ pub mod piano;
 pub mod records;
 pub mod storage;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use laptoppiano_mapper::{map_timeline, notation, parse_midi, songs, KeyLayout, TimelineMapped, TimelineOptions};
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::tiers::PianoTierState;
 use crate::audio::{AudioHandle, AudioSettings, MetronomeAccent, Msg};
-use crate::records::{RecordsStore, SongRecord};
+use crate::records::{RecordsMeta, RecordsStore, SongRecord};
 use crate::storage::{now_secs, LibraryState, Storage, StoredSong};
 
 /// Thread-safe library index and MIDI file manager shared by Tauri commands.
@@ -270,6 +270,100 @@ impl LibraryStore {
         };
         self.save_progress(id, incoming)
     }
+
+    /// Save a freestyle recording as a user work (`work:<file>`, source_type `"work"`).
+    pub fn save_work(&self, bytes: &[u8], title: &str) -> Result<SongSummary, String> {
+        let title = validate_song_title(title)?;
+        self.register_midi_bytes(bytes, title, WORK_SOURCE, Some("作品"))
+    }
+
+    /// Rename a user work. Only `work:` ids are accepted; title is trimmed to 1–40 chars.
+    pub fn rename_song(&self, id: &str, title: &str) -> Result<SongSummary, String> {
+        let title = validate_rename(id, title)?;
+        self.ensure_writable()?;
+        let mut lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_lib = lib.clone();
+        let Some(entry) = next_lib.songs.iter_mut().find(|s| s.id == id) else {
+            return Err(format!("曲库中找不到曲目：{id}"));
+        };
+        entry.title = title;
+        let mut summary = SongSummary::from(&*entry);
+        if let Some(&pct) = next_lib.progress.get(id) {
+            summary.progress_pct = pct;
+        }
+        self.storage
+            .save(&next_lib)
+            .map_err(|e| format!("保存曲库索引失败：{e}"))?;
+        *lib = next_lib;
+        Ok(summary)
+    }
+
+    /// Raw MIDI bytes for export: built-ins are rendered from notation, others read from disk.
+    pub fn song_midi_bytes(&self, id: &str) -> Result<Vec<u8>, String> {
+        if let Some(title) = id.strip_prefix("builtin:") {
+            return storage::builtin_midi_bytes(title);
+        }
+        let file = {
+            let lib = self.library.lock().unwrap_or_else(|e| e.into_inner());
+            lib.songs
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.file.clone())
+                .ok_or_else(|| format!("曲库中找不到曲目：{id}"))?
+        };
+        self.storage
+            .read_midi(&file)
+            .map_err(|e| format!("读取 MIDI 文件失败：{e}"))
+    }
+}
+
+const WORK_SOURCE: &str = "work";
+const WORK_PREFIX: &str = "work:";
+const MAX_TITLE_CHARS: usize = 40;
+
+/// Trim and check a song title: 1–40 characters (Unicode scalar values).
+pub fn validate_song_title(title: &str) -> Result<String, String> {
+    let trimmed = title.trim();
+    let len = trimmed.chars().count();
+    if len == 0 {
+        return Err("名称不能为空".to_string());
+    }
+    if len > MAX_TITLE_CHARS {
+        return Err(format!("名称最多 {MAX_TITLE_CHARS} 个字"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Rename guard: only user works (`work:` ids) may be renamed.
+pub fn validate_rename(id: &str, title: &str) -> Result<String, String> {
+    if !id.starts_with(WORK_PREFIX) {
+        return Err("只有自己录的作品可以改名".to_string());
+    }
+    validate_song_title(title)
+}
+
+/// Turn a display title into a safe `.mid` file name for the save dialog.
+pub fn export_file_name(default_name: &str) -> String {
+    let cleaned: String = default_name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
+    let stem = if cleaned.is_empty() {
+        "LaptopPiano".to_string()
+    } else {
+        cleaned
+    };
+    if stem.to_ascii_lowercase().ends_with(".mid") {
+        stem
+    } else {
+        format!("{stem}.mid")
+    }
 }
 
 fn normalize_progress_pct(raw: Option<f64>) -> Option<u8> {
@@ -291,7 +385,7 @@ pub struct SongSummary {
     pub id: String,
     pub title: String,
     pub subtitle: String,
-    /// `"builtin"`, `"midi"`, or `"transcribed"`.
+    /// `"builtin"`, `"midi"`, `"transcribed"`, or `"work"`.
     pub source_type: String,
     pub bpm: f32,
     pub beats_per_bar: u8,
@@ -581,6 +675,86 @@ async fn pick_file_cross_platform(
     }
 }
 
+async fn save_file_cross_platform(
+    #[allow(unused_variables)] app: AppHandle,
+    title: &'static str,
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+    default_name: String,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // AppKit on macOS requires NSSavePanel (rfd::FileDialog) to run on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name(default_name)
+                .add_filter(filter_name, extensions)
+                .save_file();
+            let _ = tx.send(picked);
+        })
+        .map_err(|e| format!("无法在主线程打开保存对话框：{e}"))?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|e| format!("保存对话框已取消：{e}")))
+            .await
+            .map_err(|e| format!("打开保存对话框失败：{e}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name(default_name)
+                .add_filter(filter_name, extensions)
+                .save_file()
+        })
+        .await
+        .map_err(|e| format!("打开保存对话框失败：{e}"))
+    }
+}
+
+#[tauri::command]
+fn save_work(state: State<'_, AppState>, title: String, bytes: Vec<u8>) -> Result<SongSummary, String> {
+    state.library.save_work(&bytes, &title)
+}
+
+#[tauri::command]
+fn rename_song(state: State<'_, AppState>, id: String, title: String) -> Result<SongSummary, String> {
+    state.library.rename_song(&id, &title)
+}
+
+#[tauri::command]
+async fn export_song_midi(app: AppHandle, id: String, default_name: String) -> Result<Option<String>, String> {
+    // Read bytes before opening the dialog so a missing song fails without asking for a path.
+    let bytes = app.state::<AppState>().library.song_midi_bytes(&id)?;
+    let picked = save_file_cross_platform(
+        app.clone(),
+        "导出 MIDI 文件",
+        "MIDI 文件",
+        &["mid"],
+        export_file_name(&default_name),
+    )
+    .await?;
+    let Some(mut path) = picked else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension("mid");
+    }
+    storage::write_atomic(&path, &bytes, false).map_err(|e| format!("写入 MIDI 文件失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn get_records_meta(state: State<'_, AppState>) -> RecordsMeta {
+    state.records.meta()
+}
+
+#[tauri::command]
+fn save_records_meta(state: State<'_, AppState>, meta: RecordsMeta) -> Result<RecordsMeta, String> {
+    state.records.save_meta(meta)
+}
+
 #[tauri::command]
 fn delete_song(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.library.delete_song(&id)
@@ -646,6 +820,11 @@ pub fn run() {
             get_song_records,
             save_song_record,
             take_records_notice,
+            save_work,
+            rename_song,
+            export_song_midi,
+            get_records_meta,
+            save_records_meta,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LaptopPiano Tauri application");
@@ -955,5 +1134,71 @@ mod tests {
         });
         let reopened = LibraryStore::load_from(Storage::at(dir.path()));
         assert!(reopened.load_song(&added.id, KeyLayout::White21, None).is_ok());
+    }
+
+    #[test]
+    fn rename_validation_boundaries() {
+        assert_eq!(validate_rename("work:a.mid", "  新名字  ").unwrap(), "新名字");
+        assert!(validate_rename("work:a.mid", "").is_err());
+        assert!(validate_rename("work:a.mid", "   \t ").is_err());
+        let forty: String = "音".repeat(40);
+        assert_eq!(validate_rename("work:a.mid", &format!(" {forty} ")).unwrap(), forty);
+        assert!(validate_rename("work:a.mid", &"音".repeat(41)).is_err());
+        assert!(validate_rename("work:a.mid", "a").is_ok());
+        assert!(validate_rename("midi:a.mid", "ok").is_err());
+        assert!(validate_rename("builtin:小星星", "ok").is_err());
+        assert!(validate_rename("transcribed:a.mid", "ok").is_err());
+    }
+
+    #[test]
+    fn export_file_name_is_safe_and_ends_with_mid() {
+        assert_eq!(export_file_name("作品 12-21 14:30"), "作品 12-21 14_30.mid");
+        assert_eq!(export_file_name("a/b\\c?.mid"), "a_b_c_.mid");
+        assert_eq!(export_file_name("  "), "LaptopPiano.mid");
+        assert_eq!(export_file_name("Song.MID"), "Song.MID");
+    }
+
+    #[test]
+    fn save_work_uses_work_prefix_and_source_type_then_rename_and_delete() {
+        let dir = TempDir::new("save-work");
+        let store = LibraryStore::load_from(Storage::at(dir.path()));
+        let midi = synthetic_midi(&[60, 64, 67]);
+        let saved = store.save_work(&midi, "  作品 12-21 14:30 ").unwrap();
+        assert!(saved.id.starts_with("work:"), "id = {}", saved.id);
+        assert_eq!(saved.source_type, "work");
+        assert_eq!(saved.title, "作品 12-21 14:30");
+        assert!(saved.subtitle.starts_with("作品"));
+
+        let listed = store.list_songs();
+        let entry = listed.iter().find(|s| s.id == saved.id).unwrap();
+        assert_eq!(entry.source_type, "work");
+        assert_eq!(store.song_midi_bytes(&saved.id).unwrap(), midi);
+
+        let renamed = store.rename_song(&saved.id, " 新曲 ").unwrap();
+        assert_eq!(renamed.title, "新曲");
+        let reloaded = LibraryStore::load_from(Storage::at(dir.path()));
+        assert!(reloaded
+            .list_songs()
+            .iter()
+            .any(|s| s.id == saved.id && s.title == "新曲"));
+        assert!(reloaded.rename_song("work:missing.mid", "x").is_err());
+
+        reloaded.delete_song(&saved.id).unwrap();
+        assert!(!reloaded.list_songs().iter().any(|s| s.id == saved.id));
+        assert!(store.save_work(&midi, "   ").is_err());
+    }
+
+    #[test]
+    fn builtin_songs_can_be_rendered_for_export() {
+        let store = LibraryStore::load_from(Storage::at(TempDir::new("builtin-export").path()));
+        let first = store
+            .list_songs()
+            .into_iter()
+            .find(|s| s.source_type == "builtin")
+            .unwrap();
+        let bytes = store.song_midi_bytes(&first.id).unwrap();
+        let score = parse_midi(&bytes).unwrap();
+        assert!(!score.notes.is_empty());
+        assert!(store.song_midi_bytes("builtin:不存在").is_err());
     }
 }

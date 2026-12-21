@@ -79,6 +79,14 @@ impl Default for RecordsFile {
     }
 }
 
+/// Global counters + achievement unlocks stored alongside song records (PLAN-next §2.5–§2.6).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordsMeta {
+    pub global: Map<String, Value>,
+    pub achievements: Map<String, Value>,
+}
+
 pub struct RecordsStore {
     path: Option<PathBuf>,
     records: Mutex<RecordsFile>,
@@ -193,6 +201,109 @@ impl RecordsStore {
         *records = next_records;
         Ok(merged)
     }
+
+    pub fn meta(&self) -> RecordsMeta {
+        let records = self.records.lock().unwrap_or_else(|err| err.into_inner());
+        meta_of(&records)
+    }
+
+    /// Guard-merge `incoming` into the stored meta and persist atomically.
+    /// Holds the records lock for the whole operation; never calls `meta()` (would deadlock).
+    pub fn save_meta(&self, incoming: RecordsMeta) -> Result<RecordsMeta, String> {
+        if self.write_blocked.load(Ordering::SeqCst) {
+            return Err("成绩记录此前读取失败，已禁止覆盖原文件".to_string());
+        }
+
+        let mut records = self.records.lock().unwrap_or_else(|err| err.into_inner());
+        let mut next_records = records.clone();
+        if next_records.schema_version == 0 {
+            next_records.schema_version = 1;
+        }
+        next_records.global = merge_global(&records.global, &incoming.global);
+        next_records.achievements = merge_achievements(&records.achievements, &incoming.achievements);
+        self.persist(&next_records)?;
+
+        let merged = meta_of(&next_records);
+        *records = next_records;
+        Ok(merged)
+    }
+
+    fn persist(&self, next_records: &RecordsFile) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建成绩记录目录失败：{err}"))?;
+        }
+        let bytes = serde_json::to_vec_pretty(next_records).map_err(|err| format!("序列化成绩记录失败：{err}"))?;
+        #[cfg(test)]
+        let simulate_fail = self.fail_replace.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        let simulate_fail = false;
+        storage::write_atomic(path, &bytes, simulate_fail).map_err(|err| format!("保存成绩记录失败：{err}"))
+    }
+}
+
+fn meta_of(records: &RecordsFile) -> RecordsMeta {
+    RecordsMeta {
+        global: records.global.clone(),
+        achievements: records.achievements.clone(),
+    }
+}
+
+/// `global`: every numeric key only goes up. Non-numeric incoming values are ignored;
+/// an existing non-numeric value is kept as-is (unknown future data, never clobbered).
+pub fn merge_global(existing: &Map<String, Value>, incoming: &Map<String, Value>) -> Map<String, Value> {
+    let mut merged = existing.clone();
+    for (key, value) in incoming {
+        let Some(new_num) = value.as_f64() else {
+            continue;
+        };
+        match merged.get(key) {
+            None => {
+                merged.insert(key.clone(), value.clone());
+            }
+            Some(old) => {
+                if let Some(old_num) = old.as_f64() {
+                    if new_num > old_num {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+    merged
+}
+
+/// `achievements`: union by key. On a shared key the existing entry wins on every field,
+/// except `unlocked_at` which becomes the earlier of the two numeric values.
+pub fn merge_achievements(existing: &Map<String, Value>, incoming: &Map<String, Value>) -> Map<String, Value> {
+    let mut merged = existing.clone();
+    for (key, value) in incoming {
+        match merged.get_mut(key) {
+            None => {
+                if value.is_object() {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+            Some(Value::Object(old)) => {
+                let new_at = value.get("unlocked_at").and_then(Value::as_f64);
+                let old_at = old.get("unlocked_at").and_then(Value::as_f64);
+                let take_new = match (old_at, new_at) {
+                    (_, None) => false,
+                    (None, Some(_)) => true,
+                    (Some(old_at), Some(new_at)) => new_at < old_at,
+                };
+                if take_new {
+                    if let Some(at) = value.get("unlocked_at") {
+                        old.insert("unlocked_at".to_string(), at.clone());
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    merged
 }
 
 pub fn guard_merge(existing: Option<&SongRecord>, mut incoming: SongRecord) -> SongRecord {
@@ -619,5 +730,154 @@ mod tests {
         incoming.best_score = 99;
         assert!(store.save("song-a".to_string(), incoming).is_err());
         assert_eq!(store.all().get("song-a").unwrap().best_score, before.best_score);
+    }
+
+    fn meta_from(value: Value) -> RecordsMeta {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn meta_global_takes_max_and_ignores_non_numeric() {
+        let existing = meta_from(serde_json::json!({
+            "global": {"play_ms": 5000, "works_saved": 3, "future_text": "keep"},
+            "achievements": {}
+        }));
+        let incoming = meta_from(serde_json::json!({
+            "global": {
+                "play_ms": 4000,
+                "works_saved": 4,
+                "segment_runs": 1,
+                "best_combo_any": "oops",
+                "future_text": 9
+            },
+            "achievements": {}
+        }));
+        let merged = merge_global(&existing.global, &incoming.global);
+        assert_eq!(merged["play_ms"], 5000);
+        assert_eq!(merged["works_saved"], 4);
+        assert_eq!(merged["segment_runs"], 1);
+        assert!(!merged.contains_key("best_combo_any"));
+        assert_eq!(merged["future_text"], "keep");
+    }
+
+    #[test]
+    fn meta_achievements_union_and_earliest_unlock_keeps_existing_fields() {
+        let existing = meta_from(serde_json::json!({
+            "global": {},
+            "achievements": {
+                "card_01": {"unlocked_at": 200, "song_id": "builtin:A", "tier": "bronze"},
+                "card_02": {"unlocked_at": 100, "tier": "silver"}
+            }
+        }));
+        let incoming = meta_from(serde_json::json!({
+            "global": {},
+            "achievements": {
+                "card_01": {"unlocked_at": 150, "song_id": "builtin:B", "tier": "gold", "backfilled": true},
+                "card_02": {"unlocked_at": 300, "tier": "prism"},
+                "card_03": {"unlocked_at": 400},
+                "card_04": "not an object"
+            }
+        }));
+        let merged = merge_achievements(&existing.achievements, &incoming.achievements);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged["card_01"]["unlocked_at"], 150);
+        assert_eq!(merged["card_01"]["song_id"], "builtin:A");
+        assert_eq!(merged["card_01"]["tier"], "bronze");
+        assert!(merged["card_01"].get("backfilled").is_none());
+        assert_eq!(merged["card_02"]["unlocked_at"], 100);
+        assert_eq!(merged["card_02"]["tier"], "silver");
+        assert_eq!(merged["card_03"]["unlocked_at"], 400);
+        assert!(!merged.contains_key("card_04"));
+    }
+
+    #[test]
+    fn save_meta_persists_merged_meta_and_keeps_songs() {
+        let dir = TempDir::new("meta-save");
+        let store = RecordsStore::at(dir.path());
+        store.save("song-a".to_string(), sample_song()).unwrap();
+        store
+            .save_meta(meta_from(serde_json::json!({
+                "global": {"play_ms": 1000},
+                "achievements": {"card_01": {"unlocked_at": 50}}
+            })))
+            .unwrap();
+
+        let returned = store
+            .save_meta(meta_from(serde_json::json!({
+                "global": {"play_ms": 10, "works_saved": 2},
+                "achievements": {"card_01": {"unlocked_at": 90}, "card_05": {"unlocked_at": 60}}
+            })))
+            .unwrap();
+        assert_eq!(returned.global["play_ms"], 1000);
+        assert_eq!(returned.global["works_saved"], 2);
+        assert_eq!(returned.achievements["card_01"]["unlocked_at"], 50);
+        assert_eq!(returned.achievements["card_05"]["unlocked_at"], 60);
+        assert_eq!(store.meta(), returned);
+
+        let reloaded = RecordsStore::at(dir.path());
+        assert_eq!(reloaded.meta(), returned);
+        assert_eq!(reloaded.all().get("song-a").unwrap().best_score, 70);
+    }
+
+    #[test]
+    fn save_meta_failed_write_keeps_memory() {
+        let dir = TempDir::new("meta-write-fail");
+        let store = RecordsStore::at(dir.path());
+        store
+            .save_meta(meta_from(
+                serde_json::json!({"global": {"play_ms": 5}, "achievements": {}}),
+            ))
+            .unwrap();
+        store.set_fail_replace(true);
+        assert!(store
+            .save_meta(meta_from(
+                serde_json::json!({"global": {"play_ms": 50}, "achievements": {}})
+            ))
+            .is_err());
+        assert_eq!(store.meta().global["play_ms"], 5);
+    }
+
+    #[test]
+    fn save_meta_blocked_after_read_error_with_save_song_record_message() {
+        let dir = TempDir::new("meta-io-read-err");
+        let path = dir.path().join(RECORDS_FILE);
+        RecordsStore::at(dir.path())
+            .save("song-a".to_string(), sample_song())
+            .unwrap();
+        let original_bytes = std::fs::read(&path).unwrap();
+
+        #[cfg(windows)]
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .expect("lock records.json exclusively")
+        };
+        #[cfg(not(windows))]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+
+        let store = RecordsStore::at(dir.path());
+        let song_err = store.save("song-a".to_string(), sample_song()).unwrap_err();
+        let meta_err = store
+            .save_meta(meta_from(
+                serde_json::json!({"global": {"play_ms": 1}, "achievements": {}}),
+            ))
+            .unwrap_err();
+        assert_eq!(meta_err, song_err);
+        assert!(meta_err.contains("禁止覆盖"));
+        assert!(store.meta().global.is_empty());
+
+        #[cfg(windows)]
+        {
+            drop(lock);
+            assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+        }
+        #[cfg(not(windows))]
+        let _ = original_bytes;
     }
 }
