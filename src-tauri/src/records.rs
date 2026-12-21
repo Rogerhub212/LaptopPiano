@@ -50,6 +50,8 @@ pub struct SongRecord {
     pub all_lit_at: Option<u64>,
     pub first_combo_100_at: Option<u64>,
     pub first_zero_miss_at: Option<u64>,
+    /// Score of the first full run; set once (PLAN-next §2.1).
+    pub first_score: Option<u32>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -213,6 +215,9 @@ pub fn guard_merge(existing: Option<&SongRecord>, mut incoming: SongRecord) -> S
         earliest_optional(existing.first_combo_100_at, incoming.first_combo_100_at);
     incoming.first_zero_miss_at =
         earliest_optional(existing.first_zero_miss_at, incoming.first_zero_miss_at);
+    if existing.first_score.is_some() {
+        incoming.first_score = existing.first_score;
+    }
     incoming.extra = merge_extra(&existing.extra, &incoming.extra);
 
     if incoming.segment_fingerprint == existing.segment_fingerprint {
@@ -325,6 +330,7 @@ mod tests {
             all_lit_at: None,
             first_combo_100_at: None,
             first_zero_miss_at: None,
+            first_score: None,
             extra: Map::new(),
         }
     }
@@ -470,6 +476,7 @@ mod tests {
             all_lit_at: Some(200),
             first_combo_100_at: None,
             first_zero_miss_at: None,
+            first_score: None,
             extra: {
                 let mut extra = Map::new();
                 extra.insert("incoming_field".to_string(), serde_json::json!(true));
@@ -563,6 +570,7 @@ mod tests {
             all_lit_at: Some(40),
             first_combo_100_at: Some(60),
             first_zero_miss_at: Some(80),
+            first_score: None,
             ..sample_song()
         };
         let incoming = SongRecord {
@@ -571,6 +579,7 @@ mod tests {
             all_lit_at: Some(10),
             first_combo_100_at: None,
             first_zero_miss_at: Some(70),
+            first_score: None,
             title_snapshot: "Updated title".to_string(),
             source_type: "midi".to_string(),
             ..sample_song()
