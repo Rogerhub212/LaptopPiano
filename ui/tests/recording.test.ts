@@ -139,3 +139,15 @@ test('formats localized take titles', () => {
   assert.equal(takeTitle(date, 'zh'), '作品 12-21 14:30');
   assert.equal(takeTitle(date, 'en'), 'Take 12-21 14:30');
 });
+
+test('notes pressed just before the 30-minute cap never end past it', () => {
+  const recorder = new TakeRecorder(0);
+  recorder.noteOn(60, 90, 0, 0, 1000);
+  recorder.noteOn(62, 90, 0, 0, 2000);
+  recorder.noteOn(64, 90, 0, 0, MAX_TAKE_MS - 10);
+  recorder.noteOff(64, 0, MAX_TAKE_MS - 5);
+  recorder.noteOn(65, 90, 0, 0, MAX_TAKE_MS - 10);
+  const take = recorder.finish(MAX_TAKE_MS + 5000, 120, 4);
+  assert.ok(take);
+  for (const note of take.notes) assert.ok(note.end_ms <= take.duration_ms, `${note.pitch} ends past duration`);
+});

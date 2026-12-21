@@ -59,7 +59,7 @@ export class TakeRecorder {
     // A note released after the 30-minute cap still ends at the cap, so no
     // note tail runs past duration_ms.
     const released = Math.min(MAX_TAKE_MS, this.time(perfMs));
-    const end_ms = Math.max(open.start_ms + MIN_NOTE_MS, released);
+    const end_ms = Math.min(MAX_TAKE_MS, Math.max(open.start_ms + MIN_NOTE_MS, released));
     this.notes.push({ ...open, end_ms });
     this.openNotes.delete(key);
   }
@@ -74,7 +74,7 @@ export class TakeRecorder {
   finish(perfMs: number, bpm: number, beats_per_bar: number): RecordedTake | null {
     const finishMs = Math.min(MAX_TAKE_MS, this.time(perfMs));
     for (const open of this.openNotes.values()) {
-      this.notes.push({ ...open, end_ms: Math.max(open.start_ms + MIN_NOTE_MS, finishMs) });
+      this.notes.push({ ...open, end_ms: Math.min(MAX_TAKE_MS, Math.max(open.start_ms + MIN_NOTE_MS, finishMs)) });
     }
     this.openNotes.clear();
     if (this.pedals.length > 0 && this.pedals[this.pedals.length - 1].down) {
