@@ -32,7 +32,7 @@ export interface RunReport {
   song_id: string;
   /** Saved into the record so cards can still name a deleted song. */
   title: string;
-  source_type: 'builtin' | 'midi' | 'transcribed';
+  source_type: 'builtin' | 'midi' | 'transcribed' | 'work';
   mode: 'wait' | 'follow';
   scope: RunScope;
   /** Covered score-time range in ms. `full` = 0..song end with no seek in between. */
@@ -115,6 +115,8 @@ export interface SongRecord {
   first_combo_100_at: number | null;
   /** Full run where every note was hit and none assisted (wrong presses ignored). Never shown now. */
   first_zero_miss_at: number | null;
+  /** Score of the first full run (set once; backend keeps an existing non-null value). Optional for old records. PLAN-next §2.1. */
+  first_score?: number | null;
 }
 
 /**
@@ -125,7 +127,28 @@ export interface RecordsFile {
   schema_version: 1;
   songs: Record<string, SongRecord>;
   global: Record<string, number>;
-  achievements: Record<string, { unlocked_at: number; song_id?: string; tier?: string }>;
+  achievements: Record<string, AchievementEntry>;
+}
+
+// ---------- v0.4.0 next: cards + global counters (PLAN-next §2.5–2.6) ----------
+
+/** Keyed `card_01` … `card_36`. Never removed once written. */
+export interface AchievementEntry {
+  /** Unix seconds. */
+  unlocked_at: number;
+  song_id?: string;
+  tier?: string;
+  /** Granted by the startup backfill instead of a run (no flip animation). */
+  backfilled?: boolean;
+}
+
+/**
+ * `global` keys (all only-up): play_ms, works_saved, transcribed_added, segment_runs, best_combo_any.
+ * Backend merge: numbers take max; achievements union, earliest unlocked_at wins.
+ */
+export interface RecordsMeta {
+  global: Record<string, number>;
+  achievements: Record<string, AchievementEntry>;
 }
 
 // ---------- Result view (task A: records.ts applyRun → task C renders) ----------

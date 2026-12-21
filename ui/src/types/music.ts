@@ -8,7 +8,7 @@ export interface SongSummary {
   id: string;
   title: string;
   subtitle: string;
-  source_type: 'builtin' | 'midi' | 'transcribed';
+  source_type: 'builtin' | 'midi' | 'transcribed' | 'work';
   bpm: number;
   beats_per_bar: number;
   progress_pct: number;
