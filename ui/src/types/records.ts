@@ -30,12 +30,15 @@ export type RunScope = 'full' | 'segment' | 'from_position';
 
 export interface RunReport {
   song_id: string;
+  /** Saved into the record so cards can still name a deleted song. */
+  title: string;
+  source_type: 'builtin' | 'midi' | 'transcribed';
   mode: 'wait' | 'follow';
   scope: RunScope;
   /** Covered score-time range in ms. `full` = 0..song end with no seek in between. */
   range_start_ms: number;
   range_end_ms: number;
-  /** Lowest playback speed used during the run (1.0 = 100%). */
+  /** Lowest playback speed in effect while a note was judged (speed changes before the first note do not count). */
   min_speed: number;
   /** Longest combo reached in this run. */
   max_combo: number;
@@ -48,13 +51,16 @@ export interface RunReport {
 
 export interface Segment {
   index: number;
+  /** First / last node anchor time inside the segment; coverage is judged on these (±50ms). */
+  first_note_ms: number;
+  last_note_ms: number;
   start_ms: number;
   /** Exclusive. Last segment ends at song end. */
   end_ms: number;
 }
 
 export interface SegmentPlan {
-  /** `v1:<count>:<nodeCount>:<lastNodeMs>` — changes when the cut would change. */
+  /** `v1:<count>:<nodeCount>` — no exact times, so tiny timing drift does not reset segments. */
   fingerprint: string;
   segments: Segment[];
 }
@@ -99,6 +105,16 @@ export interface SongRecord {
   segments: SegmentRecord[];
   /** Last ≤20 full runs, oldest first (for the later growth curve / cards). */
   recent_runs: RunSummaryEntry[];
+  /** Latest known title / source, so achievement cards can still name a deleted song. */
+  title_snapshot: string;
+  source_type: 'builtin' | 'midi' | 'transcribed' | 'work';
+  /** First-time timestamps (unix seconds, null until reached; backend keeps the earliest). For later cards. */
+  first_star_at: number | null;
+  first_three_stars_at: number | null;
+  all_lit_at: number | null;
+  first_combo_100_at: number | null;
+  /** Full run where every note was hit and none assisted (wrong presses ignored). Never shown now. */
+  first_zero_miss_at: number | null;
 }
 
 /**
@@ -138,6 +154,9 @@ export interface SegmentRunResult {
   score: number | null;
   lit_now: boolean;
   newly_lit: boolean;
+  /** Segment best score before / after this run (for the segment-practice card line). */
+  best_before: number;
+  best_after: number;
   tone: TimelineTone;
 }
 
