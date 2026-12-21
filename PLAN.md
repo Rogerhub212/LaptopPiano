@@ -7,7 +7,7 @@
 
 ## 1. 目标（做到什么算完）
 
-1. 弹奏手感：按准时琴键边缘一道细光 0.2s 淡出（亮度固定，不随连击变）；按错不亮、不出字、无声效；连击在角落安静显示，50/100/150… 整数关口轻轻放大一下；开踏板时被延长的音尾有淡余晖。
+1. 弹奏手感：按准时琴键边缘一道细光 0.2s 淡出（亮度固定，不随连击变）；按错不亮、不出字、不加额外提示音（琴键照常发声）；连击在角落安静显示，50/100/150… 整数关口轻轻放大一下；开踏板时被延长的音尾有淡余晖。
 2. 成就数据：每首曲子（内置/导入/扒谱，同一套）有 1–3 星和最高分，只升不降；等待模式或降速也能拿星，标「慢速通过」；每首切 4–6 段，各段点亮状态持久化。
 3. 结算页：弹完整首或单练一段后出现 A 卡（曲名、星级、分段亮灯条、一句进步话 + 最高分变化；按钮 再弹一次 / 只练第 N 段 / 看细节）；「看细节」展开 B（星级、最高分、最长连击、48 格三色时间轴可点、一句温和建议）。里程碑只在结算页一行短句，不弹窗。
 4. 中英文案齐全。
@@ -53,7 +53,7 @@
 - 首次达成时记时间戳：`first_star_at`、`first_three_stars_at`、`all_lit_at`、`first_combo_100_at`、`first_zero_miss_at`（full 局全部音 hit 且无 assisted；按错键不算）。每次保存同步 `title_snapshot`、`source_type`。
 
 ### 2.7 建议（`suggestion`）
-取本局覆盖、未点亮、段分 < 85、段分最低的段 k（并列取靠前）：
+取本局覆盖、本局后仍未点亮（`!lit_now`）、段分 < 85、段分最低的段 k（并列取靠前）；若没有这样的段，但本局有覆盖段段分 < 85，则取其中段分最低者（全亮后弹砸了也给练习建议，不说「继续保持」）：
 - 有 k 且 `!slow` 且段分 < 75 → `slow_down {segment:k, speed_pct:80}`；
 - 有 k → `practice_segment {segment:k}`；
 - 没有 k（覆盖段全亮）且 slow → `try_full_speed`；否则 `keep_going`。
@@ -61,7 +61,7 @@
 ### 2.8 存储（B）
 - 新文件 `<data_dir>/records.json`（与 `library.json` 分开，弹完写它不会碰曲库）。原子写（复用 `storage::write_atomic`）；读失败/解析失败 → 本次运行禁止覆盖（同 library.json 规则），前端仍可弹，只是不存纪录并 toast 一次。
 - 结构 = `RecordsFile`：`schema_version: 1`、`songs`、`global`（预留）、`achievements`（预留）；未知字段读写往返不丢（serde flatten）。
-- 解析失败（JSON 坏了）：把坏文件原样复制成 `records.corrupt.<unix秒>.json` 备份，然后当空记录继续，可以正常写；读失败（权限/IO）才禁止覆盖。两种都 toast 一次。
+- 解析失败（JSON 坏了）：把坏文件原样复制成 `records.corrupt.<unix秒>.json` 备份，然后当空记录继续，可以正常写；读失败（权限/IO）才禁止覆盖；备份本身写不出去时也按读失败处理（禁写，不动原文件）。两种都 toast 一次。`applyRun` 的 `now` 一律取整秒（后端字段是 u64）。
 - 后端保存时再做一次只升不降的守卫合并：`best_score / best_stars / best_full_speed_stars / best_combo / play_count` 取大；各 `*_at` 取最早非空；`title_snapshot / source_type` 取传入；fingerprint 相同时各段 `lit` 取或、`best_score` 取大、`first_lit_at` 取早、`attempts` 取大；fingerprint 不同以新的为准；`recent_*` 取传入值；`first_played_at` 取早（0 视为无）。返回合并后的记录。
 - 删除导入曲时不删纪录（以后成就卡可能引用）。旧 `library.json` 的 `progress` 百分比不动、不迁移。
 

@@ -384,3 +384,124 @@ test('splits notes at segment boundaries before grouping nodes so nodes never cr
   assert.equal(result.outcome.segments[1].score, 100);
   assert.equal(result.outcome.score, 75);
 });
+
+test('rework: all_segments_lit does not fire again after a fingerprint reset re-lights everything', () => {
+  const old = applyRun(null, makeRun(), plan, 4_000, 10).record;
+  assert.equal(old.all_lit_at, 10);
+  const newPlan: SegmentPlan = {
+    fingerprint: 'v1:2:5',
+    segments: [
+      { index: 0, first_note_ms: 0, last_note_ms: 1_000, start_ms: 0, end_ms: 2_000 },
+      { index: 1, first_note_ms: 2_000, last_note_ms: 3_000, start_ms: 2_000, end_ms: 4_000 },
+    ],
+  };
+  const result = applyRun(old, makeRun(), newPlan, 4_000, 20);
+  assert.deepEqual(result.record.segments.map((segment) => segment.lit), [true, true]);
+  assert.equal(result.record.all_lit_at, 10);
+  const kinds = result.outcome.milestones.map((milestone) => milestone.kind);
+  assert.equal(kinds.includes('all_segments_lit'), false);
+  assert.equal(kinds.includes('segment_first_lit'), true);
+});
+
+test('rework: applyRun floors fractional now for every timestamp', () => {
+  const result = applyRun(null, makeRun(), plan, 4_000, 1_700_000_000.987);
+  const record = result.record;
+  for (const value of [
+    record.first_played_at,
+    record.last_played_at,
+    record.first_star_at,
+    record.first_three_stars_at,
+    record.all_lit_at,
+    record.first_combo_100_at,
+    record.first_zero_miss_at,
+    record.recent_runs[0].at,
+    record.segments[0].first_lit_at,
+  ]) {
+    assert.equal(value, 1_700_000_000);
+  }
+});
+
+test('rework: suggestion targets the weakest covered segment even when it was lit before (all-lit then flubbed)', () => {
+  const allLit = applyRun(null, makeRun(), plan, 4_000, 10).record;
+  // 第 1 段 50 分、第 0 段 75 分，两段之前都亮过、本局都没亮。
+  const flub = makeRun({
+    notes: [
+      { time_ms: 0, hit: true, offset_ms: 0 },
+      { time_ms: 1_000, hit: true, offset_ms: 300 },
+      { time_ms: 2_000, hit: true, offset_ms: 0 },
+      { time_ms: 3_000, hit: false, offset_ms: 0 },
+    ],
+  });
+  const result = applyRun(allLit, flub, plan, 4_000, 20);
+  assert.deepEqual(result.outcome.segments.map((segment) => segment.score), [88, 50]);
+  assert.deepEqual(result.outcome.suggestion, { kind: 'slow_down', segment: 1, speed_pct: 80 });
+});
+
+test('rework: suggestion skips segments lit this run and picks the weakest remaining covered one', () => {
+  const longPlan: SegmentPlan = {
+    fingerprint: 'v1:2:23',
+    segments: [
+      { index: 0, first_note_ms: 0, last_note_ms: 20_000, start_ms: 0, end_ms: 20_500 },
+      { index: 1, first_note_ms: 21_000, last_note_ms: 22_000, start_ms: 21_000, end_ms: 23_000 },
+    ],
+  };
+  // 段 0：4 个 1.0 + 17 个 0.75 → 80 分，未亮；段 1：全对 100 分，本局点亮。
+  const notes = [
+    ...Array.from({ length: 21 }, (_, index) => ({ time_ms: index * 1_000, hit: true, offset_ms: index < 4 ? 0 : 300 })),
+    { time_ms: 21_000, hit: true, offset_ms: 0 },
+    { time_ms: 22_000, hit: true, offset_ms: 0 },
+  ];
+  const result = applyRun(null, makeRun({ notes, range_end_ms: 23_000 }), longPlan, 23_000, 10);
+  assert.deepEqual(result.outcome.segments.map((segment) => [segment.score, segment.lit_now]), [[80, false], [100, true]]);
+  assert.deepEqual(result.outcome.suggestion, { kind: 'practice_segment', segment: 0 });
+});
+
+test('rework: a plan with the same fingerprint but different segment count is treated as a reset', () => {
+  const old = applyRun(null, makeRun(), plan, 4_000, 10).record;
+  const samePrintPlan: SegmentPlan = {
+    fingerprint: plan.fingerprint,
+    segments: [{ index: 0, first_note_ms: 0, last_note_ms: 3_000, start_ms: 0, end_ms: 4_000 }],
+  };
+  const result = applyRun(old, makeRun(), samePrintPlan, 4_000, 20);
+  assert.equal(result.record.segments.length, 1);
+  assert.equal(result.record.segments[0].attempts, 1);
+  assert.equal(result.record.segments[0].first_lit_at, 20);
+});
+
+test('rework: zero-node plan and zero-node full run do not count as a play', () => {
+  const emptyPlan: SegmentPlan = { fingerprint: 'v1:0:0', segments: [] };
+  const result = applyRun(null, makeRun({ notes: [], max_combo: 0 }), emptyPlan, 4_000, 10);
+  assert.equal(result.record.play_count, 0);
+  assert.equal(result.record.recent_runs.length, 0);
+  assert.equal(result.outcome.score, 0);
+  assert.equal(result.outcome.stars, 0);
+  assert.deepEqual(result.outcome.segments, []);
+  assert.equal(result.outcome.timeline.every((tone) => tone === 'empty'), true);
+  assert.deepEqual(result.outcome.milestones, []);
+  assert.equal(result.outcome.suggestion.kind, 'keep_going');
+
+  const played = applyRun(null, makeRun(), plan, 4_000, 10).record;
+  const outOfRange = applyRun(played, makeRun({ range_start_ms: 5_000, range_end_ms: 6_000, max_combo: 0 }), plan, 4_000, 20);
+  assert.equal(outOfRange.record.play_count, 1);
+  assert.equal(outOfRange.record.recent_runs.length, 1);
+});
+
+test('rework: one-node plan scores and counts a full play', () => {
+  const onePlan: SegmentPlan = {
+    fingerprint: 'v1:1:1',
+    segments: [{ index: 0, first_note_ms: 500, last_note_ms: 500, start_ms: 0, end_ms: 1_000 }],
+  };
+  const run = makeRun({ notes: [{ time_ms: 500, hit: true, offset_ms: 0 }], range_end_ms: 1_000, max_combo: 1 });
+  const result = applyRun(null, run, onePlan, 1_000, 10);
+  assert.equal(result.record.play_count, 1);
+  assert.equal(result.outcome.score, 100);
+  assert.equal(result.record.segments[0].lit, true);
+  assert.equal(result.record.all_lit_at, 10);
+  assert.deepEqual(result.outcome.milestones.map((milestone) => milestone.kind), [
+    'first_three_stars',
+    'all_segments_lit',
+    'first_star',
+    'segment_first_lit',
+    'first_play',
+  ]);
+});
