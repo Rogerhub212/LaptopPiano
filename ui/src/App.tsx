@@ -824,8 +824,11 @@ export const App: React.FC = () => {
 
     recordsLoadRef.current = backend
       .getSongRecords()
-      .then((all) => {
+      .then(async (all) => {
         for (const [id, rec] of Object.entries(all)) recordsRef.current.set(id, rec);
+        // A damaged records file was set aside: say so once, quietly.
+        const notice = await backend.takeRecordsNotice().catch(() => null);
+        if (notice) showToast(STRINGS[localeRef.current].toastRecordsReset);
       })
       .catch(() => {
         // Playing still works; the backend refuses to overwrite a file it could not read.
