@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Fixed
+
+- Pressing `Space` while a song in the sidebar has focus works the sustain pedal again instead of reloading the song. Use `Enter` to pick a focused song.
+- MIDI files longer than 30 minutes or with more than 200,000 notes are refused with a clear message, so a malformed or crafted file can no longer use up memory or freeze the app.
+
+### Changed
+
+- The built-in song Merry Christmas Mr. Lawrence, which is still under copyright, is replaced by the public-domain Minuet in G Major (Petzold, attributed to J. S. Bach).
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
@@ -49,7 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **21-Key Beginner & 36-Key Chromatic Modes**: Fixed-pitch layouts with ergonomic `K / L` octave bridging, phrase-level debounce, and progressive disclosure of black keys.
 - **Smart Harmony Engine**: Automatic Krumhansl-Schmuckler key detection, clash-free diatonic harmony layering (`Off / Soft / Rich`), and auto-generated broken-chord piano accompaniment for solo melodies.
 - **Real Rhythm Waterfall**: Preserves MIDI tempo maps, time signatures, durations, and velocities across **Wait**, **Follow**, and **Preview** modes, with adjustable playback speed (`0.5x–1.35x`), fall speed, pre-roll lead-in, forgiving auto-advance, and zero-latency metronome.
-- **10 Built-in Public-Domain Pieces**: Rewritten with authentic rhythms, expressive durations, tempos, and left-hand accompaniment.
+- **5 Built-in Pieces**: Rewritten with authentic rhythms, expressive durations, tempos, and left-hand accompaniment.
 
 #### Audio & Transcription
 - **Full-Band 25-Instrument + Drums SoundFont (`assets/band.sf2`)**: Parses GM `ProgramChange` and channel 10 drums, with a one-click **Full Band / Solo Piano** accompaniment switch.

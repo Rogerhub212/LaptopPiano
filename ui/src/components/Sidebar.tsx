@@ -9,6 +9,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
+import { handleSongDeleteKeyUp, handleSongItemKeyDown } from '../utils/songListKeys';
 import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
 import { PianoTierPicker } from './PianoTierPicker';
@@ -137,12 +138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 tabIndex={0}
                 className={`song-item${s.id === activeSongId ? ' active' : ''}`}
                 onClick={() => onSelectSong(s)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectSong(s);
-                  }
-                }}
+                onKeyDown={(e) => handleSongItemKeyDown(e, () => onSelectSong(s))}
               >
                 <div className="song-top-row">
                   <div className="song-name">{loc.title}</div>
@@ -172,12 +168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 tabIndex={0}
                 className={`song-item${s.id === activeSongId ? ' active' : ''}`}
                 onClick={() => onSelectSong(s)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectSong(s);
-                  }
-                }}
+                onKeyDown={(e) => handleSongItemKeyDown(e, () => onSelectSong(s))}
               >
                 <div className="song-top-row">
                   <div className="song-name">{s.title}</div>
@@ -189,6 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       onDeleteSong(s);
                     }}
+                    onKeyUp={handleSongDeleteKeyUp}
                   >
                     <TrashIcon />
                   </button>

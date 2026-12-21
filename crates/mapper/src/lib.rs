@@ -451,6 +451,9 @@ fn beat_accent(beats_per_bar: u8, beat_denominator: u8, beat_in_bar: u8) -> Beat
     BeatAccent::Weak
 }
 
+/// Upper bound on metronome beats for one song (far beyond 30 minutes of any real meter).
+const MAX_BEAT_EVENTS: usize = 100_000;
+
 fn generate_beat_events(score: &Score, end_ms: f64) -> Vec<TimelineBeatEvent> {
     if !end_ms.is_finite() || end_ms <= 0.0 {
         return Vec::new();
@@ -465,7 +468,7 @@ fn generate_beat_events(score: &Score, end_ms: f64) -> Vec<TimelineBeatEvent> {
     let mut prev_tick = 0u64;
     let mut prev_time_ms = 0.0f64;
 
-    loop {
+    while global_beat < MAX_BEAT_EVENTS {
         let beat = global_beat as f64 * unit;
         let tick = (beat * tpb).round() as u64;
         let time_ms = score.tick_to_ms(tick);
@@ -623,6 +626,9 @@ fn is_strong_metric_beat(beat: f64, score: &Score) -> bool {
     offset.min(width - offset) < 0.15
 }
 
+/// Upper bound on harmony slots (half-bars or bars) for one song.
+const MAX_CHORD_SLOTS: usize = 20_000;
+
 /// Estimate a smooth diatonic chord progression per half-bar (4/4) or bar (3/4)
 /// using Viterbi DP with functional harmonic transition weights, 7th-chord color,
 /// and 1st-inversion bass smoothing.
@@ -651,22 +657,27 @@ fn estimate_chord_progression(
         return (Vec::new(), slot_beats);
     };
 
-    let num_slots = ((last_beat / slot_beats).floor() as usize) + 1;
+    // Capped so a song with a runaway last beat cannot allocate huge slot tables;
+    // notes past the cap reuse the last chord.
+    let num_slots = (((last_beat / slot_beats).floor() as usize) + 1).min(MAX_CHORD_SLOTS);
     const DEGS: [usize; 6] = [0, 1, 2, 3, 4, 5]; // I, ii, iii, IV, V, vi
     const PRIORS: [f64; 6] = [0.35, 0.10, 0.0, 0.22, 0.28, 0.18];
 
     let mut emit = vec![[0.0f64; 6]; num_slots];
     let mut slot_has_seventh = vec![[false; 6]; num_slots];
 
-    for s in 0..num_slots {
-        let win_start = s as f64 * slot_beats;
-        let win_end = (s + 1) as f64 * slot_beats;
-        let in_win: Vec<&TimelineNote> = ref_notes
-            .iter()
-            .copied()
-            .filter(|n| n.beat >= win_start && n.beat < win_end)
-            .collect();
+    // Bucket notes by slot once instead of rescanning every note for every slot.
+    let mut by_slot: Vec<Vec<&TimelineNote>> = vec![Vec::new(); num_slots];
+    for &n in &ref_notes {
+        if n.beat >= 0.0 {
+            let s = (n.beat / slot_beats).floor() as usize;
+            if s < num_slots {
+                by_slot[s].push(n);
+            }
+        }
+    }
 
+    for (s, in_win) in by_slot.iter().enumerate() {
         for (ci, &deg) in DEGS.iter().enumerate() {
             let root = (tonic + scale[deg % 7]) % 12;
             let third = (tonic + scale[(deg + 2) % 7]) % 12;
@@ -680,7 +691,7 @@ fn estimate_chord_progression(
             if s + 1 == num_slots && deg == 0 {
                 weight += 1.2;
             }
-            for n in &in_win {
+            for n in in_win {
                 let pc = n.sound_pitch % 12;
                 let metric_w = if is_strong_metric_beat(n.beat, score) { 1.5 } else { 1.0 };
                 let dur_w = (n.duration_ms.max(60.0) / 250.0).sqrt().clamp(0.5, 2.2);
@@ -1024,7 +1035,13 @@ fn synthesize_solo_accompaniment(notes: &mut Vec<TimelineNote>, tonic: u8, is_mi
     let bar_beats = f64::from(bpb) * score.beat_unit();
     let slots_per_bar = score.slots_per_bar();
     let last_beat = melody.last().map(|m| m.0).unwrap_or(0.0);
-    let num_bars = ((last_beat / bar_beats).floor() as usize) + 1;
+    // Melody pitches per bar, only for bars that have melody: a long silence costs nothing.
+    let mut melody_bars: std::collections::BTreeMap<usize, Vec<u8>> = std::collections::BTreeMap::new();
+    for &(t, p) in &melody {
+        if t >= 0.0 {
+            melody_bars.entry((t / bar_beats).floor() as usize).or_default().push(p);
+        }
+    }
 
     let mut generated = Vec::new();
     let mut prev_bass_p: Option<u8> = None;
@@ -1082,17 +1099,8 @@ fn synthesize_solo_accompaniment(notes: &mut Vec<TimelineNote>, tonic: u8, is_mi
         (p1, p5, p10)
     };
 
-    for bar in 0..num_bars {
+    for (&bar, bar_mel) in &melody_bars {
         let bar_start = bar as f64 * bar_beats;
-        let bar_end = bar_start + bar_beats;
-        let bar_mel: Vec<u8> = melody
-            .iter()
-            .filter(|&&(t, _)| t >= bar_start && t < bar_end)
-            .map(|&(_, p)| p)
-            .collect();
-        if bar_mel.is_empty() {
-            continue;
-        }
         let bar_min_mel = bar_mel.iter().copied().min().unwrap_or(64);
 
         let slot0 = (bar * slots_per_bar).min(chords.len() - 1);
@@ -2060,6 +2068,24 @@ mod tests {
                 assert!([60, middle, 67].iter().all(|&p| h.abs_diff(p) > 1));
             }
         }
+    }
+
+    #[test]
+    fn far_away_last_note_does_not_blow_up_chord_slots() {
+        // A score built outside the MIDI parser (no length check) with one note ~1e9 beats in.
+        let input = score(vec![
+            n(0, 480, 72),
+            n(480, 960, 76),
+            n(960, 1440, 74),
+            n(1440, 1920, 72),
+            n(480_000_000_000, 480_000_000_480, 79),
+        ]);
+        let started = std::time::Instant::now();
+        let mapped = map_timeline(&input, &TimelineOptions::default());
+        let (chords, _) = estimate_chord_progression(&mapped.notes, 0, false, &input);
+        assert_eq!(chords.len(), MAX_CHORD_SLOTS);
+        assert!(mapped.beat_events.len() <= MAX_BEAT_EVENTS);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

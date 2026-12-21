@@ -1,4 +1,4 @@
-//! Curated built-in piano repertoire: 5 timeless classics with authentic rhythms,
+//! Curated built-in piano repertoire: 5 public-domain classics with authentic rhythms,
 //! expressive durations, tempos, and left-hand piano accompaniment.
 
 pub struct BuiltinSong {
@@ -33,21 +33,23 @@ pub const SONGS: &[BuiltinSong] = &[
                         C#3+G#3+C#4:4",
     },
     BuiltinSong {
-        title: "圣诞快乐，劳伦斯先生",
-        subtitle: "Ryuichi Sakamoto · F Major · 96 BPM",
-        bpm: 96.0,
-        beats_per_bar: 4,
-        notes: "A4:0.5 G4:0.5 A4:0.5 C5:0.5 G4:0.5 A4:0.5 G4:0.5 F4:0.5 |
-                A4:0.5 G4:0.5 A4:0.5 D5:0.5 C5:0.5 A4:0.5 G4:0.5 F4:0.5 |
-                A4:0.5 G4:0.5 A4:0.5 C5:0.5 G4:0.5 A4:0.5 G4:0.5 F4:0.5 |
-                D4:1 F4:1 G4:2 |
-                C5:1.5 D5:0.5 C5:1 A4:1 | G4:1.5 A4:0.5 G4:1 F4:1 |
-                D5:1.5 E5:0.5 D5:1 C5:1 | A4:2 G4:2 |
-                C5:1.5 D5:0.5 C5:1 A4:1 | G4:1.5 A4:0.5 G4:1 F4:1 |
-                G4:1 A4:1 C5:1 D5:1 | C5:4",
-        accompaniment: "Bb2:2 F3:2 | C3:2 G3:2 | D3:2 A3:2 | D3:2 A3:2 |
-                        Bb2:1 F3:1 Bb3:2 | C3:1 G3:1 C4:2 | D3:1 A3:1 D4:2 | A2:2 E3:2 |
-                        Bb2:1 F3:1 Bb3:2 | C3:1 G3:1 C4:2 | G2:2 C3:2 | F2+C3+F3:4",
+        title: "G 大调小步舞曲",
+        subtitle: "Petzold (attr. J. S. Bach) · G Major · 112 BPM",
+        bpm: 112.0,
+        beats_per_bar: 3,
+        notes: "D5:1 G4:0.5 A4:0.5 B4:0.5 C5:0.5 | D5:1 G4:1 G4:1 |
+                E5:1 C5:0.5 D5:0.5 E5:0.5 F#5:0.5 | G5:1 G4:1 G4:1 |
+                C5:1 D5:0.5 C5:0.5 B4:0.5 A4:0.5 | B4:1 C5:0.5 B4:0.5 A4:0.5 G4:0.5 |
+                F#4:1 G4:0.5 A4:0.5 B4:0.5 G4:0.5 | A4:3 |
+                D5:1 G4:0.5 A4:0.5 B4:0.5 C5:0.5 | D5:1 G4:1 G4:1 |
+                E5:1 C5:0.5 D5:0.5 E5:0.5 F#5:0.5 | G5:1 G4:1 G4:1 |
+                C5:1 D5:0.5 C5:0.5 B4:0.5 A4:0.5 | B4:1 C5:0.5 B4:0.5 A4:0.5 G4:0.5 |
+                A4:1 B4:0.5 A4:0.5 G4:0.5 F#4:0.5 | G4:3",
+        // Left hand follows the Bach-Gesellschaft text (Mutopia, anna-magdalena-04.ly).
+        accompaniment: "G3+B3+D4:2 A3:1 | B3:3 | C4:3 | B3:3 |
+                        A3:3 | G3:3 | D4:1 B3:1 G3:1 | D4:1 D3:0.5 C4:0.5 B3:0.5 A3:0.5 |
+                        B3:2 A3:1 | G3:1 B3:1 G3:1 | C4:3 | B3:1 C4:0.5 B3:0.5 A3:0.5 G3:0.5 |
+                        A3:2 F#3:1 | G3:2 B3:1 | C4:1 D4:1 D3:1 | G3:2 G2:1",
     },
     BuiltinSong {
         title: "卡农",
@@ -118,5 +120,81 @@ mod tests {
             assert!(!mapped.notes.is_empty(), "{}", song.title);
             assert!(mapped.total_ms > 1000.0, "{}", song.title);
         }
+    }
+
+    #[test]
+    fn minuet_in_g_fills_every_three_four_bar_in_both_hands() {
+        let song = SONGS.iter().find(|s| s.title == "G 大调小步舞曲").unwrap();
+        assert_eq!(song.beats_per_bar, 3);
+        for part in [song.notes, song.accompaniment] {
+            let bars: Vec<f32> = part
+                .split('|')
+                .map(|bar| {
+                    bar.split_whitespace()
+                        .map(|tok| tok.rsplit(':').next().unwrap().parse::<f32>().unwrap())
+                        .sum()
+                })
+                .collect();
+            assert_eq!(bars.len(), 16);
+            for (i, beats) in bars.iter().enumerate() {
+                assert!((beats - 3.0).abs() < 1e-6, "bar {} has {beats} beats", i + 1);
+            }
+        }
+    }
+
+    /// Pitches of each bar, durations dropped: `"D4:1 D3:0.5"` -> `"D4 D3"`.
+    fn bar_pitches(part: &str) -> Vec<String> {
+        part.split('|')
+            .map(|bar| {
+                bar.split_whitespace()
+                    .map(|tok| tok.split(':').next().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn minuet_in_g_matches_the_bach_gesellschaft_text_bar_by_bar() {
+        // Mutopia "Menuet in G", BWV Anh. 114 (anna-magdalena-04.ly), first half, grace note omitted.
+        let song = SONGS.iter().find(|s| s.title == "G 大调小步舞曲").unwrap();
+        let right = [
+            "D5 G4 A4 B4 C5",
+            "D5 G4 G4",
+            "E5 C5 D5 E5 F#5",
+            "G5 G4 G4",
+            "C5 D5 C5 B4 A4",
+            "B4 C5 B4 A4 G4",
+            "F#4 G4 A4 B4 G4",
+            "A4",
+            "D5 G4 A4 B4 C5",
+            "D5 G4 G4",
+            "E5 C5 D5 E5 F#5",
+            "G5 G4 G4",
+            "C5 D5 C5 B4 A4",
+            "B4 C5 B4 A4 G4",
+            "A4 B4 A4 G4 F#4",
+            "G4",
+        ];
+        let left = [
+            "G3+B3+D4 A3",
+            "B3",
+            "C4",
+            "B3",
+            "A3",
+            "G3",
+            "D4 B3 G3",
+            "D4 D3 C4 B3 A3",
+            "B3 A3",
+            "G3 B3 G3",
+            "C4",
+            "B3 C4 B3 A3 G3",
+            "A3 F#3",
+            "G3 B3",
+            "C4 D4 D3",
+            "G3 G2",
+        ];
+        assert_eq!(bar_pitches(song.notes), right);
+        assert_eq!(bar_pitches(song.accompaniment), left);
     }
 }
