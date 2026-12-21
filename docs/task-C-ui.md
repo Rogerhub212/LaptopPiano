@@ -6,7 +6,7 @@
 白名单：`ui/src/App.tsx` `ui/src/components/WaterfallStage.tsx` `ui/src/components/PianoDeck.tsx` `ui/src/utils/waterfallRenderer.ts` `ui/src/styles/studio.css` `ui/src/i18n/index.ts` `ui/src/types/music.ts`（只加字段）
 
 1. 按准细光：只有按中目标音（wait 匹配 / follow 命中）才在对应琴键（含 8 键 flow 键）边缘出一道细光，0.2s 淡出，亮度固定。现在 `spawnBeam` / `spawnFlowBeam` 不论对错都会出整列光柱——改成只在命中时出，且样式换成克制的细光（不随 combo 变化）。自由弹（没有目标音）时按键维持现有 `pressed` 样式即可，不出命中光。
-2. 按错：不亮、不出字、无声效。删掉 wait 模式按错时的 `judgePress` / `judgeTry` 提示（i18n 里对应字串一并移除），宽容模式代填照旧但不提示。
+2. 按错：不亮、不出字、不加额外提示音（琴键本身照常发声）。删掉 wait 模式按错时的 `judgePress` / `judgeTry` 提示（i18n 里对应字串一并移除），宽容模式代填照旧但不提示。
 3. 连击：角落安静数字（沿用 `WaterfallStage` 的 metric.combo，降低存在感）；数到 50 的整数倍时轻放大一下（约 1.15 倍、≈300ms 回原样，`prefers-reduced-motion` 时不动）。漏音/按错归零但不提示。
 4. 踏板余晖：踏板踩着时，玩家已松开但仍在延音的音，在瀑布区判定线附近留一道很淡的余晖，随时间缓慢变淡，松踏板后 ~0.4s 淡掉。
 5. 自检：`pnpm --dir ui build`、`node --test ui/tests/*.test.ts`；网页预览模式（`pnpm --dir ui dev`）里用无头 playwright 截图看光效/连击/余晖（截图放 `docs/qa/c1/`，不入库也行）。不跑 Tauri 桌面窗口。
