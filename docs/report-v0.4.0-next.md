@@ -1,7 +1,7 @@
 # LaptopPiano v0.4.0 第二、三段报告（随心弹 + 36 张成就卡）
 
 - 分支：`feat/v0.4.0-next`（基于阶段一 `feat/v0.4.0-core` 7f18311），未 push、未开 PR、未打 tag。
-- 版本号已单独提交为 0.4.0（Cargo×2、Cargo.lock×2、tauri.conf.json、ui/package.json）+ CHANGELOG。
+- 版本号已单独提交为 0.4.0（Cargo×2、Cargo.lock×2、tauri.conf.json、ui/package.json + CHANGELOG；README×2 与 issue 模板另一提交补齐），`python tools/version.py check` 通过。
 - 计划与验收清单：`PLAN-next.md`（§5 清单、§8 第二意见综合、§9 决定）。
 
 ## 做了什么
