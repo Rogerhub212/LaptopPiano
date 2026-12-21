@@ -13,6 +13,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
+import type { RecordsFile, SongRecord } from '../types/records';
 import { backendLayoutMode } from '../constants/keyboard';
 import { listMockSongs, loadMockSong, saveMockProgress } from './mockSongs';
 import { WebPianoAudio } from './webAudio';
@@ -29,6 +30,70 @@ export function isTauriRuntime(): boolean {
 }
 
 const webAudio = new WebPianoAudio();
+const RECORDS_STORAGE_KEY = 'laptoppiano_records_v1';
+let webRecordsNotice: 'backed_up' | 'unreadable' | null = null;
+let webUnreadableReported = false;
+
+function emptyRecordsFile(): RecordsFile {
+  return {
+    schema_version: 1,
+    songs: {},
+    global: {},
+    achievements: {},
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function backupCorruptWebRecords(raw: string): void {
+  const ts = Math.floor(Date.now() / 1000);
+  try {
+    window.localStorage.setItem(`${RECORDS_STORAGE_KEY}_corrupt_${ts}`, raw);
+    window.localStorage.removeItem(RECORDS_STORAGE_KEY);
+    webRecordsNotice = 'backed_up';
+  } catch {
+    if (!webUnreadableReported) {
+      webUnreadableReported = true;
+      webRecordsNotice = 'unreadable';
+    }
+  }
+}
+
+function readWebRecords(): RecordsFile {
+  if (typeof window === 'undefined') return emptyRecordsFile();
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(RECORDS_STORAGE_KEY);
+  } catch {
+    if (!webUnreadableReported) {
+      webUnreadableReported = true;
+      webRecordsNotice = 'unreadable';
+    }
+    return emptyRecordsFile();
+  }
+  if (!raw) return emptyRecordsFile();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !isRecord(parsed.songs)) {
+      backupCorruptWebRecords(raw);
+      return emptyRecordsFile();
+    }
+    return {
+      ...parsed,
+      schema_version: 1,
+      songs: { ...(parsed.songs as Record<string, SongRecord>) },
+      global: isRecord(parsed.global) ? (parsed.global as Record<string, number>) : {},
+      achievements: isRecord(parsed.achievements)
+        ? (parsed.achievements as RecordsFile['achievements'])
+        : {},
+    };
+  } catch {
+    backupCorruptWebRecords(raw);
+    return emptyRecordsFile();
+  }
+}
 
 export const backend = {
   isTauri: isTauriRuntime,
@@ -210,6 +275,40 @@ export const backend = {
     } else {
       saveMockProgress(id, clamped);
     }
+  },
+
+  async getSongRecords(): Promise<Record<string, SongRecord>> {
+    if (isTauriRuntime()) {
+      return await invoke<Record<string, SongRecord>>('get_song_records');
+    }
+    return readWebRecords().songs;
+  },
+
+  async takeRecordsNotice(): Promise<'backed_up' | 'unreadable' | null> {
+    if (isTauriRuntime()) {
+      const notice = await invoke<string | null>('take_records_notice');
+      return notice === 'backed_up' || notice === 'unreadable' ? notice : null;
+    }
+    readWebRecords();
+    const notice = webRecordsNotice;
+    webRecordsNotice = null;
+    return notice;
+  },
+
+  async saveSongRecord(id: string, record: SongRecord): Promise<SongRecord> {
+    if (isTauriRuntime()) {
+      return await invoke<SongRecord>('save_song_record', { id, record });
+    }
+    if (typeof window !== 'undefined') {
+      const records = readWebRecords();
+      records.songs[id] = record;
+      try {
+        window.localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(records));
+      } catch {
+        // Browser preview remains usable when storage is unavailable or full.
+      }
+    }
+    return record;
   },
 
   hasWebVoice(pitch: number): boolean {
