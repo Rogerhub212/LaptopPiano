@@ -98,15 +98,14 @@ function timelineFor(plan: SegmentPlan, result: readonly SegmentRunResult[], tot
   });
 }
 
-function suggestionFor(
-  result: readonly SegmentRunResult[],
-  record: SongRecord,
-  slow: boolean,
-): Suggestion {
-  const candidates = result
-    .filter((segment) => segment.covered && segment.score !== null && segment.score < 85 && !record.segments[segment.index].lit)
-    .sort((left, right) => (left.score as number) - (right.score as number) || left.index - right.index);
-  const weakest = candidates[0];
+function weakestSegment(segments: readonly SegmentRunResult[]): SegmentRunResult | undefined {
+  return [...segments].sort((left, right) => (left.score as number) - (right.score as number) || left.index - right.index)[0];
+}
+
+function suggestionFor(result: readonly SegmentRunResult[], slow: boolean): Suggestion {
+  // PLAN §2.7：先挑覆盖、本局后仍未点亮、段分 < 85 的最低段；没有就挑覆盖且段分 < 85 的最低段。
+  const weakCovered = result.filter((segment) => segment.covered && segment.score !== null && segment.score < 85);
+  const weakest = weakestSegment(weakCovered.filter((segment) => !segment.lit_now)) ?? weakestSegment(weakCovered);
   if (weakest) {
     if (!slow && (weakest.score as number) < 75) return { kind: 'slow_down', segment: weakest.index, speed_pct: 80 };
     return { kind: 'practice_segment', segment: weakest.index };
@@ -122,20 +121,23 @@ function makeMilestones(
   stars: number,
   bestBefore: number | null,
   newlyLit: readonly number[],
+  countsAsPlay: boolean,
 ): Milestone[] {
   const milestones: Milestone[] = [];
   const previousStars = before?.best_stars ?? 0;
   if (stars >= 3 && previousStars < 3) milestones.push({ kind: 'first_three_stars' });
   const wasAllLit = previousSegments.length > 0 && previousSegments.every((segment) => segment.lit);
   const isAllLit = record.segments.length > 0 && record.segments.every((segment) => segment.lit);
-  if (isAllLit && !wasAllLit) milestones.push({ kind: 'all_segments_lit' });
+  // 「首次全段点亮」只看历史 all_lit_at：指纹重置后再全亮不算首次。
+  const everAllLit = (before?.all_lit_at ?? null) !== null;
+  if (isAllLit && !wasAllLit && !everAllLit) milestones.push({ kind: 'all_segments_lit' });
   if (stars >= 1 && previousStars < 1) milestones.push({ kind: 'first_star' });
   if (newlyLit.length > 0) milestones.push({ kind: 'segment_first_lit', segment: Math.min(...newlyLit) });
   if (run.scope === 'full' && bestBefore !== null && record.best_score > bestBefore) {
     milestones.push({ kind: 'best_score_up', from: bestBefore, to: record.best_score });
   }
   if (run.max_combo >= 100 && (before?.best_combo ?? 0) < 100) milestones.push({ kind: 'combo_100' });
-  if (run.scope === 'full' && (before?.play_count ?? 0) === 0) milestones.push({ kind: 'first_play' });
+  if (countsAsPlay && (before?.play_count ?? 0) === 0) milestones.push({ kind: 'first_play' });
   return milestones;
 }
 
@@ -144,15 +146,21 @@ export function applyRun(
   run: RunReport,
   plan: SegmentPlan,
   totalMs: number,
-  now: number,
+  rawNow: number,
 ): ApplyRunResult {
-  const samePlan = before !== null && before.segment_fingerprint === plan.fingerprint;
+  // 后端时间字段是 u64 秒，统一取整。
+  const now = Math.floor(rawNow);
+  const samePlan = before !== null
+    && before.segment_fingerprint === plan.fingerprint
+    && before.segments.length === plan.segments.length;
   const base = before ?? emptySongRecord(plan, now);
   const previousSegments = samePlan ? base.segments : emptySegments(plan);
   const previousRecord = samePlan ? base : { ...base, segments: previousSegments };
   const slow = run.mode === 'wait' || run.min_speed < 1.0;
   const runNodes = groupNodesInPlanRange(run.notes, plan, run.range_start_ms, run.range_end_ms);
   const overallScore = clampScore(scoreNodes(runNodes, run.mode, run.beat_ms) ?? 0);
+  // 范围内一个可计分节点都没有的 full 局不算「弹完一次」：不加 play_count、不进 recent_runs、不给 first_play。
+  const countsAsPlay = run.scope === 'full' && runNodes.length > 0;
   const stars = run.scope === 'full' ? starsFor(overallScore) : 0;
   const previousBest = before !== null && before.play_count > 0 ? before.best_score : null;
   const segmentResults: SegmentRunResult[] = [];
@@ -201,8 +209,8 @@ export function applyRun(
   const bestScore = run.scope === 'full' ? Math.max(previousRecord.best_score, overallScore) : previousRecord.best_score;
   const bestStars = Math.max(previousRecord.best_stars, stars);
   const bestFullSpeedStars = !slow ? Math.max(previousRecord.best_full_speed_stars, stars) : previousRecord.best_full_speed_stars;
-  const playCount = run.scope === 'full' ? previousRecord.play_count + 1 : previousRecord.play_count;
-  const recentRuns: RunSummaryEntry[] = run.scope === 'full'
+  const playCount = countsAsPlay ? previousRecord.play_count + 1 : previousRecord.play_count;
+  const recentRuns: RunSummaryEntry[] = countsAsPlay
     ? [...previousRecord.recent_runs, {
       at: now,
       score: overallScore,
@@ -246,8 +254,8 @@ export function applyRun(
     slow_badge: record.best_stars > record.best_full_speed_stars,
     segments: segmentResults,
     timeline: timelineFor(plan, segmentResults, totalMs),
-    milestones: makeMilestones(before, previousSegments, record, run, stars, bestBefore, newlyLit),
-    suggestion: suggestionFor(segmentResults, record, slow),
+    milestones: makeMilestones(before, previousSegments, record, run, stars, bestBefore, newlyLit, countsAsPlay),
+    suggestion: suggestionFor(segmentResults, slow),
   };
   return { record, outcome };
 }

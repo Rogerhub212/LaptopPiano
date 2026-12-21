@@ -105,10 +105,14 @@ export function cutSegments(input: {
   beat_events?: TimelineBeatEvent[];
 }): SegmentPlan {
   const times = nodeTimes(input.note_times_ms);
-  const totalMs = Number.isFinite(input.total_ms) ? Math.max(0, input.total_ms) : 0;
   if (times.length === 0) {
     return { fingerprint: 'v1:0:0', segments: [] };
   }
+  // 末段要包住最后一个音（含 time_ms == total_ms 和并入末节点、晚于锚点的音），段区间是左闭右开。
+  const sortedTimes = finiteTimes(input.note_times_ms);
+  const lastNoteMs = sortedTimes[sortedTimes.length - 1];
+  const declaredTotalMs = Number.isFinite(input.total_ms) ? Math.max(0, input.total_ms) : 0;
+  const totalMs = Math.max(declaredTotalMs, lastNoteMs + 1);
 
   const count = targetSegmentCount(times.length, totalMs);
   const { downbeats, toleranceMs } = extractBeatGrid(input.beat_events);
