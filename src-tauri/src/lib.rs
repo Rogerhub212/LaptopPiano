@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod piano;
+pub mod records;
 pub mod storage;
 
 use std::path::Path;
@@ -14,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::tiers::PianoTierState;
 use crate::audio::{AudioHandle, AudioSettings, MetronomeAccent, Msg};
+use crate::records::{RecordsStore, SongRecord};
 use crate::storage::{now_secs, LibraryState, Storage, StoredSong};
 
 /// Thread-safe library index and MIDI file manager shared by Tauri commands.
@@ -281,6 +283,7 @@ fn normalize_progress_pct(raw: Option<f64>) -> Option<u8> {
 pub struct AppState {
     pub audio: AudioHandle,
     pub library: LibraryStore,
+    pub records: RecordsStore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -588,6 +591,25 @@ fn save_progress(state: State<'_, AppState>, id: String, progress_pct: Option<f6
     state.library.save_progress_f64(&id, progress_pct)
 }
 
+#[tauri::command]
+fn get_song_records(state: State<'_, AppState>) -> std::collections::HashMap<String, SongRecord> {
+    state.records.all()
+}
+
+#[tauri::command]
+fn save_song_record(
+    state: State<'_, AppState>,
+    id: String,
+    record: SongRecord,
+) -> Result<SongRecord, String> {
+    state.records.save(id, record)
+}
+
+#[tauri::command]
+fn take_records_notice(state: State<'_, AppState>) -> Option<String> {
+    state.records.take_notice()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -597,7 +619,8 @@ pub fn run() {
                 let _ = handle.emit("piano-tiers-changed", state);
             });
             let library = LibraryStore::load_from(Storage::user());
-            app.manage(AppState { audio, library });
+            let records = RecordsStore::user();
+            app.manage(AppState { audio, library, records });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -620,6 +643,9 @@ pub fn run() {
             pick_audio_dialog,
             delete_song,
             save_progress,
+            get_song_records,
+            save_song_record,
+            take_records_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LaptopPiano Tauri application");
