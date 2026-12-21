@@ -480,3 +480,222 @@ fn long_dense_input_stays_fast() {
     assert!(notes.iter().all(|n| n.flow_lane < LANES));
     assert!(elapsed.as_secs() < 20, "too slow: {elapsed:?}");
 }
+
+// ---------------------------------------------------------------- review follow-ups
+
+/// Hand-built lane sequence: one note per group, `step_ms` apart.
+fn with_lanes(lanes: &[u8], step_ms: f64) -> Vec<TimelineNote> {
+    lanes
+        .iter()
+        .enumerate()
+        .map(|(i, &lane)| {
+            let mut n = note(i as f64 * step_ms, step_ms, 60 + i as u8);
+            n.flow_lane = lane;
+            n
+        })
+        .collect()
+}
+
+#[test]
+fn k4_detector_counts_obvious_ping_pong() {
+    // Hands L R L R L L L L L L, 100 ms apart: groups 2, 3 and 4 end a ping-pong -> 3 / 10.
+    let m = metrics(&with_lanes(&[1, 4, 1, 4, 1, 1, 0, 1, 2, 1], 100.0));
+    assert_eq!((m.pingpong, m.groups), (3, 10), "{}", m.row("ping-pong"));
+    assert!((m.k4() - 0.3).abs() < 1e-9);
+
+    // The same L-R-L spread over more than 500 ms is not a ping-pong.
+    let m = metrics(&with_lanes(&[1, 4, 1], 260.0));
+    assert_eq!(m.pingpong, 0, "{}", m.row("slow"));
+
+    // A chord on both hands in the middle breaks the pattern.
+    let mut notes = with_lanes(&[1, 4, 1], 100.0);
+    let mut extra = note(100.0, 100.0, 50);
+    extra.flow_lane = 0;
+    notes.push(extra);
+    assert_eq!(metrics(&notes).pingpong, 0);
+
+    // A naive pitch split of the alternating melody (low -> D, high -> K) ping-pongs on every
+    // group from the third on; Flow6 on the same notes scores 0.
+    let mut naive = alternating_melody();
+    for n in &mut naive {
+        n.flow_lane = if n.sound_pitch >= 72 { 4 } else { 1 };
+    }
+    let m = metrics(&naive);
+    assert_eq!((m.pingpong, m.groups), (16, 18), "{}", m.row("naive"));
+    let mut solved = alternating_melody();
+    assign_flow6_lanes(&mut solved);
+    assert_eq!(metrics(&solved).pingpong, 0);
+}
+
+/// 5000 melody notes (2–4 note chords, fast runs, repeats, leaps) through `map_timeline`.
+fn long_mixed_score() -> crate::Score {
+    use crate::{Note, Score, TempoEvent, TrackInfo};
+    let tpb = 480u64;
+    let mut notes = Vec::new();
+    let mut tick = 0u64;
+    let mut i = 0u32;
+    let push = |notes: &mut Vec<Note>, start: u64, len: u64, pitch: u8, track: usize| {
+        notes.push(Note {
+            start,
+            end: start + len,
+            pitch,
+            track,
+            velocity: 90,
+            channel: 0,
+            program: 0,
+        });
+    };
+    let mut melody = 0usize;
+    while melody < 5000 {
+        let base = 60 + (i * 5 % 17) as u8;
+        match i % 5 {
+            // 2-4 note chord, quarter note.
+            0 => {
+                let size = 2 + (i / 5 % 3) as usize;
+                for k in 0..size {
+                    push(&mut notes, tick, tpb, base + [0, 4, 7, 12][k], 0);
+                }
+                melody += size;
+                tick += tpb;
+            }
+            // Fast run, 16ths (125 ms at 120 BPM).
+            1 => {
+                for k in 0..8u8 {
+                    push(
+                        &mut notes,
+                        tick,
+                        tpb / 4,
+                        base + [0, 2, 4, 5, 7, 5, 4, 2][usize::from(k)],
+                        0,
+                    );
+                    tick += tpb / 4;
+                }
+                melody += 8;
+            }
+            // Repeats: 4 fast + 2 slow.
+            2 => {
+                for _ in 0..4 {
+                    push(&mut notes, tick, tpb / 5, base, 0);
+                    tick += tpb / 5;
+                }
+                for _ in 0..2 {
+                    push(&mut notes, tick, tpb / 2, base, 0);
+                    tick += tpb / 2;
+                }
+                melody += 6;
+            }
+            // Leaps, 8ths.
+            3 => {
+                for k in 0..6u8 {
+                    let p = if k % 2 == 0 { base } else { base + 12 + k };
+                    push(&mut notes, tick, tpb / 2, p, 0);
+                    tick += tpb / 2;
+                }
+                melody += 6;
+            }
+            // Stepwise 8ths.
+            _ => {
+                for k in 0..4u8 {
+                    push(&mut notes, tick, tpb / 2, base + k, 0);
+                    tick += tpb / 2;
+                }
+                melody += 4;
+            }
+        }
+        // Left hand: one bass note per block, on its own track.
+        push(
+            &mut notes,
+            tick.saturating_sub(tpb / 2),
+            tpb / 2,
+            36 + (i % 12) as u8,
+            1,
+        );
+        i += 1;
+    }
+    let count = |t: usize| notes.iter().filter(|n| n.track == t).count();
+    let tracks = vec![
+        TrackInfo {
+            index: 0,
+            name: "Melody".into(),
+            note_count: count(0),
+            program: Some(0),
+            is_drum: false,
+        },
+        TrackInfo {
+            index: 1,
+            name: "Left hand".into(),
+            note_count: count(1),
+            program: Some(0),
+            is_drum: false,
+        },
+    ];
+    Score {
+        notes,
+        tracks,
+        ticks_per_beat: tpb as u32,
+        tempo_map: vec![TempoEvent {
+            tick: 0,
+            us_per_beat: 500_000,
+        }],
+        beats_per_bar: 4,
+        beat_denominator: 4,
+        pedal_events: Vec::new(),
+    }
+}
+
+#[test]
+fn long_song_map_timeline_flow6_timing() {
+    let score = long_mixed_score();
+    let options = |layout| TimelineOptions {
+        layout,
+        tracks: None,
+        keep_original_key: true,
+    };
+    let start = std::time::Instant::now();
+    let six = map_timeline(&score, &options(KeyLayout::Flow6));
+    let flow6 = start.elapsed();
+    let start = std::time::Instant::now();
+    let _ = map_timeline(&score, &options(KeyLayout::Flow8));
+    let flow8 = start.elapsed();
+    let m = metrics(&six.notes);
+    println!(
+        "long_song: melody_notes={} map_timeline Flow6={flow6:?} Flow8={flow8:?} | {}",
+        m.notes,
+        m.row("long_song")
+    );
+    assert!(m.notes >= 5000, "{}", m.row("long_song"));
+    assert_eq!(
+        m.out_of_range + m.chord_conflicts + m.h2_violations,
+        0,
+        "{}",
+        m.row("long_song")
+    );
+    let limit = if cfg!(debug_assertions) { 2.0 } else { 0.3 };
+    assert!(
+        flow6.as_secs_f64() < limit,
+        "map_timeline Flow6 took {flow6:?} (limit {limit}s)"
+    );
+}
+
+#[test]
+fn unbalanceable_long_input_stays_fast() {
+    // 5000 slow repeats of one pitch with 3-note chords every 8th group: H3 keeps one key, so
+    // K6 balance can never be met and every balance pass runs. Bounds the worst case.
+    let mut notes = Vec::new();
+    for i in 0..5000u32 {
+        let t = f64::from(i) * 300.0;
+        if i % 8 == 0 {
+            for (k, p) in [60u8, 64, 67].into_iter().enumerate() {
+                notes.push(note(t + k as f64, 280.0, p));
+            }
+        } else {
+            notes.push(note(t, 280.0, 72));
+        }
+    }
+    let start = std::time::Instant::now();
+    assign_flow6_lanes(&mut notes);
+    let elapsed = start.elapsed();
+    println!("unbalanceable_long_input: {elapsed:?}");
+    let limit = if cfg!(debug_assertions) { 2.0 } else { 0.3 };
+    assert!(elapsed.as_secs_f64() < limit, "took {elapsed:?} (limit {limit}s)");
+}

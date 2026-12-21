@@ -68,6 +68,11 @@ const W_BALANCE_STEP: f64 = 1.0;
 const BALANCE_SHARE: f64 = 0.35;
 /// K6 balance: at most this many Viterbi passes.
 const BALANCE_PASSES: usize = 40;
+/// K6 balance: total work budget in groups x passes; songs longer than
+/// `BALANCE_WORK / BALANCE_PASSES` groups get fewer passes so long imports stay fast.
+const BALANCE_WORK: usize = 40_000;
+/// K6 balance: passes even the longest song gets.
+const BALANCE_MIN_PASSES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hand {
@@ -219,8 +224,54 @@ struct Ctx<'a> {
     cands: Vec<Vec<Candidate>>,
     min_pitch: u8,
     max_pitch: u8,
-    /// Per-note penalty of each key (K6 balance), grown by [`assign_flow6_lanes`].
-    lane_penalty: [f64; LANES as usize],
+}
+
+/// Costs that do not change between balance passes, computed once.
+struct Tables {
+    /// `unary[g][c]` without the balance penalty.
+    unary: Vec<Vec<f64>>,
+    /// `pair[g][a * width(g) + b]`, empty for `g == 0`.
+    pair: Vec<Vec<f64>>,
+    /// `hands[g][c]`.
+    hands: Vec<Vec<Hand>>,
+    /// P1 cost of an x-y-x hand pattern ending at group `g` (0 for `g < 2`).
+    pingpong: Vec<f64>,
+}
+
+impl Tables {
+    fn new(ctx: &Ctx) -> Self {
+        let n = ctx.groups.len();
+        let unary = (0..n)
+            .map(|g| (0..ctx.cands[g].len()).map(|c| ctx.unary(g, c)).collect())
+            .collect();
+        let pair = (0..n)
+            .map(|g| {
+                if g == 0 {
+                    return Vec::new();
+                }
+                let (wa, wb) = (ctx.cands[g - 1].len(), ctx.cands[g].len());
+                (0..wa * wb).map(|i| ctx.pair(g, i / wb, i % wb)).collect()
+            })
+            .collect();
+        let hands = ctx.cands.iter().map(|cs| cs.iter().map(|c| c.hand).collect()).collect();
+        let pingpong = (0..n).map(|g| if g < 2 { 0.0 } else { ctx.pingpong_cost(g) }).collect();
+        Tables {
+            unary,
+            pair,
+            hands,
+            pingpong,
+        }
+    }
+
+    /// P1: hands `x -> y -> z` over groups `g - 2, g - 1, g`.
+    fn triple(&self, g: usize, x: usize, y: usize, z: usize) -> f64 {
+        let (hx, hy, hz) = (self.hands[g - 2][x], self.hands[g - 1][y], self.hands[g][z]);
+        if hx == Hand::Both || hy == Hand::Both || hx == hy || hx != hz {
+            0.0
+        } else {
+            self.pingpong[g]
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -239,7 +290,6 @@ impl Ctx<'_> {
         };
         let mut cost = shape_cost(cand);
         for &lane in &cand.lanes {
-            cost += self.lane_penalty[usize::from(lane)];
             if lane == 0 || lane == LANES - 1 {
                 cost += W_EDGE;
                 if dt < RING_MS {
@@ -328,14 +378,8 @@ impl Ctx<'_> {
         cost
     }
 
-    /// P1: cost of hands `x -> y -> z` over groups `g - 2, g - 1, g`.
-    fn triple(&self, g: usize, x: usize, y: usize, z: usize) -> f64 {
-        let hx = self.cands[g - 2][x].hand;
-        let hy = self.cands[g - 1][y].hand;
-        let hz = self.cands[g][z].hand;
-        if hx == Hand::Both || hy == Hand::Both || hz == Hand::Both || hx == hy || hy == hz || hx != hz {
-            return 0.0;
-        }
+    /// P1: cost of a left-right-left / right-left-right ending at group `g`.
+    fn pingpong_cost(&self, g: usize) -> f64 {
         let mut cost = 0.0;
         if self.groups[g].time - self.groups[g - 2].time <= PINGPONG_MS {
             cost += W_PINGPONG;
@@ -356,20 +400,22 @@ pub(crate) fn assign_flow6_lanes(notes: &mut [TimelineNote]) {
     let all = groups.iter().flat_map(|g| g.pitches.iter().copied());
     let min_pitch = all.clone().min().unwrap_or(60);
     let max_pitch = all.max().unwrap_or(72);
-    let mut ctx = Ctx {
+    let ctx = Ctx {
         cands: groups.iter().map(|g| candidates(g.pitches.len())).collect(),
         groups: &groups,
         min_pitch,
         max_pitch,
-        lane_penalty: [0.0; LANES as usize],
     };
+    let tables = Tables::new(&ctx);
+    let mut lane_penalty = [0.0; LANES as usize];
 
     // K6: re-run with a growing penalty on over-used keys until no key (and not S + L together)
     // holds more than BALANCE_SHARE of the notes; keep the most balanced pass.
     let total = groups.iter().map(|g| g.notes.len()).sum::<usize>() as f64;
     let mut best: Option<(f64, Vec<usize>)> = None;
-    for _ in 0..BALANCE_PASSES {
-        let path = viterbi(&ctx);
+    let passes = (BALANCE_WORK / groups.len()).clamp(BALANCE_MIN_PASSES, BALANCE_PASSES);
+    for _ in 0..passes {
+        let path = viterbi(&ctx, &tables, &lane_penalty);
         let mut counts = [0usize; LANES as usize];
         for (g, &c) in path.iter().enumerate() {
             for &lane in &ctx.cands[g][c].lanes {
@@ -388,12 +434,12 @@ pub(crate) fn assign_flow6_lanes(notes: &mut [TimelineNote]) {
         }
         for (lane, &n) in counts.iter().enumerate() {
             if share(n) > BALANCE_SHARE {
-                ctx.lane_penalty[lane] += W_BALANCE_STEP;
+                lane_penalty[lane] += W_BALANCE_STEP;
             }
         }
         if edges > BALANCE_SHARE {
-            ctx.lane_penalty[0] += W_BALANCE_STEP;
-            ctx.lane_penalty[usize::from(LANES - 1)] += W_BALANCE_STEP;
+            lane_penalty[0] += W_BALANCE_STEP;
+            lane_penalty[usize::from(LANES - 1)] += W_BALANCE_STEP;
         }
     }
     let path = best.map(|(_, p)| p).unwrap_or_default();
@@ -406,34 +452,43 @@ pub(crate) fn assign_flow6_lanes(notes: &mut [TimelineNote]) {
 
 /// Second-order Viterbi: state = (candidate of previous group, candidate of current group).
 /// Ties keep the lowest index, so the result is deterministic.
-fn viterbi(ctx: &Ctx) -> Vec<usize> {
+fn viterbi(ctx: &Ctx, t: &Tables, lane_penalty: &[f64; LANES as usize]) -> Vec<usize> {
     let n = ctx.groups.len();
-    let first: Vec<f64> = (0..ctx.cands[0].len()).map(|c| ctx.unary(0, c)).collect();
+    let unary = |g: usize| -> Vec<f64> {
+        ctx.cands[g]
+            .iter()
+            .zip(&t.unary[g])
+            .map(|(c, &u)| u + c.lanes.iter().map(|&l| lane_penalty[usize::from(l)]).sum::<f64>())
+            .collect()
+    };
+    let first = unary(0);
     if n == 1 {
         return vec![argmin(&first)];
     }
-    // cost[a][b] for groups (g - 1, g); back[g][a][b] = best candidate of group g - 2.
+    // cost[a * width(g) + b] for groups (g - 1, g); back[g][same index] = best candidate of g - 2.
     let width = |g: usize| ctx.cands[g].len();
-    let mut cost: Vec<Vec<f64>> = (0..width(0))
-        .map(|a| {
-            (0..width(1))
-                .map(|b| first[a] + ctx.unary(1, b) + ctx.pair(1, a, b))
-                .collect()
+    let second = unary(1);
+    let mut cost: Vec<f64> = (0..width(0) * width(1))
+        .map(|i| {
+            let (a, b) = (i / width(1), i % width(1));
+            first[a] + second[b] + t.pair[1][i]
         })
         .collect();
-    let mut back: Vec<Vec<Vec<usize>>> = vec![Vec::new(), Vec::new()];
+    let mut back: Vec<Vec<u8>> = vec![Vec::new(), Vec::new()];
     for g in 2..n {
-        let unary: Vec<f64> = (0..width(g)).map(|c| ctx.unary(g, c)).collect();
-        let mut next = vec![vec![f64::INFINITY; width(g)]; width(g - 1)];
-        let mut ptr = vec![vec![0usize; width(g)]; width(g - 1)];
-        for y in 0..width(g - 1) {
-            for z in 0..width(g) {
-                let local = unary[z] + ctx.pair(g, y, z);
-                for (x, row) in cost.iter().enumerate() {
-                    let total = row[y] + ctx.triple(g, x, y, z) + local;
-                    if total < next[y][z] {
-                        next[y][z] = total;
-                        ptr[y][z] = x;
+        let unary = unary(g);
+        let (wx, wy, wz) = (width(g - 2), width(g - 1), width(g));
+        let mut next = vec![f64::INFINITY; wy * wz];
+        let mut ptr = vec![0u8; wy * wz];
+        for y in 0..wy {
+            for (z, &u) in unary.iter().enumerate() {
+                let at = y * wz + z;
+                let local = u + t.pair[g][at];
+                for x in 0..wx {
+                    let total = cost[x * wy + y] + t.triple(g, x, y, z) + local;
+                    if total < next[at] {
+                        next[at] = total;
+                        ptr[at] = x as u8;
                     }
                 }
             }
@@ -441,19 +496,18 @@ fn viterbi(ctx: &Ctx) -> Vec<usize> {
         cost = next;
         back.push(ptr);
     }
-    let (mut best_y, mut best_z, mut best) = (0, 0, f64::INFINITY);
-    for (y, row) in cost.iter().enumerate() {
-        for (z, &v) in row.iter().enumerate() {
-            if v < best {
-                (best_y, best_z, best) = (y, z, v);
-            }
+    let wz = width(n - 1);
+    let mut best = 0;
+    for (i, &v) in cost.iter().enumerate() {
+        if v < cost[best] {
+            best = i;
         }
     }
     let mut path = vec![0; n];
-    path[n - 1] = best_z;
-    path[n - 2] = best_y;
+    path[n - 1] = best % wz;
+    path[n - 2] = best / wz;
     for g in (2..n).rev() {
-        path[g - 2] = back[g][path[g - 1]][path[g]];
+        path[g - 2] = usize::from(back[g][path[g - 1] * width(g) + path[g]]);
     }
     path
 }
