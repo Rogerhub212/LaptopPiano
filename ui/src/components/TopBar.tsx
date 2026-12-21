@@ -36,6 +36,8 @@ interface TopBarProps {
   freestyle: FreestyleBarProps;
   locale: Locale;
   onToggleLocale: () => void;
+  /** Opens the achievement card album (both modes). */
+  onOpenAlbum: () => void;
   mode: PlayMode;
   onModeChange: (mode: PlayMode) => void;
   autoAccomp: boolean;
@@ -78,6 +80,7 @@ const MODE_IDS: PlayMode[] = ['wait', 'follow', 'demo'];
 export const TopBar: React.FC<TopBarProps> = ({
   locale,
   onToggleLocale,
+  onOpenAlbum,
   mode,
   onModeChange,
   autoAccomp,
@@ -541,6 +544,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </>
       )}
+
+      <button
+        type="button"
+        className="ctrl-btn album-btn"
+        title={STRINGS[locale].cards.albumTitle}
+        aria-label={STRINGS[locale].cards.albumTitle}
+        onClick={onOpenAlbum}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <rect x="5" y="3" width="12" height="17" rx="1.6" />
+          <path d="M19 6.5v13a1.5 1.5 0 0 1-1.5 1.5H8" />
+        </svg>
+        <span className="album-btn-label">{STRINGS[locale].cards.albumOpen}</span>
+      </button>
 
       <button
         type="button"

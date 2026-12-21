@@ -11,6 +11,8 @@ interface PedalFooterProps {
   onPedalChange: (down: boolean) => void;
   layout: LayoutMode;
   audioStatus: string;
+  /** 随心弹: no waterfall, so the practice hint about its gold ribbon is hidden. */
+  freestyle?: boolean;
 }
 
 export const PedalFooter: React.FC<PedalFooterProps> = ({
@@ -21,6 +23,7 @@ export const PedalFooter: React.FC<PedalFooterProps> = ({
   onPedalChange,
   layout,
   audioStatus,
+  freestyle = false,
 }) => {
   const t = STRINGS[locale];
   const layoutLabel = t.footerLayout[layout];
@@ -42,7 +45,7 @@ export const PedalFooter: React.FC<PedalFooterProps> = ({
 
   return (
     <footer className="pedal-footer">
-      <span className="footer-hint">{t.footerLeftHint}</span>
+      <span className="footer-hint">{freestyle ? '' : t.footerLeftHint}</span>
 
       <button
         type="button"
