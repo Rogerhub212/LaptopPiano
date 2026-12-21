@@ -143,3 +143,17 @@ test('prefers bar downbeats when gaps are within 10% of max gap, without overrid
   });
   assert.equal(phraseRestPreserved.segments[1].start_ms, 4_500);
 });
+
+test('rework: last segment end_ms covers notes at or after total_ms', () => {
+  const atTotal = cutSegments({ note_times_ms: [0, 1_000, 2_000, 3_000, 4_000], total_ms: 4_000 });
+  const last = atTotal.segments[atTotal.segments.length - 1];
+  assert.equal(last.end_ms, 4_001);
+  assert.ok(4_000 >= last.start_ms && 4_000 < last.end_ms);
+
+  // 并入末节点但晚于锚点的音也要落进末段。
+  const chordTail = cutSegments({ note_times_ms: [0, 1_000, 2_000, 3_000, 3_950, 4_000], total_ms: 3_950 });
+  assert.equal(chordTail.segments[chordTail.segments.length - 1].end_ms, 4_001);
+
+  const normal = cutSegments({ note_times_ms: [0, 1_000, 2_000, 3_000], total_ms: 10_000 });
+  assert.equal(normal.segments[normal.segments.length - 1].end_ms, 10_000);
+});
