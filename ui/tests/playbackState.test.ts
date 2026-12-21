@@ -513,3 +513,24 @@ test('pausing a sounding demo restores only the remaining long voices on each re
     assert.deepEqual(resumePlayback(state, effects).map(n => n.id), [1, 2]);
   }
 });
+
+test('seek and restart clear the follow-mode missed flag so a replay is judged fresh', () => {
+  const early = makeNote(1, 1.0, 0.5, 'melody');
+  const late = makeNote(2, 5.0, 0.5, 'melody');
+  early.missed = true;
+  late.missed = true;
+  const { state, effects } = createFixture({ mode: 'follow', playing: true, notes: [early, late] });
+
+  state.time = 6;
+  seekPlayback(state, 2, effects);
+  assert.equal(early.missed, false);
+  assert.equal(late.missed, false);
+  assert.equal(late.hit, false);
+
+  early.missed = true;
+  late.missed = true;
+  restartPlayback(state, true, effects);
+  assert.equal(early.missed, false);
+  assert.equal(late.missed, false);
+  assert.equal(early.hit, false);
+});
