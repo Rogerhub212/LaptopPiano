@@ -2149,3 +2149,8 @@ button.result-suggestion:hover { border-color: var(--gold); }
 @media (max-width: 1599px) {
   .album-btn .album-btn-label { display: none; }
 }
+/* Practice mode carries the most top-bar controls (v0.4.0 added the app switch and album):
+   below 1500px the icon buttons drop their text and keep it in title/aria-label. */
+@media (max-width: 1499px) {
+  .topbar .tb-label { display: none; }
+}
