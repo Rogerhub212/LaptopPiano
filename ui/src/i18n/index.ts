@@ -1,4 +1,5 @@
 import type { PianoTierId } from '../types/music';
+import type { Milestone, Suggestion } from '../types/records';
 
 export type Locale = 'zh' | 'en';
 
@@ -25,6 +26,38 @@ export function saveLocale(locale: Locale): void {
   } catch {
     // Ignore storage access errors
   }
+}
+
+/** Result page (v0.4.0, docs/copy-v0.4.0.md). Part numbers are 1-based for display. */
+export interface ResultStrings {
+  playAgain: string;
+  practicePart: (n: number) => string;
+  fullTempoAgain: string;
+  details: string;
+  hide: string;
+  close: string;
+  slowBadge: string;
+  partsLit: (lit: number, total: number) => string;
+  partTag: (n: number) => string;
+  partLabel: (n: number, lit: boolean) => string;
+  bestUp: (a: number, b: number) => string;
+  best: (b: number) => string;
+  partBestUp: (a: number, b: number) => string;
+  partBest: (b: number) => string;
+  starsAria: (n: number) => string;
+  milestone: (m: Milestone) => string;
+  /** Rotated by play_count % 3 when there is no milestone. */
+  fallback: [string, string, string];
+  /** Segment run ended; variant rotates by attempts % 2. */
+  partLitLine: (n: number, variant: number) => string;
+  partNotLitLine: (n: number, variant: number) => string;
+  starsLabel: string;
+  bestLabel: string;
+  longestRunLabel: string;
+  timelineHint: string;
+  timelineCell: (time: string) => string;
+  tones: { stable: string; improved: string; unsteady: string };
+  suggestion: (s: Suggestion, variant: number) => string;
 }
 
 export interface Strings {
@@ -205,8 +238,6 @@ export interface Strings {
   loadingLibrary: string;
   comboUnit: string;
   bpmUnit: string;
-  judgeTry: (keyLabel: string) => string;
-  judgePress: (keyLabel: string) => string;
   judgeHoldShort: string;
   judgeHoldPerfect: string;
   holdTag: string;
@@ -229,6 +260,9 @@ export interface Strings {
   toastAudioDesktopOnly: string;
   toastFilePickerFailed: (msg: string) => string;
   toastAudioPickerFailed: (msg: string) => string;
+  toastRecordsSaveFailed: string;
+  toastRecordsReset: string;
+  result: ResultStrings;
 }
 
 export const STRINGS: Record<Locale, Strings> = {
@@ -406,8 +440,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: '正在加载曲库...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `应按 ${keyLabel}`,
-    judgePress: (keyLabel) => `请按 ${keyLabel}`,
     judgeHoldShort: '松早了 · 需长按',
     judgeHoldPerfect: '长按完美',
     holdTag: '长按',
@@ -430,6 +462,76 @@ export const STRINGS: Record<Locale, Strings> = {
     toastAudioDesktopOnly: '音频 AI 扒谱需要在桌面客户端（Tauri）中运行',
     toastFilePickerFailed: (msg) => `打开文件选择器失败：${msg}`,
     toastAudioPickerFailed: (msg) => `打开音频选择器失败：${msg}`,
+    toastRecordsSaveFailed: '这次记录暂时没存上，不影响继续练，下次弹完会再试。',
+    toastRecordsReset: '旧的练习记录文件读不出来了，已自动帮你备份好，现在从新文件继续记。',
+    result: {
+      playAgain: '再弹一次',
+      practicePart: (n) => `只练第 ${n} 段`,
+      fullTempoAgain: '原速再弹',
+      details: '看细节',
+      hide: '收起',
+      close: '关闭',
+      slowBadge: '慢速通过',
+      partsLit: (lit, total) => `${total} 段亮了 ${lit} 段`,
+      partTag: (n) => `第 ${n} 段`,
+      partLabel: (n, lit) => `第 ${n} 段${lit ? '，已点亮' : ''}，点一下单练`,
+      bestUp: (a, b) => `最高 ${a} → ${b}`,
+      best: (b) => `最高 ${b}`,
+      partBestUp: (a, b) => `本段最高 ${a} → ${b}`,
+      partBest: (b) => `本段最高 ${b}`,
+      starsAria: (n) => `${n} 颗星`,
+      milestone: (m) => {
+        switch (m.kind) {
+          case 'first_three_stars':
+            return '第一次拿到三星，这首弹得很稳了。';
+          case 'all_segments_lit':
+            return '整首每一段都点亮了。';
+          case 'first_star':
+            return '这首拿到第一颗星了。';
+          case 'segment_first_lit':
+            return `第 ${m.segment + 1} 段第一次点亮了。`;
+          case 'best_score_up':
+            return `新高了，${m.from} → ${m.to}。`;
+          case 'combo_100':
+            return '第一次顺顺当当连上 100 个音。';
+          case 'first_play':
+            return '第一次把这首完整弹下来了。';
+        }
+      },
+      fallback: [
+        '又完整走了一遍，手感会慢慢熟起来的。',
+        '安静弹完一遍，本身就是练习。',
+        '这一遍落下来了，歇会儿或者再来都行。',
+      ],
+      partLitLine: (n, v) =>
+        v % 2 === 0 ? `第 ${n} 段亮了，这段已经顺手了。` : '这段点亮了，可以接回整首试试。',
+      partNotLitLine: (n, v) =>
+        v % 2 === 0 ? `第 ${n} 段再顺两遍，会越来越稳。` : '指法在慢慢熟，不急，放慢一点也能练。',
+      starsLabel: '星级',
+      bestLabel: '最高分',
+      longestRunLabel: '最长连击',
+      timelineHint: '点任意位置从那里开始练',
+      timelineCell: (time) => `从 ${time} 开始练`,
+      tones: { stable: '弹得稳', improved: '这次进步', unsteady: '还没稳' },
+      suggestion: (sg, v) => {
+        switch (sg.kind) {
+          case 'slow_down':
+            return v % 2 === 0
+              ? `把速度调到 ${sg.speed_pct}%，单独顺顺第 ${sg.segment + 1} 段。`
+              : `第 ${sg.segment + 1} 段有点赶，${sg.speed_pct}% 速度慢练两遍会轻松些。`;
+          case 'practice_segment':
+            return v % 2 === 0
+              ? `可以先单独练练第 ${sg.segment + 1} 段。`
+              : `第 ${sg.segment + 1} 段再拆出来过两遍，整首会顺很多。`;
+          case 'try_full_speed':
+            return v % 2 === 0 ? '每一段都亮了，可以试试原速弹一遍。' : '慢速已经很稳了，原速应该能接住。';
+          case 'keep_going':
+            return v % 2 === 0
+              ? '整体已经很稳了，按自己的节奏弹就好。'
+              : '这首已经很熟了，想多弹几遍或换一首都好。';
+        }
+      },
+    },
   },
 
   en: {
@@ -607,8 +709,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: 'Loading library...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `Try ${keyLabel}`,
-    judgePress: (keyLabel) => `Press ${keyLabel}`,
     judgeHoldShort: 'HELD TOO SHORT',
     judgeHoldPerfect: 'HOLD PERFECT',
     holdTag: 'HOLD',
@@ -631,6 +731,82 @@ export const STRINGS: Record<Locale, Strings> = {
     toastAudioDesktopOnly: 'AI audio transcription requires the desktop app (Tauri)',
     toastFilePickerFailed: (msg) => `Failed to open file picker: ${msg}`,
     toastAudioPickerFailed: (msg) => `Failed to open audio picker: ${msg}`,
+    toastRecordsSaveFailed: "Couldn't save this run just now. You can keep playing—we'll try saving next time.",
+    toastRecordsReset: "Your old practice log couldn't be read, so we backed it up and started a fresh one.",
+    result: {
+      playAgain: 'Play again',
+      practicePart: (n) => `Practice part ${n}`,
+      fullTempoAgain: 'Try full tempo',
+      details: 'Details',
+      hide: 'Hide',
+      close: 'Close',
+      slowBadge: 'Slow tempo',
+      partsLit: (lit, total) => `${lit} of ${total} ${total === 1 ? 'part' : 'parts'} lit`,
+      partTag: (n) => `Part ${n}`,
+      partLabel: (n, lit) => `Part ${n}${lit ? ', lit' : ''}. Click to practice`,
+      bestUp: (a, b) => `Best ${a} → ${b}`,
+      best: (b) => `Best ${b}`,
+      partBestUp: (a, b) => `Part best ${a} → ${b}`,
+      partBest: (b) => `Part best ${b}`,
+      starsAria: (n) => (n === 1 ? '1 star' : `${n} stars`),
+      milestone: (m) => {
+        switch (m.kind) {
+          case 'first_three_stars':
+            return 'First three-star run. That sounded steady.';
+          case 'all_segments_lit':
+            return 'Every part is lit now.';
+          case 'first_star':
+            return 'First star on this piece.';
+          case 'segment_first_lit':
+            return `Part ${m.segment + 1} lit up for the first time.`;
+          case 'best_score_up':
+            return `New best: ${m.from} → ${m.to}.`;
+          case 'combo_100':
+            return 'First time flowing through 100 notes in a row.';
+          case 'first_play':
+            return 'First full run of this piece.';
+        }
+      },
+      fallback: [
+        'Another full run. Your hands are getting used to it.',
+        'Playing it through calmly is practice in itself.',
+        "That run is done. Take a breath, or play when you're ready.",
+      ],
+      partLitLine: (n, v) =>
+        v % 2 === 0
+          ? `Part ${n} is lit. It's sitting nicely under your fingers.`
+          : 'This part is lit. Try bringing it back into the full piece.',
+      partNotLitLine: (n, v) =>
+        v % 2 === 0
+          ? `A couple more runs on part ${n} will make it feel steadier.`
+          : 'The fingering is settling in. Slowing down helps too.',
+      starsLabel: 'Stars',
+      bestLabel: 'Best',
+      longestRunLabel: 'Longest streak',
+      timelineHint: 'Click anywhere to start practicing from there',
+      timelineCell: (time) => `Practice from ${time}`,
+      tones: { stable: 'Steady', improved: 'Improved', unsteady: 'Getting there' },
+      suggestion: (sg, v) => {
+        switch (sg.kind) {
+          case 'slow_down':
+            return v % 2 === 0
+              ? `Try part ${sg.segment + 1} on its own at ${sg.speed_pct}% speed.`
+              : `Part ${sg.segment + 1} feels a bit rushed—${sg.speed_pct}% speed makes it easier to settle in.`;
+          case 'practice_segment':
+            return v % 2 === 0
+              ? `You could spend a minute on part ${sg.segment + 1} alone.`
+              : `A few solo runs on part ${sg.segment + 1} will smooth out the whole piece.`;
+          case 'try_full_speed':
+            return v % 2 === 0
+              ? 'Every part is lit—try a run at full tempo.'
+              : 'Steady at this pace. Full tempo is within reach.';
+          case 'keep_going':
+            return v % 2 === 0
+              ? 'Already steady throughout. Just play at your own pace.'
+              : "You've got this one down comfortably. Stay with it, or switch pieces whenever you like.";
+        }
+      },
+    },
   },
 };
 

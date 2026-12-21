@@ -86,6 +86,8 @@ export interface RuntimeNote extends TimelineNote {
   isHold: boolean;
   hit: boolean;
   autoPlayed: boolean;
+  /** Follow mode: slid past its window unplayed and was counted as missed once. */
+  missed?: boolean;
   holdState?: 'idle' | 'holding' | 'completed' | 'short';
   holdProgress?: number;
 }
@@ -139,4 +141,8 @@ export interface BeamEffect {
   w: number;
   color: string;
   life: number;
+  /** `hit` (default): thin edge light on a correct press. `afterglow`: pedal-sustained release. */
+  kind?: 'hit' | 'afterglow';
+  /** Afterglow owner (`p<pitch>` / `l<lane>`), so pressing the key again clears it. */
+  key?: string;
 }
