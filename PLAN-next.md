@@ -202,6 +202,7 @@ QA 用网页预览（`pnpm --dir ui dev` + 无头 playwright）走 FS/C/E/R；�
 
 ## 7. 进度
 - L 契约：834fc47 / 后续提交（types、Rust first_score、applyRun 零失误限原速 + first_score）
+- F1/K1/B2 派 codex-impl（低推理档）：代码压成一行、测试很薄。F1 被 Lead 与 claude-review 各打回 1 次、K1 被 Lead 打回后测试仍缺 → 按「第 2 次打回就停」改派 claude-dev 修正与补测，审查换 codex-review。教训：纯逻辑任务单要写死「测试清单 + 多行格式」，并由 Lead 先看测试行数再送审。
 
 ## 8. 双盲合成记录（gemini-advisor 只拿到 Roger 原话 + 方案正本，没看 Lead 草稿）
 
