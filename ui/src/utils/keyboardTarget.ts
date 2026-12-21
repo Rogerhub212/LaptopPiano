@@ -36,3 +36,11 @@ export function isSelectTypeahead(
     !e.altKey
   );
 }
+
+/**
+ * Keys that pick a song from the sidebar list. Space is left out on purpose: it is the sustain
+ * pedal, and a song item keeps focus after a click, so Space there would reload the song.
+ */
+export function isSongActivateKey(key: string): boolean {
+  return key === 'Enter';
+}

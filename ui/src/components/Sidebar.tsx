@@ -9,6 +9,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
+import { isSongActivateKey } from '../utils/keyboardTarget';
 import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
 import { PianoTierPicker } from './PianoTierPicker';
@@ -138,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`song-item${s.id === activeSongId ? ' active' : ''}`}
                 onClick={() => onSelectSong(s)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (isSongActivateKey(e.key)) {
                     e.preventDefault();
                     onSelectSong(s);
                   }
@@ -173,7 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`song-item${s.id === activeSongId ? ' active' : ''}`}
                 onClick={() => onSelectSong(s)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (isSongActivateKey(e.key)) {
                     e.preventDefault();
                     onSelectSong(s);
                   }

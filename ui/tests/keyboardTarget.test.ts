@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isSelectTypeahead, isTextEntryTarget } from '../src/utils/keyboardTarget.ts';
+import { isSelectTypeahead, isSongActivateKey, isTextEntryTarget } from '../src/utils/keyboardTarget.ts';
 
 const target = (props: object) => props as unknown as EventTarget;
 
@@ -41,5 +41,12 @@ describe('keyboard target', () => {
     assert.equal(press('SELECT', 'a', true), false);
     assert.equal(press('INPUT', 'a'), false);
     assert.equal(press('INPUT', 'ArrowRight'), false);
+  });
+
+  it('picks a sidebar song with Enter only, so Space stays the sustain pedal', () => {
+    assert.equal(isSongActivateKey('Enter'), true);
+    assert.equal(isSongActivateKey(' '), false);
+    assert.equal(isSongActivateKey('Spacebar'), false);
+    assert.equal(isSongActivateKey('a'), false);
   });
 });
