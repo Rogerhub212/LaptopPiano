@@ -232,10 +232,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             className={`ctrl-btn${autoAccomp ? ' active' : ''}`}
             title={t.autoAccompTitle}
+            aria-label={t.autoAccomp}
             onClick={onToggleAutoAccomp}
           >
             <AccompIcon />
-            <span>{t.autoAccomp}</span>
+            <span className="tb-label">{t.autoAccomp}</span>
           </button>
 
           <button
@@ -256,10 +257,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             className={`ctrl-btn${metronome ? ' active' : ''}`}
             title={t.metronome}
+            aria-label={t.metronome}
             onClick={onToggleMetronome}
           >
             <MetronomeIcon />
-            <span>{t.metronome}</span>
+            <span className="tb-label">{t.metronome}</span>
           </button>
 
           <div className="popover-anchor">
@@ -267,10 +269,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               ref={btnRef}
               type="button"
               className={`ctrl-btn${settingsOpen ? ' active' : ''}`}
+              title={t.studioSettings}
+              aria-label={t.studioSettings}
+              aria-expanded={settingsOpen}
               onClick={() => setSettingsOpen((prev) => !prev)}
             >
               <SlidersIcon />
-              <span>{t.studioSettings}</span>
+              <span className="tb-label">{t.studioSettings}</span>
             </button>
 
             {settingsOpen && (
