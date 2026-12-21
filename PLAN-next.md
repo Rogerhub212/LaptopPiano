@@ -203,6 +203,10 @@ QA 用网页预览（`pnpm --dir ui dev` + 无头 playwright）走 FS/C/E/R；�
 ## 7. 进度
 - L 契约：834fc47 / 后续提交（types、Rust first_score、applyRun 零失误限原速 + first_score）
 - F1/K1/B2 派 codex-impl（低推理档）：代码压成一行、测试很薄。F1 被 Lead 与 claude-review 各打回 1 次、K1 被 Lead 打回后测试仍缺 → 按「第 2 次打回就停」改派 claude-dev 修正与补测，审查换 codex-review。教训：纯逻辑任务单要写死「测试清单 + 多行格式」，并由 Lead 先看测试行数再送审。
+- B2：codex-impl 第 2 轮改坏 lib.rs 编码后自行回退 → 改派 claude-dev 重做，codex-review 通过（2636adf）。
+- U1（4420aa6）、U2（a1cbaff）claude-dev 完成，codex-review 通过；顶栏 1280 宽溢出回归另修并加 tools/check-topbar.mjs（938e08b）。
+- codex-qa 两轮：E9 删除确认 3 秒失效 → 修复 + tools/e2e-next.mjs 27 项；R6 曲名中英并列为原有设计。
+- 版本 0.4.0 单独提交 3145ca6；最终合并 ebff79c，全套验证通过。报告：docs/report-v0.4.0-next.md。
 
 ## 8. 双盲合成记录（gemini-advisor 只拿到 Roger 原话 + 方案正本，没看 Lead 草稿）
 
