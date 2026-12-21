@@ -205,8 +205,6 @@ export interface Strings {
   loadingLibrary: string;
   comboUnit: string;
   bpmUnit: string;
-  judgeTry: (keyLabel: string) => string;
-  judgePress: (keyLabel: string) => string;
   judgeHoldShort: string;
   judgeHoldPerfect: string;
   holdTag: string;
@@ -406,8 +404,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: '正在加载曲库...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `应按 ${keyLabel}`,
-    judgePress: (keyLabel) => `请按 ${keyLabel}`,
     judgeHoldShort: '松早了 · 需长按',
     judgeHoldPerfect: '长按完美',
     holdTag: '长按',
@@ -607,8 +603,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: 'Loading library...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `Try ${keyLabel}`,
-    judgePress: (keyLabel) => `Press ${keyLabel}`,
     judgeHoldShort: 'HELD TOO SHORT',
     judgeHoldPerfect: 'HOLD PERFECT',
     holdTag: 'HOLD',

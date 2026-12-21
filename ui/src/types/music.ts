@@ -139,4 +139,8 @@ export interface BeamEffect {
   w: number;
   color: string;
   life: number;
+  /** `hit` (default): thin edge light on a correct press. `afterglow`: pedal-sustained release. */
+  kind?: 'hit' | 'afterglow';
+  /** Afterglow owner (`p<pitch>` / `l<lane>`), so pressing the key again clears it. */
+  key?: string;
 }

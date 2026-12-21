@@ -9,13 +9,11 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { WaterfallStage } from './components/WaterfallStage';
 import {
-  FLOW_KEYS,
   KEY_TO_BLACK,
   KEY_TO_WHITE,
   PREROLL_SEC,
   clusterPitchForKey,
   effectivePitch,
-  keyLabelForPitch,
   flowFreePitch,
 } from './constants/keyboard';
 import {
@@ -77,6 +75,8 @@ const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
 const FLOW_KEYS_STORAGE = 'laptoppiano_flow_keys';
 const DEFAULT_FLOW_KEYS = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
 const HOLD_MIN_DUR_SEC = 0.55;
+/** Past this, an unplayed note can no longer be hit (follow windows are 0.30 / 0.34 s). */
+const MISS_AFTER_SEC = 0.34;
 
 function loadFlowKeys(): string[] {
   try {
@@ -327,18 +327,50 @@ export const App: React.FC = () => {
     harmonyRef.current?.releaseAll();
   }, []);
 
-  const spawnBeam = useCallback((pitch: number) => {
+  /** Lane geometry for a piano pitch or a Flow lane, or null before the canvas has a size. */
+  const laneGeometry = useCallback((id: number, flow: boolean) => {
     const width = canvasSizeRef.current.width;
-    if (width <= 0) return;
-    const { x, w, color } = laneXAndW(pitch, width);
-    engineRef.current.beams.push({ x, w, color, life: 1.0 });
+    if (width <= 0) return null;
+    return flow ? flowLaneXAndW(id, width) : laneXAndW(id, width);
   }, []);
 
-  const spawnFlowBeam = useCallback((lane: number) => {
-    const width = canvasSizeRef.current.width;
-    if (width <= 0) return;
-    const { x, w, color } = flowLaneXAndW(lane, width);
-    engineRef.current.beams.push({ x, w, color, life: 1.0 });
+  /** Thin fixed-brightness light on the key edge; only for a press that hit its target note. */
+  const spawnHitGlow = useCallback(
+    (id: number, flow: boolean) => {
+      const geo = laneGeometry(id, flow);
+      if (!geo) return;
+      engineRef.current.beams.push({ x: geo.x, w: geo.w, color: geo.color, life: 1.0, kind: 'hit' });
+    },
+    [laneGeometry],
+  );
+
+  /** Pressing a key again ends the afterglow its last release left behind. */
+  const clearAfterglow = useCallback((key: string) => {
+    const beams = engineRef.current.beams;
+    for (let i = beams.length - 1; i >= 0; i--) {
+      if (beams[i].kind === 'afterglow' && beams[i].key === key) beams.splice(i, 1);
+    }
+  }, []);
+
+  /** A key let go while the pedal is down keeps ringing: leave a faint glow in its lane. */
+  const spawnAfterglow = useCallback(
+    (id: number, flow: boolean) => {
+      const eng = engineRef.current;
+      if (!eng.pedalDown) return;
+      const geo = laneGeometry(id, flow);
+      if (!geo) return;
+      const key = flow ? `l${id}` : `p${id}`;
+      clearAfterglow(key);
+      eng.beams.push({ x: geo.x, w: geo.w, color: geo.color, life: 1.0, kind: 'afterglow', key });
+    },
+    [clearAfterglow, laneGeometry],
+  );
+
+  const resetCombo = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng.combo === 0) return;
+    eng.combo = 0;
+    setCombo(0);
   }, []);
 
   /** Trigger a melody note plus optional Smart Harmony voices (soft 3rd/6th or rich + octave). */
@@ -905,7 +937,7 @@ export const App: React.FC = () => {
       if (eng.pedalDown) {
         keyElementsRef.current.get(pitch)?.classList.add('sustained');
       }
-      spawnBeam(pitch);
+      clearAfterglow(`p${pitch}`);
 
       let matchedNote: RuntimeNote | null = null;
       if (eng.mode === 'wait') {
@@ -921,17 +953,12 @@ export const App: React.FC = () => {
           setPlaying(true);
           setCombo(eng.combo);
         } else if (waiting.length > 0) {
-          eng.combo = 0;
-          setCombo(0);
-          const expectedPitch = effectivePitch(waiting[0].pitch, eng.layout);
-          const expectedLabel = keyLabelForPitch(expectedPitch, eng.layout) ?? '';
+          // A wrong key stays quiet: no light, no text, no sound cue.
+          resetCombo();
           if (eng.forgivingWait) {
             waiting[0].hit = true;
             eng.playing = true;
             setPlaying(true);
-            if (expectedLabel) showJudge(STRINGS[localeRef.current].judgeTry(expectedLabel));
-          } else if (expectedLabel) {
-            showJudge(STRINGS[localeRef.current].judgePress(expectedLabel));
           }
         }
       } else if (eng.mode === 'follow' && eng.playing) {
@@ -957,8 +984,11 @@ export const App: React.FC = () => {
           } else {
             showJudge(bestDiff < 0.12 ? 'PERFECT' : 'GOOD');
           }
+        } else {
+          resetCombo();
         }
       }
+      if (matchedNote) spawnHitGlow(pitch, false);
 
       playWithSmartHarmony(
         normalPressKey(pitch),
@@ -968,7 +998,7 @@ export const App: React.FC = () => {
         'user',
       );
     },
-    [getWaitingNotes, playWithSmartHarmony, showJudge, spawnBeam],
+    [clearAfterglow, getWaitingNotes, playWithSmartHarmony, resetCombo, showJudge, spawnHitGlow],
   );
 
   const releaseKeyPress = useCallback(
@@ -1002,6 +1032,7 @@ export const App: React.FC = () => {
   const triggerUserRelease = useCallback(
     (pitch: number) => {
       const eng = engineRef.current;
+      const wasPressed = eng.pressedPitches.has(pitch);
       releaseKeyPress(
         normalPressKey(pitch),
         eng.pressedPitches,
@@ -1009,8 +1040,9 @@ export const App: React.FC = () => {
         eng.activeHoldByPitch,
         keyElementsRef.current.get(pitch),
       );
+      if (wasPressed) spawnAfterglow(pitch, false);
     },
-    [releaseKeyPress],
+    [releaseKeyPress, spawnAfterglow],
   );
 
   /** 8-key Home-Row Flow Mode press: plays 100% authentic original 88-key pitch + Smart Harmony! */
@@ -1023,33 +1055,30 @@ export const App: React.FC = () => {
       if (eng.pedalDown) {
         flowElementsRef.current.get(lane)?.classList.add('sustained');
       }
-      spawnFlowBeam(lane);
+      clearAfterglow(`l${lane}`);
 
       let targetNote: RuntimeNote | null = null;
+      let hitTarget = false;
       if (eng.mode === 'wait') {
         const waiting = getWaitingNotes();
         const match = waiting.find((n) => (n.flow_lane ?? 3) === lane && !n.hit);
         if (match) {
           targetNote = match;
+          hitTarget = true;
           match.hit = true;
           eng.combo++;
           eng.playing = true;
           setPlaying(true);
           setCombo(eng.combo);
         } else if (waiting.length > 0) {
-          eng.combo = 0;
-          setCombo(0);
-          const expLane = waiting[0].flow_lane ?? 3;
-          const expLbl = FLOW_KEYS[expLane]?.label ?? '';
+          // A wrong key stays quiet: no light, no text, no sound cue.
+          resetCombo();
           if (eng.forgivingWait) {
             // In forgiving flow mode, play the intended original note so the song stays harmonious!
             targetNote = waiting[0];
             waiting[0].hit = true;
             eng.playing = true;
             setPlaying(true);
-            if (expLbl) showJudge(STRINGS[localeRef.current].judgeTry(expLbl));
-          } else if (expLbl) {
-            showJudge(STRINGS[localeRef.current].judgePress(expLbl));
           }
         }
       } else if (eng.mode === 'follow' && eng.playing) {
@@ -1066,6 +1095,7 @@ export const App: React.FC = () => {
         }
         if (best) {
           targetNote = best;
+          hitTarget = true;
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
@@ -1076,20 +1106,24 @@ export const App: React.FC = () => {
           } else {
             showJudge(bestDiff < 0.13 ? 'PERFECT' : 'GOOD');
           }
+        } else {
+          resetCombo();
         }
       }
+      if (hitTarget) spawnHitGlow(lane, true);
 
       const soundPitch =
         targetNote?.sound_pitch ?? flowFreePitch(lane, eng.scaleTonic, eng.scaleIsMinor);
       const vel = targetNote?.velocity ?? 104;
       playWithSmartHarmony(flowPressKey(lane), soundPitch, vel, targetNote?.harmony_pitches, 'user');
     },
-    [getWaitingNotes, playWithSmartHarmony, showJudge, spawnFlowBeam],
+    [clearAfterglow, getWaitingNotes, playWithSmartHarmony, resetCombo, showJudge, spawnHitGlow],
   );
 
   const triggerFlowRelease = useCallback(
     (lane: number) => {
       const eng = engineRef.current;
+      const wasPressed = eng.pressedFlowLanes.has(lane);
       releaseKeyPress(
         flowPressKey(lane),
         eng.pressedFlowLanes,
@@ -1097,8 +1131,9 @@ export const App: React.FC = () => {
         eng.activeHoldByLane,
         flowElementsRef.current.get(lane),
       );
+      if (wasPressed) spawnAfterglow(lane, true);
     },
-    [releaseKeyPress],
+    [releaseKeyPress, spawnAfterglow],
   );
 
   /** Lets go of everything the user holds: focus loss and layout changes get no keyup. */
@@ -1316,8 +1351,6 @@ export const App: React.FC = () => {
         : undefined;
       if (keyEl && !isAcc) {
         keyEl.classList.add('pressed');
-        if (eng.layout === 'flow') spawnFlowBeam(flowLane);
-        else spawnBeam(visualPitch);
       }
 
       const releaseMs = Math.max(95, (durationSec / eng.speed) * 1000 * 0.94);
@@ -1338,7 +1371,7 @@ export const App: React.FC = () => {
       }, releaseMs);
       eng.autoTimers.add(timerId);
     },
-    [playWithSmartHarmony, spawnBeam, spawnFlowBeam],
+    [playWithSmartHarmony],
   );
 
   const triggerSpanningDemoNotes = useCallback(
@@ -1396,6 +1429,24 @@ export const App: React.FC = () => {
               (eng.autoAccomp && n.role === 'accompaniment');
             if (shouldAuto && n.time <= eng.time && n.time >= prevTime - 0.08) {
               scheduleAutoPlayedNote(n, n.dur);
+            }
+          }
+
+          // A note that slid past its hit window unplayed ends the combo, silently.
+          if (eng.mode === 'follow' && eng.combo > 0) {
+            const lo = prevTime - MISS_AFTER_SEC;
+            const hi = eng.time - MISS_AFTER_SEC;
+            for (const n of eng.notes) {
+              if (n.time > hi) break;
+              if (n.time <= lo || n.hit || n.is_drum) continue;
+              const playerNote =
+                eng.layout === 'flow'
+                  ? n.role === 'melody'
+                  : !(eng.autoAccomp && n.role === 'accompaniment');
+              if (playerNote) {
+                resetCombo();
+                break;
+              }
             }
           }
 
@@ -1540,7 +1591,14 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       clearAutoTimers();
     };
-  }, [clearAutoTimers, getMetronomeCursor, getProgressTracker, getWaitingNotes, scheduleAutoPlayedNote]);
+  }, [
+    clearAutoTimers,
+    getMetronomeCursor,
+    getProgressTracker,
+    getWaitingNotes,
+    resetCombo,
+    scheduleAutoPlayedNote,
+  ]);
 
   // Derived data for PianoDeck & HUD
   const usedBlackPitches = useMemo(() => {

@@ -130,6 +130,26 @@ export interface DrawWaterfallParams {
 
 const PHRASE_GAP_SEC = 2.2;
 
+/** Correct-press light on the key edge: fades out linearly over this long. */
+export const HIT_LIGHT_SEC = 0.2;
+const HIT_LIGHT_ALPHA = 0.85;
+const HIT_HALO_HEIGHT = 10;
+/** Pedal afterglow: slow fade while the pedal holds, gone ~0.4 s after it lifts. */
+export const AFTERGLOW_HOLD_SEC = 4.5;
+export const AFTERGLOW_LIFT_SEC = 0.4;
+const AFTERGLOW_ALPHA = 0.11;
+const AFTERGLOW_HEIGHT = 56;
+
+/** Ages one effect by `dt`; false once it has faded out and should be dropped. */
+export function advanceBeam(b: BeamEffect, dt: number, pedalDown: boolean): boolean {
+  if (b.kind === 'afterglow') {
+    b.life -= dt / (pedalDown ? AFTERGLOW_HOLD_SEC : AFTERGLOW_LIFT_SEC);
+  } else {
+    b.life -= dt / HIT_LIGHT_SEC;
+  }
+  return b.life > 0;
+}
+
 export function drawWaterfall(params: DrawWaterfallParams): void {
   const {
     ctx,
@@ -213,21 +233,21 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   ctx.textBaseline = 'bottom';
   ctx.fillText('PED', 4, hitY - 4);
 
-  // 3. Soft warm-champagne upward shimmer on key strike
+  // 3. Pedal afterglow, under the tiles (hit lights are drawn over them in step 5)
   for (let i = beams.length - 1; i >= 0; i--) {
     const b = beams[i];
-    b.life -= dt * 2.1;
-    if (b.life <= 0) {
+    if (!advanceBeam(b, dt, pedalDown)) {
       beams.splice(i, 1);
       continue;
     }
-    const ease = b.life * b.life;
-    const beamH = 128;
-    const g = ctx.createLinearGradient(0, hitY, 0, hitY - beamH);
-    g.addColorStop(0, `rgba(232, 206, 152, ${(0.24 * ease).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(232, 206, 152, 0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(b.x, hitY - beamH, b.w, beamH);
+    if (b.kind === 'afterglow') {
+      const glowH = AFTERGLOW_HEIGHT;
+      const g = ctx.createLinearGradient(0, hitY, 0, hitY - glowH);
+      g.addColorStop(0, `rgba(232, 206, 152, ${(AFTERGLOW_ALPHA * b.life).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(232, 206, 152, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(b.x + 2, hitY - glowH, Math.max(2, b.w - 4), glowH);
+    }
   }
 
   // 4. Sculpted Ivory & Ebony Tiles
@@ -496,14 +516,28 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     }
   }
 
-  // 5. Soft top obsidian fade-in
+  // 5. Correct-press light on the key edge, over the tiles so a waiting note can't hide it.
+  //    Fixed brightness: only its 0.2 s fade changes it, never the combo.
+  for (const b of beams) {
+    if (b.kind === 'afterglow') continue;
+    const a = HIT_LIGHT_ALPHA * b.life;
+    const halo = ctx.createLinearGradient(0, hitY, 0, hitY - HIT_HALO_HEIGHT);
+    halo.addColorStop(0, `rgba(244, 226, 186, ${(a * 0.28).toFixed(3)})`);
+    halo.addColorStop(1, 'rgba(244, 226, 186, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(b.x, hitY - HIT_HALO_HEIGHT, b.w, HIT_HALO_HEIGHT);
+    ctx.fillStyle = `rgba(248, 234, 202, ${a.toFixed(3)})`;
+    ctx.fillRect(b.x + 1, hitY - 2, Math.max(2, b.w - 2), 2);
+  }
+
+  // 6. Soft top obsidian fade-in
   const topFade = ctx.createLinearGradient(0, 0, 0, 72);
   topFade.addColorStop(0, 'rgba(8, 9, 12, 0.94)');
   topFade.addColorStop(1, 'rgba(8, 9, 12, 0)');
   ctx.fillStyle = topFade;
   ctx.fillRect(0, 0, w, 72);
 
-  // 6. Whisper-subtle champagne hairline right above the felt strip
+  // 7. Whisper-subtle champagne hairline right above the felt strip
   const lineGrad = ctx.createLinearGradient(pad, 0, w - pad, 0);
   lineGrad.addColorStop(0, 'rgba(214,169,87,0)');
   lineGrad.addColorStop(0.5, 'rgba(214,169,87,0.42)');
