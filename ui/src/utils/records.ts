@@ -220,7 +220,7 @@ export function applyRun(
     }].slice(-20)
     : [...previousRecord.recent_runs];
   const isAllLit = segments.length > 0 && segments.every((segment) => segment.lit);
-  const zeroMiss = run.scope === 'full' && run.notes.length > 0 && run.notes.every((note) => note.hit && !note.assisted);
+  const zeroMiss = run.scope === 'full' && !slow && run.notes.length > 0 && run.notes.every((note) => note.hit && !note.assisted);
   const record: SongRecord = {
     play_count: playCount,
     best_score: bestScore,
@@ -239,6 +239,7 @@ export function applyRun(
     all_lit_at: earliestTimestamp(previousRecord.all_lit_at, isAllLit ? now : null),
     first_combo_100_at: earliestTimestamp(previousRecord.first_combo_100_at, run.max_combo >= 100 ? now : null),
     first_zero_miss_at: earliestTimestamp(previousRecord.first_zero_miss_at, zeroMiss ? now : null),
+    first_score: previousRecord.first_score ?? (run.scope === 'full' ? overallScore : null),
   };
   const newlyLit = segmentResults.filter((segment) => segment.newly_lit).map((segment) => segment.index);
   const bestBefore = previousBest;

@@ -505,3 +505,22 @@ test('rework: one-node plan scores and counts a full play', () => {
     'first_play',
   ]);
 });
+
+test('next: zero-miss timestamp only for full-speed follow runs (PLAN-next §2.8 card 26)', () => {
+  const waitRun = applyRun(null, makeRun({ mode: 'wait', notes: makeRun().notes.map((n) => ({ ...n, offset_ms: undefined, wait_ms: 100 })) }), plan, 4_000, 10);
+  assert.equal(waitRun.record.first_zero_miss_at, null);
+  const slowRun = applyRun(null, makeRun({ min_speed: 0.8 }), plan, 4_000, 10);
+  assert.equal(slowRun.record.first_zero_miss_at, null);
+  const fast = applyRun(null, makeRun(), plan, 4_000, 10);
+  assert.equal(fast.record.first_zero_miss_at, 10);
+});
+
+test('next: first_score is set by the first full run and never changes', () => {
+  const seg = applyRun(null, makeRun({ scope: 'segment' }), plan, 4_000, 5);
+  assert.equal(seg.record.first_score, null);
+  const first = applyRun(seg.record, makeRun(), plan, 4_000, 10);
+  assert.equal(typeof first.record.first_score, 'number');
+  const firstScore = first.record.first_score;
+  const second = applyRun(first.record, makeRun({ notes: makeRun().notes.map((n) => ({ ...n, hit: false, offset_ms: undefined })) }), plan, 4_000, 20);
+  assert.equal(second.record.first_score, firstScore);
+});
