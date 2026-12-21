@@ -86,6 +86,8 @@ export interface RuntimeNote extends TimelineNote {
   isHold: boolean;
   hit: boolean;
   autoPlayed: boolean;
+  /** Follow mode: slid past its window unplayed and was counted as missed once. */
+  missed?: boolean;
   holdState?: 'idle' | 'holding' | 'completed' | 'short';
   holdProgress?: number;
 }

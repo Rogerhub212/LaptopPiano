@@ -197,3 +197,30 @@ test('unknown bpm falls back to 90 for beat_ms', () => {
   c.hit(1, 1, 0);
   assert.equal(c.finish()?.beat_ms, 60000 / 90);
 });
+
+// Result copy takes 0-based part indexes (milestones, suggestions) and 1-based numbers
+// (partTag, practicePart, partLabel, part lines). Part 0 must read as "part 1", never "part 0".
+test('result strings number parts from 1', async () => {
+  const { STRINGS } = await import('../src/i18n/index.ts');
+  for (const loc of ['zh', 'en'] as const) {
+    const r = STRINGS[loc].result;
+    const lines = [
+      r.milestone({ kind: 'segment_first_lit', segment: 0 }),
+      r.suggestion({ kind: 'slow_down', segment: 0, speed_pct: 80 }, 0),
+      r.suggestion({ kind: 'slow_down', segment: 0, speed_pct: 80 }, 1),
+      r.suggestion({ kind: 'practice_segment', segment: 0 }, 0),
+      r.suggestion({ kind: 'practice_segment', segment: 0 }, 1),
+      r.partTag(1),
+      r.practicePart(1),
+      r.partLabel(1, false),
+      r.partLitLine(1, 0),
+      r.partNotLitLine(1, 0),
+    ];
+    for (const line of lines) {
+      assert.match(line, /(第 1 段|[Pp]art 1\b)/, `${loc}: ${line}`);
+      assert.doesNotMatch(line, /(第 0 段|[Pp]art 0\b|第 2 段|[Pp]art 2\b)/, `${loc}: ${line}`);
+    }
+  }
+  assert.equal(STRINGS.en.result.partsLit(1, 1), '1 of 1 part lit');
+  assert.equal(STRINGS.en.result.partsLit(2, 4), '2 of 4 parts lit');
+});

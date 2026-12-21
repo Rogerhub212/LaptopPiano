@@ -451,6 +451,7 @@ export const App: React.FC = () => {
   /** Ends the current run without a result (E2: the next one starts afresh, nothing counted twice). */
   const dropRun = useCallback(
     (next: RunSpec | null = null) => {
+      for (const n of engineRef.current.notes) n.missed = false;
       runRef.current = null;
       runSpecRef.current = null;
       nextRunRef.current = next;
@@ -1612,8 +1613,10 @@ export const App: React.FC = () => {
             let missed = false;
             for (const n of eng.notes) {
               if (n.time > hi) break;
-              if (n.time <= lo || n.hit || n.is_drum) continue;
+              if (n.time <= lo || n.hit || n.missed || n.is_drum) continue;
               if (isPlayerNote(n, eng.layout, eng.autoAccomp)) {
+                // Mark it handled on the note itself, so no later frame counts it again.
+                n.missed = true;
                 missed = true;
                 run?.missed(n.id, eng.speed);
               }

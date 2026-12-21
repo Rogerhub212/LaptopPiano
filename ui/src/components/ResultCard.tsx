@@ -233,13 +233,17 @@ export const ResultCard: React.FC<ResultCardProps> = ({
                 const startMs = (i / TIMELINE_CELLS) * view.total_ms;
                 const label = r.timelineCell(fmtTime(startMs / 1000));
                 const tl = toneLabel(tone);
+                // A stretch with nothing to play has nothing to practise: not clickable.
+                if (tone === 'empty') {
+                  return <span key={i} className="result-cell empty" aria-hidden="true" />;
+                }
                 return (
                   <button
                     key={i}
                     type="button"
                     className={`result-cell ${tone}`}
-                    aria-label={tl ? `${label} · ${tl}` : label}
-                    title={tl ? `${label} · ${tl}` : label}
+                    aria-label={`${label} · ${tl}`}
+                    title={`${label} · ${tl}`}
                     onClick={() => onPracticeFromCell(i)}
                   />
                 );

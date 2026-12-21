@@ -491,7 +491,7 @@ export const STRINGS: Record<Locale, Strings> = {
           case 'segment_first_lit':
             return `第 ${m.segment + 1} 段第一次点亮了。`;
           case 'best_score_up':
-            return `比上次高了一点，${m.from} → ${m.to}。`;
+            return `新高了，${m.from} → ${m.to}。`;
           case 'combo_100':
             return '第一次顺顺当当连上 100 个音。';
           case 'first_play':
@@ -506,7 +506,7 @@ export const STRINGS: Record<Locale, Strings> = {
       partLitLine: (n, v) =>
         v % 2 === 0 ? `第 ${n} 段亮了，这段已经顺手了。` : '这段点亮了，可以接回整首试试。',
       partNotLitLine: (n, v) =>
-        v % 2 === 0 ? `第 ${n} 段再顺两遍，离点亮很近了。` : '指法在慢慢熟，不急，放慢一点也能练。',
+        v % 2 === 0 ? `第 ${n} 段再顺两遍，会越来越稳。` : '指法在慢慢熟，不急，放慢一点也能练。',
       starsLabel: '星级',
       bestLabel: '最高分',
       longestRunLabel: '最长连击',
@@ -736,14 +736,14 @@ export const STRINGS: Record<Locale, Strings> = {
     result: {
       playAgain: 'Play again',
       practicePart: (n) => `Practice part ${n}`,
-      fullTempoAgain: 'Full tempo',
+      fullTempoAgain: 'Try full tempo',
       details: 'Details',
       hide: 'Hide',
       close: 'Close',
       slowBadge: 'Slow tempo',
-      partsLit: (lit, total) => `${lit} of ${total} parts lit`,
+      partsLit: (lit, total) => `${lit} of ${total} ${total === 1 ? 'part' : 'parts'} lit`,
       partTag: (n) => `Part ${n}`,
-      partLabel: (n, lit) => `Part ${n}${lit ? ', lit' : ''}. Click to practice it`,
+      partLabel: (n, lit) => `Part ${n}${lit ? ', lit' : ''}. Click to practice`,
       bestUp: (a, b) => `Best ${a} → ${b}`,
       best: (b) => `Best ${b}`,
       partBestUp: (a, b) => `Part best ${a} → ${b}`,
@@ -752,7 +752,7 @@ export const STRINGS: Record<Locale, Strings> = {
       milestone: (m) => {
         switch (m.kind) {
           case 'first_three_stars':
-            return 'First three stars. That sounded steady.';
+            return 'First three-star run. That sounded steady.';
           case 'all_segments_lit':
             return 'Every part is lit now.';
           case 'first_star':
@@ -760,7 +760,7 @@ export const STRINGS: Record<Locale, Strings> = {
           case 'segment_first_lit':
             return `Part ${m.segment + 1} lit up for the first time.`;
           case 'best_score_up':
-            return `A bit higher than before, ${m.from} → ${m.to}.`;
+            return `New best: ${m.from} → ${m.to}.`;
           case 'combo_100':
             return 'First time flowing through 100 notes in a row.';
           case 'first_play':
@@ -770,19 +770,19 @@ export const STRINGS: Record<Locale, Strings> = {
       fallback: [
         'Another full run. Your hands are getting used to it.',
         'Playing it through calmly is practice in itself.',
-        'That run is in. Take a breath, or play when ready.',
+        "That run is done. Take a breath, or play when you're ready.",
       ],
       partLitLine: (n, v) =>
         v % 2 === 0
           ? `Part ${n} is lit. It's sitting nicely under your fingers.`
-          : 'This part is lit. Ready to fold it back into the piece.',
+          : 'This part is lit. Try bringing it back into the full piece.',
       partNotLitLine: (n, v) =>
         v % 2 === 0
-          ? `A couple more runs on part ${n}, it's getting close.`
+          ? `A couple more runs on part ${n} will make it feel steadier.`
           : 'The fingering is settling in. Slowing down helps too.',
       starsLabel: 'Stars',
       bestLabel: 'Best',
-      longestRunLabel: 'Longest run',
+      longestRunLabel: 'Longest streak',
       timelineHint: 'Click anywhere to start practicing from there',
       timelineCell: (time) => `Practice from ${time}`,
       tones: { stable: 'Steady', improved: 'Improved', unsteady: 'Getting there' },
@@ -791,7 +791,7 @@ export const STRINGS: Record<Locale, Strings> = {
           case 'slow_down':
             return v % 2 === 0
               ? `Try part ${sg.segment + 1} on its own at ${sg.speed_pct}% speed.`
-              : `Part ${sg.segment + 1} feels a bit rushed—${sg.speed_pct}% speed makes it easier to settle.`;
+              : `Part ${sg.segment + 1} feels a bit rushed—${sg.speed_pct}% speed makes it easier to settle in.`;
           case 'practice_segment':
             return v % 2 === 0
               ? `You could spend a minute on part ${sg.segment + 1} alone.`
@@ -803,7 +803,7 @@ export const STRINGS: Record<Locale, Strings> = {
           case 'keep_going':
             return v % 2 === 0
               ? 'Already steady throughout. Just play at your own pace.'
-              : "You've got this one comfortably. Stay with it or switch whenever.";
+              : "You've got this one down comfortably. Stay with it, or switch pieces whenever you like.";
         }
       },
     },
