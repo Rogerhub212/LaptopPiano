@@ -396,7 +396,7 @@ fn h3_repeats_keep_the_key_when_slow_and_rotate_when_fast() {
     for w in fast.windows(2) {
         assert_ne!(w[0].flow_lane, w[1].flow_lane, "fast repeat must rotate: {fast:?}");
         let pair = (w[0].flow_lane.min(w[1].flow_lane), w[0].flow_lane.max(w[1].flow_lane));
-        assert_eq!(pair.1 - pair.0, 1, "fast repeat rotates between adjacent keys or F<->J");
+        assert_eq!(pair.1 - pair.0, 1, "fast repeat rotates between adjacent keys or D<->J");
     }
     assert!(
         slow.windows(2).all(|w| w[0].flow_lane == w[1].flow_lane),

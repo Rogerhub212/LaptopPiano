@@ -5,7 +5,7 @@
 - 白名单见 PLAN 7.5 表里的 E 行；后端的 `ui/src/api/backend.ts` 不改，`backendLayoutMode` 在 `keyboard.ts` 里改。
 - 做什么：
   - `flowKeyCount` 设置（默认 6），存 `laptoppiano_flow_count`。
-  - 6 键默认是 `s d f j k l`，存 `laptoppiano_flow_keys6`。
+  - 6 键默认是 `a s d j k l`（2026-12-21 起；原为 `s d f j k l`，存着旧默认的读出来按新默认），存 `laptoppiano_flow_keys6`。
   - 8 键继续用旧键 `laptoppiano_flow_keys`，原样读写，不要改它的格式。
   - 坏值回到默认，不报错。
   - `backendLayoutMode(layout, count)` 返回 `'flow6'` 或 `'flow8'`；切换 6/8 键要重新加载当前曲目。

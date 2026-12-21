@@ -155,7 +155,7 @@ pub enum KeyLayout {
     /// 8-key home-row Flow mode (A S D F | J K L ;): unbound from fixed pitches,
     /// follows melodic contour with typing muscle memory while playing 100% original 88-key sound!
     Flow8,
-    /// 6-key home-row Flow mode (S D F | J K L).
+    /// 6-key home-row Flow mode (A S D | J K L).
     Flow6,
 }
 

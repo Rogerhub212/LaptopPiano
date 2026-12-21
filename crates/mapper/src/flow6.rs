@@ -1,4 +1,4 @@
-//! 6-key Flow lane assignment (`S D F | J K L`), PLAN.md section 7.3.
+//! 6-key Flow lane assignment (`A S D | J K L`), PLAN.md section 7.3.
 //!
 //! Melody notes are grouped by onset (<= [`GROUP_WINDOW_MS`]); every group gets a set of lanes,
 //! chosen by a deterministic second-order Viterbi search whose costs encode the 7.3 rules
@@ -32,7 +32,7 @@ const RESET_MS: f64 = 1100.0;
 const HARD: f64 = 1_000_000.0;
 /// H3: slow repeat of the same pitch moved to another key.
 const W_REPEAT_MOVED: f64 = 80.0;
-/// H3: fast repeat rotated to a key that is neither adjacent nor F<->J.
+/// H3: fast repeat rotated to a key that is neither adjacent nor lanes 2<->3 (D<->J).
 const W_REPEAT_FAR: f64 = 30.0;
 /// P1: left-right-left / right-left-right within [`PINGPONG_MS`].
 const W_PINGPONG: f64 = 500.0;
@@ -370,7 +370,7 @@ impl Ctx<'_> {
             if !(rest >= SWITCH_REST_MS || leap || full) {
                 cost += W_SWITCH;
             }
-            // C1 across hands: prefer mirrored fingers F<->J, D<->K.
+            // C1 across hands: prefer mirrored lanes 2<->3, 1<->4 (D<->J, S<->K).
             cost += W_DIST * f64::from((2 - la).abs_diff(lb - 3).min((la - 3).abs_diff(2 - lb)));
         } else {
             cost += W_DIST * f64::from(dl.unsigned_abs().saturating_sub(1));
