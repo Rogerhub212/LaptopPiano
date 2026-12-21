@@ -4,6 +4,7 @@ import { backend } from './api/backend';
 import { UploadDropIcon } from './components/Icons';
 import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
+import { ResultCard, type ResultView } from './components/ResultCard';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -37,6 +38,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from './types/music';
+import type { RunScope, SegmentPlan, SongRecord } from './types/records';
 import {
   drawWaterfall,
   flowLaneXAndW,
@@ -68,6 +70,9 @@ import { isSelectTypeahead, isTextEntryTarget } from './utils/keyboardTarget';
 import { activeCaptureLane, judgeableNotes, nextChordPitches } from './utils/nextKeys';
 import { ProgressTracker } from './utils/progressTracker';
 import { MetronomeCursor } from './utils/metronomeCursor';
+import { RunCollector, isPlayerNote, scopeForStart, type RunMeta } from './utils/runCollector';
+import { cutSegments } from './utils/segments';
+import { applyRun } from './utils/records';
 import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } from './utils/songSwitchGuard';
 
 const MIDI_EXTS = ['.mid', '.midi'];
@@ -77,6 +82,20 @@ const DEFAULT_FLOW_KEYS = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
 const HOLD_MIN_DUR_SEC = 0.55;
 /** Past this, an unplayed note can no longer be hit (follow windows are 0.30 / 0.34 s). */
 const MISS_AFTER_SEC = 0.34;
+/** Wait mode stops 55 ms before the next part's first note, so a part run ends just before it. */
+const PART_END_EPS_SEC = 0.06;
+const TIMELINE_CELLS = 48;
+const EMPTY_PLAN: SegmentPlan = { fingerprint: 'v1:0:0', segments: [] };
+
+/** How the next run starts: set by restart / seek / part practice / timeline jumps. */
+interface RunSpec {
+  scope: RunScope;
+  start_ms: number;
+  end_ms: number;
+  segment: number | null;
+  /** Engine time (with preroll) at which a part run ends; null = song end. */
+  endSec: number | null;
+}
 
 function loadFlowKeys(): string[] {
   try {
@@ -192,6 +211,11 @@ export const App: React.FC = () => {
   const [transcribing, setTranscribing] = useState<TranscribeProgress | null>(null);
   const [draggingOver, setDraggingOver] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [result, setResult] = useState<ResultView | null>(null);
+  const resultOpenRef = useRef(false);
+  useEffect(() => {
+    resultOpenRef.current = result !== null;
+  }, [result]);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
     ...audio.levels,
@@ -216,6 +240,25 @@ export const App: React.FC = () => {
   const heldClusterKeysRef = useRef<Map<string, number>>(new Map());
   const judgeTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // v0.4.0 runs and records
+  const runRef = useRef<RunCollector | null>(null);
+  const runSpecRef = useRef<RunSpec | null>(null);
+  const nextRunRef = useRef<RunSpec | null>(null);
+  const segmentPlanRef = useRef<SegmentPlan>(EMPTY_PLAN);
+  const songMetaRef = useRef<RunMeta & { total_ms: number }>({
+    song_id: '',
+    title: '',
+    source_type: 'builtin',
+    bpm: 90,
+    total_ms: 0,
+  });
+  const songsRef = useRef<SongSummary[]>([]);
+  const recordsRef = useRef<Map<string, SongRecord>>(new Map());
+  const recordsLoadRef = useRef<Promise<void> | null>(null);
+  const recordsToastShownRef = useRef(false);
+  /** Ends the current run and opens the result page (set below; the 60fps loop calls it). */
+  const finishRunRef = useRef<(pause: boolean) => void>(() => {});
 
   const engineRef = useRef<PlaybackEngineState>({
     notes: [],
@@ -373,6 +416,49 @@ export const App: React.FC = () => {
     setCombo(0);
   }, []);
 
+  /**
+   * The current run, started on first use. A run starts where playback is (or where `nextRunRef`
+   * says) and lasts until the song or part ends, or a seek / restart / mode change drops it.
+   */
+  const ensureRun = useCallback((): RunCollector | null => {
+    const eng = engineRef.current;
+    if (eng.mode === 'demo' || !eng.songId) return null;
+    if (runRef.current) return runRef.current;
+    const meta = songMetaRef.current;
+    const nowMs = Math.max(0, Math.round((eng.time - PREROLL_SEC) * 1000));
+    const spec: RunSpec = nextRunRef.current ?? {
+      scope: scopeForStart(nowMs),
+      start_ms: nowMs,
+      end_ms: meta.total_ms,
+      segment: null,
+      endSec: null,
+    };
+    nextRunRef.current = null;
+    runSpecRef.current = spec;
+    runRef.current = new RunCollector({
+      meta,
+      mode: eng.mode,
+      scope: spec.scope,
+      start_ms: spec.start_ms,
+      end_ms: spec.end_ms,
+      notes: eng.notes
+        .filter((n) => isPlayerNote(n, eng.layout, eng.autoAccomp))
+        .map((n) => ({ id: n.id, time_ms: n.time_ms })),
+    });
+    return runRef.current;
+  }, []);
+
+  /** Ends the current run without a result (E2: the next one starts afresh, nothing counted twice). */
+  const dropRun = useCallback(
+    (next: RunSpec | null = null) => {
+      runRef.current = null;
+      runSpecRef.current = null;
+      nextRunRef.current = next;
+      resetCombo();
+    },
+    [resetCombo],
+  );
+
   /** Trigger a melody note plus optional Smart Harmony voices (soft 3rd/6th or rich + octave). */
   const playWithSmartHarmony = useCallback(
     (
@@ -484,6 +570,7 @@ export const App: React.FC = () => {
       const cueDown =
         autoPlay && getPedalCueAt(0, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
       restartPlayback(eng, autoPlay, getResetEffects(), cueDown);
+      dropRun(null);
       eng.combo = 0;
       prevTimeSecRef.current = -1;
       prevSeekValRef.current = -1;
@@ -492,7 +579,7 @@ export const App: React.FC = () => {
       if (timeCurRef.current) timeCurRef.current.textContent = '0:00';
       if (seekRef.current) seekRef.current.value = '0';
     },
-    [getResetEffects],
+    [dropRun, getResetEffects],
   );
 
   const activeSongIdRef = useRef<string | null>(null);
@@ -529,6 +616,22 @@ export const App: React.FC = () => {
     );
 
     eng.notes = runtimeNotes;
+    dropRun(null);
+    setResult(null);
+    segmentPlanRef.current = cutSegments({
+      note_times_ms: loaded.timeline.notes
+        .filter((n) => n.role === 'melody' && !n.is_drum)
+        .map((n) => n.time_ms),
+      total_ms: loaded.timeline.total_ms,
+      beat_events: loaded.timeline.beat_events,
+    });
+    songMetaRef.current = {
+      song_id: loaded.id,
+      title: loaded.title,
+      source_type: songsRef.current.find((s) => s.id === loaded.id)?.source_type ?? 'builtin',
+      bpm: loaded.timeline.bpm || 90,
+      total_ms: loaded.timeline.total_ms,
+    };
     eng.pedalEvents = (loaded.timeline.pedal_events ?? []).map((ev) => ({
       time: PREROLL_SEC + ev.time_ms / 1000,
       down: ev.down,
@@ -678,8 +781,12 @@ export const App: React.FC = () => {
   }, [ergoOverlap]);
 
   useEffect(() => {
-    engineRef.current.autoAccomp = autoAccomp;
-  }, [autoAccomp]);
+    const eng = engineRef.current;
+    if (eng.autoAccomp === autoAccomp) return;
+    eng.autoAccomp = autoAccomp;
+    // The notes the player is asked for just changed: count afresh from here.
+    if (runRef.current) dropRun(null);
+  }, [autoAccomp, dropRun]);
 
   useEffect(() => {
     engineRef.current.showAccompBars = showAccompBars;
@@ -714,6 +821,19 @@ export const App: React.FC = () => {
   // Initial load: audio settings, audio status, song list, first song
   useEffect(() => {
     backend.updateAudioSettings(audioSettings);
+
+    recordsLoadRef.current = backend
+      .getSongRecords()
+      .then((all) => {
+        for (const [id, rec] of Object.entries(all)) recordsRef.current.set(id, rec);
+      })
+      .catch(() => {
+        // Playing still works; the backend refuses to overwrite a file it could not read.
+        if (!recordsToastShownRef.current) {
+          recordsToastShownRef.current = true;
+          showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
+        }
+      });
 
     void (async () => {
       const list = await refreshSongList();
@@ -945,6 +1065,7 @@ export const App: React.FC = () => {
         const match = waiting.find(
           (n) => effectivePitch(n.pitch, eng.layout) === pitch && !n.hit,
         );
+        const run = waiting.length > 0 ? ensureRun() : null;
         if (match) {
           matchedNote = match;
           match.hit = true;
@@ -952,11 +1073,15 @@ export const App: React.FC = () => {
           eng.playing = true;
           setPlaying(true);
           setCombo(eng.combo);
+          run?.hit(match.id, eng.speed);
+          run?.combo(eng.combo);
         } else if (waiting.length > 0) {
           // A wrong key stays quiet: no light, no text, no sound cue.
           resetCombo();
+          run?.wrongKey(waiting.map((n) => n.id));
           if (eng.forgivingWait) {
             waiting[0].hit = true;
+            run?.assist(waiting[0].id, eng.speed);
             eng.playing = true;
             setPlaying(true);
           }
@@ -972,11 +1097,14 @@ export const App: React.FC = () => {
             best = n;
           }
         }
+        const run = ensureRun();
         if (best) {
           matchedNote = best;
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
+          run?.hit(best.id, eng.speed, bestDiff * 1000);
+          run?.combo(eng.combo);
           if (best.isHold) {
             best.holdState = 'holding';
             best.holdProgress = 0;
@@ -986,6 +1114,7 @@ export const App: React.FC = () => {
           }
         } else {
           resetCombo();
+          run?.wrongKey(judgeableNotes(eng.notes, eng).map((n) => n.id));
         }
       }
       if (matchedNote) spawnHitGlow(pitch, false);
@@ -998,7 +1127,15 @@ export const App: React.FC = () => {
         'user',
       );
     },
-    [clearAfterglow, getWaitingNotes, playWithSmartHarmony, resetCombo, showJudge, spawnHitGlow],
+    [
+      clearAfterglow,
+      ensureRun,
+      getWaitingNotes,
+      playWithSmartHarmony,
+      resetCombo,
+      showJudge,
+      spawnHitGlow,
+    ],
   );
 
   const releaseKeyPress = useCallback(
@@ -1016,6 +1153,7 @@ export const App: React.FC = () => {
         if (heldNote.holdState === 'holding') {
           if ((heldNote.holdProgress ?? 0) < 0.65) {
             heldNote.holdState = 'short';
+            runRef.current?.holdShort(heldNote.id);
             showJudge(STRINGS[localeRef.current].judgeHoldShort);
           } else {
             heldNote.holdState = 'completed';
@@ -1062,6 +1200,7 @@ export const App: React.FC = () => {
       if (eng.mode === 'wait') {
         const waiting = getWaitingNotes();
         const match = waiting.find((n) => (n.flow_lane ?? 3) === lane && !n.hit);
+        const run = waiting.length > 0 ? ensureRun() : null;
         if (match) {
           targetNote = match;
           hitTarget = true;
@@ -1070,13 +1209,17 @@ export const App: React.FC = () => {
           eng.playing = true;
           setPlaying(true);
           setCombo(eng.combo);
+          run?.hit(match.id, eng.speed);
+          run?.combo(eng.combo);
         } else if (waiting.length > 0) {
           // A wrong key stays quiet: no light, no text, no sound cue.
           resetCombo();
+          run?.wrongKey(waiting.map((n) => n.id));
           if (eng.forgivingWait) {
             // In forgiving flow mode, play the intended original note so the song stays harmonious!
             targetNote = waiting[0];
             waiting[0].hit = true;
+            run?.assist(waiting[0].id, eng.speed);
             eng.playing = true;
             setPlaying(true);
           }
@@ -1093,12 +1236,15 @@ export const App: React.FC = () => {
             best = n;
           }
         }
+        const run = ensureRun();
         if (best) {
           targetNote = best;
           hitTarget = true;
           best.hit = true;
           eng.combo++;
           setCombo(eng.combo);
+          run?.hit(best.id, eng.speed, bestDiff * 1000);
+          run?.combo(eng.combo);
           if (best.isHold) {
             best.holdState = 'holding';
             best.holdProgress = 0;
@@ -1108,6 +1254,7 @@ export const App: React.FC = () => {
           }
         } else {
           resetCombo();
+          run?.wrongKey(judgeableNotes(eng.notes, eng).map((n) => n.id));
         }
       }
       if (hitTarget) spawnHitGlow(lane, true);
@@ -1117,7 +1264,15 @@ export const App: React.FC = () => {
       const vel = targetNote?.velocity ?? 104;
       playWithSmartHarmony(flowPressKey(lane), soundPitch, vel, targetNote?.harmony_pitches, 'user');
     },
-    [clearAfterglow, getWaitingNotes, playWithSmartHarmony, resetCombo, showJudge, spawnHitGlow],
+    [
+      clearAfterglow,
+      ensureRun,
+      getWaitingNotes,
+      playWithSmartHarmony,
+      resetCombo,
+      showJudge,
+      spawnHitGlow,
+    ],
   );
 
   const triggerFlowRelease = useCallback(
@@ -1156,6 +1311,14 @@ export const App: React.FC = () => {
   // Keyboard event bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (resultOpenRef.current) {
+        // The result page takes the keyboard: Esc closes it, nothing reaches the piano.
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setResult(null);
+        }
+        return;
+      }
       if (isTextEntryTarget(e.target)) return;
       // Before the repeat check: a held key must not reach the dropdown either.
       if (isSelectTypeahead(e)) e.preventDefault();
@@ -1397,8 +1560,15 @@ export const App: React.FC = () => {
 
       if (eng.playing) {
         let blocked = false;
-        if (eng.mode === 'wait' && getWaitingNotes().length > 0) {
+        const waitingNow = eng.mode === 'wait' ? getWaitingNotes() : [];
+        if (waitingNow.length > 0) {
           blocked = true;
+        }
+        const run = ensureRun();
+        if (run) {
+          // Hesitation is timed on running playback only; a pause stops this loop branch.
+          run.advance(dt * 1000);
+          if (waitingNow.length > 0) run.markWaiting(waitingNow.map((n) => n.id));
         }
 
         if (!blocked) {
@@ -1433,21 +1603,19 @@ export const App: React.FC = () => {
           }
 
           // A note that slid past its hit window unplayed ends the combo, silently.
-          if (eng.mode === 'follow' && eng.combo > 0) {
+          if (eng.mode === 'follow') {
             const lo = prevTime - MISS_AFTER_SEC;
             const hi = eng.time - MISS_AFTER_SEC;
+            let missed = false;
             for (const n of eng.notes) {
               if (n.time > hi) break;
               if (n.time <= lo || n.hit || n.is_drum) continue;
-              const playerNote =
-                eng.layout === 'flow'
-                  ? n.role === 'melody'
-                  : !(eng.autoAccomp && n.role === 'accompaniment');
-              if (playerNote) {
-                resetCombo();
-                break;
+              if (isPlayerNote(n, eng.layout, eng.autoAccomp)) {
+                missed = true;
+                run?.missed(n.id, eng.speed);
               }
             }
+            if (missed) resetCombo();
           }
 
           // Periodic progress saving (10% milestones and once at 100% completion)
@@ -1455,9 +1623,13 @@ export const App: React.FC = () => {
             getProgressTracker().reportPlaybackTime(eng.songId, eng.time, eng.totalTime);
           }
 
-          if (eng.time >= eng.totalTime) {
+          const partEnd = runSpecRef.current?.endSec ?? null;
+          if (run && partEnd !== null && eng.time >= partEnd) {
+            finishRunRef.current(true);
+          } else if (eng.time >= eng.totalTime) {
             eng.playing = false;
             setPlaying(false);
+            finishRunRef.current(false);
           }
         }
       }
@@ -1593,6 +1765,7 @@ export const App: React.FC = () => {
     };
   }, [
     clearAutoTimers,
+    ensureRun,
     getMetronomeCursor,
     getProgressTracker,
     getWaitingNotes,
@@ -1624,6 +1797,7 @@ export const App: React.FC = () => {
     const prevMode = eng.mode;
     setMode(nextMode);
     eng.mode = nextMode;
+    if (nextMode !== prevMode) dropRun(null);
     if (nextMode === 'demo') {
       restartSong(true);
     } else if (prevMode === 'demo') {
@@ -1657,6 +1831,14 @@ export const App: React.FC = () => {
       eng.playing &&
       getPedalCueAt(targetTime, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
     const spanningNotes = seekPlayback(eng, targetTime, getResetEffects(), cueDown);
+    const startMs = Math.max(0, Math.round((eng.time - PREROLL_SEC) * 1000));
+    dropRun({
+      scope: scopeForStart(startMs),
+      start_ms: startMs,
+      end_ms: songMetaRef.current.total_ms,
+      segment: null,
+      endSec: null,
+    });
     prevTimeSecRef.current = -1;
     prevSeekValRef.current = -1;
     if (timeCurRef.current) timeCurRef.current.textContent = fmtTime(eng.time);
@@ -1666,6 +1848,123 @@ export const App: React.FC = () => {
       );
     }
     triggerSpanningDemoNotes(spanningNotes);
+  };
+
+  finishRunRef.current = (pause: boolean) => {
+    const eng = engineRef.current;
+    const run = runRef.current;
+    const spec = runSpecRef.current;
+    runRef.current = null;
+    runSpecRef.current = null;
+    nextRunRef.current = null;
+    if (pause) {
+      pausePlayback(eng, getResetEffects());
+      setPlaying(false);
+    }
+    if (!run || eng.mode === 'demo') return;
+    const report = run.finish();
+    if (!report) return; // E3: nothing to play in this run
+    const plan = segmentPlanRef.current;
+    const totalMs = songMetaRef.current.total_ms;
+    void (async () => {
+      await recordsLoadRef.current;
+      if (engineRef.current.songId !== report.song_id) return;
+      const before = recordsRef.current.get(report.song_id) ?? null;
+      const now = Math.floor(Date.now() / 1000);
+      const { record, outcome } = applyRun(before, report, plan, totalMs, now);
+      // Keep it in memory either way, so the next run compares against this one (R2).
+      recordsRef.current.set(report.song_id, record);
+      setResult({
+        title: report.title,
+        outcome,
+        record,
+        segment: spec?.segment ?? null,
+        total_ms: totalMs,
+      });
+      try {
+        const saved = await backend.saveSongRecord(report.song_id, record);
+        recordsRef.current.set(report.song_id, saved);
+      } catch {
+        if (!recordsToastShownRef.current) {
+          recordsToastShownRef.current = true;
+          showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
+        }
+      }
+    })();
+  };
+
+  /** Starts a run at score time `startMs`, with the usual preroll lead-in before it. */
+  const startRunAt = (startMs: number, spec: RunSpec) => {
+    const eng = engineRef.current;
+    setResult(null);
+    const target = Math.max(0, startMs / 1000);
+    const spanning = seekPlayback(eng, target, getResetEffects(), false);
+    // The lead-in plays no part of the run: notes before the start are out of it.
+    const startSec = PREROLL_SEC + startMs / 1000 - 0.001;
+    for (const n of eng.notes) {
+      if (n.time < startSec) n.hit = true;
+    }
+    dropRun(spec);
+    prevTimeSecRef.current = -1;
+    prevSeekValRef.current = -1;
+    if (eng.playing) {
+      triggerSpanningDemoNotes(spanning);
+    } else {
+      const cueDown = getPedalCueAt(eng.time, eng.totalTime, eng.bpm, eng.beatsPerBar) === 'hold';
+      triggerSpanningDemoNotes(resumePlayback(eng, getPedalSyncEffects(), cueDown));
+      setPlaying(true);
+    }
+  };
+
+  const setSpeedNow = (next: number) => {
+    engineRef.current.speed = next;
+    setSpeed(next);
+  };
+
+  const handlePracticeSegment = (index: number, speedPct?: number) => {
+    const seg = segmentPlanRef.current.segments[index];
+    if (!seg) return;
+    if (speedPct !== undefined) setSpeedNow(speedPct / 100);
+    const endScoreSec =
+      engineRef.current.mode === 'wait'
+        ? seg.end_ms / 1000 - PART_END_EPS_SEC
+        : Math.max(seg.end_ms / 1000, seg.last_note_ms / 1000 + MISS_AFTER_SEC);
+    startRunAt(seg.start_ms, {
+      scope: 'segment',
+      start_ms: seg.start_ms,
+      end_ms: seg.end_ms,
+      segment: index,
+      // The last part ends with the song.
+      endSec: index === segmentPlanRef.current.segments.length - 1 ? null : PREROLL_SEC + endScoreSec,
+    });
+  };
+
+  const handlePracticeFromCell = (cell: number) => {
+    const totalMs = songMetaRef.current.total_ms;
+    const startMs = Math.round((Math.max(0, Math.min(TIMELINE_CELLS - 1, cell)) / TIMELINE_CELLS) * totalMs);
+    startRunAt(startMs, {
+      scope: scopeForStart(startMs),
+      start_ms: startMs,
+      end_ms: totalMs,
+      segment: null,
+      endSec: null,
+    });
+  };
+
+  const handleResultPlayAgain = () => {
+    const seg = result?.outcome.scope === 'segment' ? result.segment : null;
+    if (seg !== null) {
+      handlePracticeSegment(seg);
+      return;
+    }
+    setResult(null);
+    restartSong(true);
+  };
+
+  const handleResultFullTempo = () => {
+    setSpeedNow(1);
+    setResult(null);
+    restartSong(true);
   };
 
   const handleAudioSettingsChange = (next: AudioSettings) => {
@@ -1760,6 +2059,8 @@ export const App: React.FC = () => {
       );
     }
   };
+
+  songsRef.current = songs;
 
   const localizedActiveSong = loadedSong
     ? localizeSong(loadedSong.title, loadedSong.subtitle, locale)
@@ -1887,6 +2188,18 @@ export const App: React.FC = () => {
             <p>{t.dropDesc}</p>
           </div>
         </div>
+      )}
+
+      {result && (
+        <ResultCard
+          locale={locale}
+          view={{ ...result, title: localizedActiveSong?.title ?? result.title }}
+          onPlayAgain={handleResultPlayAgain}
+          onPracticeSegment={handlePracticeSegment}
+          onFullTempo={handleResultFullTempo}
+          onPracticeFromCell={handlePracticeFromCell}
+          onClose={() => setResult(null)}
+        />
       )}
 
       {toast && (

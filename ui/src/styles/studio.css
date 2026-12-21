@@ -1614,3 +1614,98 @@ canvas.waterfall-canvas {
 .toast.error {
   border-left-color: var(--danger);
 }
+
+/* ===== v0.4.0 result card ===== */
+.result-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 5, 8, 0.62);
+  backdrop-filter: blur(6px);
+}
+.result-card {
+  position: relative;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 26px 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+.result-card.expanded { width: min(560px, calc(100vw - 32px)); }
+.result-close {
+  position: absolute; top: 10px; right: 12px;
+  border: 0; background: none; color: var(--text-muted);
+  font-size: 20px; cursor: pointer;
+}
+.result-close:hover { color: var(--text); }
+.result-title { font-size: 18px; font-weight: 600; margin-bottom: 6px; padding-right: 24px; }
+.result-sub { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.result-stars { display: inline-flex; gap: 3px; font-size: 18px; }
+.result-star { color: var(--text-faint); }
+.result-star.on { color: var(--gold); }
+.result-badge {
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--gold-soft); color: var(--gold); font-size: 12px;
+}
+.result-badge.small { margin-left: 8px; font-size: 11px; }
+.result-part-tag { color: var(--text-muted); font-size: 13px; }
+.result-parts { margin-top: 18px; }
+.result-partbar { display: flex; gap: 4px; }
+.result-part {
+  flex: 1; height: 12px; border: 0; border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08); cursor: pointer;
+  transition: background 0.2s, transform 0.15s;
+}
+.result-part:hover { transform: scaleY(1.3); }
+.result-part.lit { background: var(--gold); }
+.result-part.new { box-shadow: 0 0 10px rgba(214, 169, 87, 0.7); }
+.result-part.current { outline: 1px solid var(--line-strong); outline-offset: 2px; }
+.result-parts-caption { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.result-line { margin-top: 16px; font-size: 15px; line-height: 1.5; }
+.result-best { margin-top: 4px; color: var(--text-muted); font-size: 12px; }
+.result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.result-btn {
+  padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: transparent; color: var(--text); font-size: 13px; cursor: pointer;
+}
+.result-btn:hover { border-color: var(--gold); }
+.result-btn.primary { background: var(--gold); border-color: var(--gold); color: #15120a; font-weight: 600; }
+.result-btn.ghost { border-color: transparent; color: var(--text-muted); }
+.result-details { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.result-stats { display: flex; gap: 24px; }
+.result-stats dt { color: var(--text-muted); font-size: 11px; }
+.result-stats dd { margin-top: 4px; font-size: 15px; display: flex; align-items: center; }
+.result-timeline { display: flex; gap: 2px; margin-top: 18px; }
+.result-cell {
+  flex: 1; height: 20px; border: 0; border-radius: 2px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.05);
+}
+.result-cell:hover { outline: 1px solid var(--text-muted); }
+.result-cell.stable { background: rgba(109, 157, 197, 0.75); }
+.result-cell.improved { background: var(--gold); }
+.result-cell.unsteady { background: rgba(210, 138, 124, 0.55); }
+.result-legend {
+  display: flex; justify-content: space-between; gap: 12px; margin-top: 8px;
+  color: var(--text-muted); font-size: 11px;
+}
+.result-legend .keys { display: inline-flex; gap: 10px; }
+.result-legend .legend::before {
+  content: ''; display: inline-block; width: 8px; height: 8px;
+  margin-right: 4px; border-radius: 2px; vertical-align: middle;
+}
+.result-legend .legend.stable::before { background: rgba(109, 157, 197, 0.75); }
+.result-legend .legend.improved::before { background: var(--gold); }
+.result-legend .legend.unsteady::before { background: rgba(210, 138, 124, 0.55); }
+.result-suggestion { margin-top: 16px; font-size: 13px; color: var(--text); text-align: left; }
+button.result-suggestion {
+  width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--gold-soft); cursor: pointer;
+}
+button.result-suggestion:hover { border-color: var(--gold); }
