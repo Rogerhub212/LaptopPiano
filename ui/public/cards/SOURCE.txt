@@ -1,0 +1,44 @@
+source: design/achievement-cards
+commit: 24ca52a1067e64c3a3e2d073e7b9807dc46d1383
+files: 41
+cards.js
+cards.css
+emb/01-m.png
+emb/02-m.png
+emb/03-m.png
+emb/04-m.png
+emb/05-m.png
+emb/06-m.png
+emb/07-m.png
+emb/08-m.png
+emb/09-m.png
+emb/10-m.png
+emb/11-m.png
+emb/12-m.png
+emb/13-m.png
+emb/14-m.png
+emb/15-m.png
+emb/16-m.png
+emb/17-m.png
+emb/18-m.png
+emb/19-m.png
+emb/20-m.png
+emb/21-m.png
+emb/22-m.png
+emb/23-m.png
+emb/24-m.png
+emb/25-m.png
+emb/26-m.png
+emb/27-m.png
+emb/28-m.png
+emb/29-m.png
+emb/30-m.png
+emb/31-m.png
+emb/32-m.png
+emb/33-m.png
+emb/34-m.png
+emb/35-m.png
+emb/36-m.png
+emb/p34.jpg
+emb/p35.jpg
+emb/p36.jpg

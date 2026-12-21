@@ -126,6 +126,28 @@ export interface FreestyleStrings {
   workSub: (bpm: number) => string;
 }
 
+export interface CardStrings {
+  albumTitle: string;
+  albumOpen: string;
+  albumHint: string;
+  progressAria: (got: number, total: number) => string;
+  tiers: { bronze: string; silver: string; gold: string; prism: string };
+  slotAria: (no: number, how: string) => string;
+  cardAria: (no: number, name: string) => string;
+  viewHint: string;
+  viewHintReduced: string;
+  close: string;
+  newCards: (n: number) => string;
+  backfilled: (n: number) => string;
+  gotCard: (names: string) => string;
+  recordsUnavailable: string;
+  loadFailed: string;
+  player: string;
+  noSong: string;
+  /** Fixed lines printed on the design's card backs, keyed by their zh text. */
+  backText: Record<string, string>;
+}
+
 export interface Strings {
   // TopBar
   toggleSidebarTitle: string;
@@ -333,6 +355,7 @@ export interface Strings {
   toastRecordsReset: string;
   result: ResultStrings;
   freestyle: FreestyleStrings;
+  cards: CardStrings;
 }
 
 /** Flow wording follows the 6 / 8 key setting; read at render time through getters below. */
@@ -686,6 +709,26 @@ export const STRINGS: Record<Locale, Strings> = {
       exported: (where) => `已导出：${where}`,
       exportFailed: (msg) => `导出失败：${msg}`,
       workSub: (bpm) => `${Math.round(bpm)} BPM · 作品`,
+    },
+    cards: {
+      albumTitle: '收集册',
+      albumOpen: '收集册',
+      albumHint: '按编号排。点一张已得的卡放大看。',
+      progressAria: (got, total) => `已得 ${got} / ${total} 张`,
+      tiers: { bronze: '铜', silver: '银', gold: '金', prism: '幻彩' },
+      slotAria: (no, how) => `第 ${no} 张，未得：${how}`,
+      cardAria: (no, name) => `第 ${no} 张：${name}`,
+      viewHint: '拖动转卡 · 单击翻面 · Esc 关闭',
+      viewHintReduced: 'Esc 关闭',
+      close: '关闭',
+      newCards: (n) => (n > 1 ? `这一局得到 ${n} 张成就卡` : '这一局得到一张成就卡'),
+      backfilled: (n) => `补发了 ${n} 张成就卡`,
+      gotCard: (names) => `得到成就卡：${names}`,
+      recordsUnavailable: '练习记录读不了，这次成就卡先不记，弹琴和作品不受影响。',
+      loadFailed: '卡面没加载出来，稍后再打开试试。',
+      player: '演奏者',
+      noSong: '—',
+      backText: {},
     },
   },
 
@@ -1045,6 +1088,30 @@ export const STRINGS: Record<Locale, Strings> = {
       exported: (where) => `Exported: ${where}`,
       exportFailed: (msg) => `Export failed: ${msg}`,
       workSub: (bpm) => `${Math.round(bpm)} BPM · Take`,
+    },
+    cards: {
+      albumTitle: 'Card Album',
+      albumOpen: 'Album',
+      albumHint: 'In number order. Click a card you own to look closer.',
+      progressAria: (got, total) => `${got} of ${total} cards`,
+      tiers: { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', prism: 'Prism' },
+      slotAria: (no, how) => `No. ${no}, not yet: ${how}`,
+      cardAria: (no, name) => `No. ${no}: ${name}`,
+      viewHint: 'Drag to turn · Click to flip · Esc to close',
+      viewHintReduced: 'Esc to close',
+      close: 'Close',
+      newCards: (n) => (n > 1 ? `${n} new cards this run` : 'A new card this run'),
+      backfilled: (n) => `${n} achievement card${n > 1 ? 's' : ''} added from your past play`,
+      gotCard: (names) => `New card: ${names}`,
+      recordsUnavailable: "Your practice log can't be read, so cards aren't saved for now. Playing and takes still work.",
+      loadFailed: "The cards didn't load. Try opening the album again later.",
+      player: 'Player',
+      noSong: '—',
+      backText: {
+        '这一刻，你弹的是': 'THIS MOMENT, YOU PLAYED',
+        '授予': 'AWARDED TO',
+        '每张卡都是你弹出来的。': 'Every card here, you played for.',
+      },
     },
   },
 };

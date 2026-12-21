@@ -23,6 +23,8 @@ interface ResultCardProps {
   /** Practice from the start of timeline cell `cell` (0..47). */
   onPracticeFromCell: (cell: number) => void;
   onClose: () => void;
+  /** Shown under the A card (this run's new achievement cards). */
+  below?: React.ReactNode;
 }
 
 const TIMELINE_CELLS = 48;
@@ -60,6 +62,7 @@ export const ResultCard: React.FC<ResultCardProps> = ({
   onFullTempo,
   onPracticeFromCell,
   onClose,
+  below,
 }) => {
   const r = STRINGS[locale].result;
   const { outcome, record } = view;
@@ -127,6 +130,12 @@ export const ResultCard: React.FC<ResultCardProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
+      <div
+        className="result-stack"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
       <section
         className={`result-card${expanded ? ' expanded' : ''}`}
         role="dialog"
@@ -268,6 +277,8 @@ export const ResultCard: React.FC<ResultCardProps> = ({
           </div>
         )}
       </section>
+      {below}
+      </div>
     </div>
   );
 };

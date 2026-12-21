@@ -11,6 +11,9 @@ import { UploadDropIcon } from './components/Icons';
 import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
 import { ResultCard, type ResultView } from './components/ResultCard';
+import { CardAlbum } from './components/cards/CardAlbum';
+import { NewCards } from './components/cards/NewCards';
+import { cardDef, grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
 import { TopBar, type AppMode, type RecPhase } from './components/TopBar';
@@ -53,7 +56,7 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from './types/music';
-import type { RunScope, SegmentPlan, SongRecord } from './types/records';
+import type { AchievementEntry, RunScope, SegmentPlan, SongRecord } from './types/records';
 import { MAX_TAKE_MS } from './types/freestyle';
 import {
   loadFreestyleSettings,
@@ -276,6 +279,20 @@ export const App: React.FC = () => {
     resultOpenRef.current = result !== null;
   }, [result]);
 
+  // ---- 成就卡 (achievement cards, U2) ----
+  /** Owned cards: saved meta ∪ granted this session (even if that save failed, so none shows twice). */
+  const [achievements, setAchievements] = useState<Record<string, AchievementEntry>>({});
+  const achievementsRef = useRef<Record<string, AchievementEntry>>({});
+  /** New cards of the result currently shown; `seq` ties them to that result. */
+  const [resultCards, setResultCards] = useState<{ seq: number; ids: string[] }>({ seq: 0, ids: [] });
+  const resultSeqRef = useRef(0);
+  const [albumOpen, setAlbumOpen] = useState(false);
+  const albumOpenRef = useRef(false);
+  albumOpenRef.current = albumOpen;
+  /** records.json could not be read: cards are neither judged nor written (E7). */
+  const recordsBrokenRef = useRef(false);
+  const cardsToastShownRef = useRef(false);
+
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
     ...audio.levels,
     accomp_mode: 'band',
@@ -405,16 +422,88 @@ export const App: React.FC = () => {
    * Read–change–write of records meta `global`, one at a time so two updates never race.
    * Counters are best effort: a failure is swallowed by the chain and reported to the caller.
    */
-  const updateMetaGlobal = useCallback((change: (global: Record<string, number>) => void) => {
-    const job = metaChainRef.current.then(async () => {
-      const meta = await backend.getRecordsMeta();
-      const global = { ...meta.global };
-      change(global);
-      await backend.saveRecordsMeta({ ...meta, global });
-    });
-    metaChainRef.current = job.catch(() => {});
+  const runMetaJob = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const job = metaChainRef.current.then(work);
+    metaChainRef.current = job.then(
+      () => {},
+      () => {},
+    );
     return job;
   }, []);
+
+  const updateMetaGlobal = useCallback(
+    (change: (global: Record<string, number>) => void) =>
+      runMetaJob(async () => {
+        const meta = await backend.getRecordsMeta();
+        const global = { ...meta.global };
+        change(global);
+        await backend.saveRecordsMeta({ ...meta, global });
+      }),
+    [runMetaJob],
+  );
+
+  /** Says once that cards are off because the records file can't be used (E7). */
+  const noteCardsUnavailable = useCallback(() => {
+    if (cardsToastShownRef.current) return;
+    cardsToastShownRef.current = true;
+    showToast(STRINGS[localeRef.current].cards.recordsUnavailable, true);
+  }, [showToast]);
+
+  /**
+   * Judges the cards against the records in memory and writes every new one into records meta
+   * (after any queued counter update). Returns the new ids, album order; [] when records are unusable.
+   */
+  const grantNewCards = useCallback(
+    (opts: {
+      run?: ReturnType<typeof runFactsOf>;
+      songId?: string;
+      backfilled?: boolean;
+      library?: SongSummary[];
+    }): Promise<string[]> => {
+      if (recordsBrokenRef.current) return Promise.resolve([]);
+      return runMetaJob(async () => {
+        let meta;
+        try {
+          meta = await backend.getRecordsMeta();
+        } catch {
+          recordsBrokenRef.current = true;
+          noteCardsUnavailable();
+          return [];
+        }
+        const { meta: next, ids } = grantCards({
+          meta,
+          songs: Object.fromEntries(recordsRef.current),
+          library: libraryOf(opts.library ?? songsRef.current),
+          run: opts.run,
+          alsoOwned: Object.keys(achievementsRef.current),
+          now: Math.floor(Date.now() / 1000),
+          songId: opts.songId,
+          backfilled: opts.backfilled,
+        });
+        const globalChanged = Object.keys(next.global).some((k) => next.global[k] !== meta.global[k]);
+        let saved = next;
+        if (ids.length > 0 || globalChanged) {
+          try {
+            saved = await backend.saveRecordsMeta(next);
+          } catch {
+            // Kept in memory for this session so none shows twice; written next time a save works.
+            if (!recordsToastShownRef.current) {
+              recordsToastShownRef.current = true;
+              showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
+            }
+          }
+        }
+        achievementsRef.current = {
+          ...saved.achievements,
+          ...next.achievements,
+          ...achievementsRef.current,
+        };
+        setAchievements(achievementsRef.current);
+        return ids;
+      });
+    },
+    [noteCardsUnavailable, runMetaJob, showToast],
+  );
 
   /** Adds the play time counted since the last flush to `play_ms`. */
   const flushPlayMs = useCallback(() => {
@@ -968,21 +1057,36 @@ export const App: React.FC = () => {
         for (const [id, rec] of Object.entries(all)) recordsRef.current.set(id, rec);
         // A damaged records file was set aside: say so once, quietly.
         const notice = await backend.takeRecordsNotice().catch(() => null);
-        if (notice) showToast(STRINGS[localeRef.current].toastRecordsReset);
+        if (notice === 'unreadable') {
+          // Records could not be read at all: cards stay off this session (E7).
+          recordsBrokenRef.current = true;
+          noteCardsUnavailable();
+        } else if (notice) {
+          showToast(STRINGS[localeRef.current].toastRecordsReset);
+        }
       })
       .catch(() => {
         // Playing still works; the backend refuses to overwrite a file it could not read.
-        if (!recordsToastShownRef.current) {
-          recordsToastShownRef.current = true;
-          showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
-        }
+        // Cards are off for this session (E7): neither judged nor written.
+        recordsBrokenRef.current = true;
+        recordsToastShownRef.current = true;
+        noteCardsUnavailable();
       });
 
+    const listLoad = refreshSongList();
     void (async () => {
-      const list = await refreshSongList();
+      const list = await listLoad;
       if (list.length > 0 && !requestedSongIdRef.current) {
         await loadSongById(list[0].id, engineRef.current.layout, null, false);
       }
+    })();
+
+    // C4 backfill: cards the existing records already earn, once, without flipping.
+    void (async () => {
+      await recordsLoadRef.current;
+      const list = await listLoad;
+      const ids = await grantNewCards({ backfilled: true, library: list }).catch(() => []);
+      if (ids.length > 0) showToast(STRINGS[localeRef.current].cards.backfilled(ids.length));
     })();
     return () => {
       importSelection.current.invalidate();
@@ -1503,6 +1607,8 @@ export const App: React.FC = () => {
   // Keyboard event bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // The album handles its own keys (Esc); nothing reaches the piano.
+      if (albumOpenRef.current) return;
       if (resultOpenRef.current) {
         // The result page takes the keyboard: Esc closes it, nothing reaches the piano.
         if (e.key === 'Escape') {
@@ -2088,6 +2194,8 @@ export const App: React.FC = () => {
       const { record, outcome } = applyRun(before, report, plan, totalMs, now);
       // Keep it in memory either way, so the next run compares against this one (R2).
       recordsRef.current.set(report.song_id, record);
+      const seq = ++resultSeqRef.current;
+      setResultCards({ seq, ids: [] });
       setResult({
         title: report.title,
         outcome,
@@ -2104,6 +2212,10 @@ export const App: React.FC = () => {
           showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
         }
       }
+      // This run's new cards, flipped in under the A card (C1); never one already owned (R5).
+      const facts = runFactsOf(report, plan, outcome, new Date());
+      const ids = await grantNewCards({ run: facts, songId: report.song_id }).catch(() => []);
+      if (ids.length > 0 && resultSeqRef.current === seq) setResultCards({ seq, ids });
     })();
   };
 
@@ -2384,11 +2496,18 @@ export const App: React.FC = () => {
     try {
       const title = takeTitle(new Date(), locale);
       const saved = await backend.saveWork(title, takeToMidi(take), take);
-      await refreshSongList();
+      const list = await refreshSongList();
       updateMetaGlobal((g) => {
         g.works_saved = (Number(g.works_saved) || 0) + 1;
       }).catch(() => {});
-      const msg = tf.savedAs(saved.title);
+      // C3: judged right after the counter update; one line in the same toast, no flip.
+      const cardIds = await grantNewCards({ library: list }).catch(() => []);
+      const names = cardIds
+        .map((id) => cardDef(id)?.name[localeRef.current])
+        .filter(Boolean)
+        .join(localeRef.current === 'zh' ? '、' : ', ');
+      const savedMsg = tf.savedAs(saved.title);
+      const msg = names ? `${savedMsg} · ${STRINGS[localeRef.current].cards.gotCard(names)}` : savedMsg;
       showToast(
         auto ? `${tf.autoStopped} · ${msg}` : msg,
         false,
@@ -2576,6 +2695,10 @@ export const App: React.FC = () => {
         }}
         locale={locale}
         onToggleLocale={handleToggleLocale}
+        onOpenAlbum={() => {
+          releaseAllUserKeys();
+          setAlbumOpen(true);
+        }}
         mode={mode}
         onModeChange={handleModeChange}
         autoAccomp={autoAccomp}
@@ -2700,6 +2823,7 @@ export const App: React.FC = () => {
             onPedalChange={handleManualPedal}
             layout={deckLayout}
             audioStatus={audioStatus}
+            freestyle={freestyle}
           />
 
           {freestyle && (
@@ -2747,6 +2871,25 @@ export const App: React.FC = () => {
           onFullTempo={handleResultFullTempo}
           onPracticeFromCell={handlePracticeFromCell}
           onClose={() => setResult(null)}
+          below={
+            resultCards.seq === resultSeqRef.current && resultCards.ids.length > 0 ? (
+              <NewCards
+                locale={locale}
+                ids={resultCards.ids}
+                achievements={achievements}
+                songs={Object.fromEntries(recordsRef.current)}
+              />
+            ) : null
+          }
+        />
+      )}
+
+      {albumOpen && (
+        <CardAlbum
+          locale={locale}
+          achievements={achievements}
+          songs={Object.fromEntries(recordsRef.current)}
+          onClose={() => setAlbumOpen(false)}
         />
       )}
 
