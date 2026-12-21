@@ -67,10 +67,16 @@ export const WorksList: React.FC<WorksListProps> = ({
     onRenameRequestHandled?.();
   }, [renameRequestId, works, onRenameRequestHandled]);
 
+  // The armed button stays armed until the user clicks somewhere else. A timer here made a
+  // second click after 3 s silently arm it again, so the take looked undeletable (E9).
   useEffect(() => {
     if (!confirmId) return;
-    const timer = window.setTimeout(() => setConfirmId(null), 3000);
-    return () => window.clearTimeout(timer);
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as Element).closest?.('.work-btn.danger.confirm')) return;
+      setConfirmId(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
   }, [confirmId]);
 
   const commitRename = async (song: SongSummary) => {
