@@ -2180,6 +2180,7 @@ export const App: React.FC = () => {
         <Sidebar
           locale={locale}
           layout={layout}
+          flowKeyLabels={flowKeyLabels}
           collapsed={sidebarCollapsed}
           songs={songs}
           activeSongId={loadedSong?.id ?? null}

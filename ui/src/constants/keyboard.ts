@@ -72,6 +72,12 @@ export function flowKeyDefs(count: FlowKeyCount): FlowKeyDef[] {
   }));
 }
 
+/** Key hint text per hand, e.g. `S D F` / `J K L`: the first half of the labels is the left hand. */
+export function flowHandLabels(labels: readonly string[]): { left: string; right: string } {
+  const half = Math.ceil(labels.length / 2);
+  return { left: labels.slice(0, half).join(' '), right: labels.slice(half).join(' ') };
+}
+
 /** The 8-key table; kept for callers that predate 6-key mode. */
 export const FLOW_KEYS: FlowKeyDef[] = flowKeyDefs(8);
 

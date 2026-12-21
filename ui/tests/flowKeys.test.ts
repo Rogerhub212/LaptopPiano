@@ -9,6 +9,7 @@ import {
   backendLayoutMode,
   clampFlowLane,
   flowFreePitch,
+  flowHandLabels,
   flowKeyDefs,
   loadFlowKeyCount,
   loadFlowKeys,
@@ -100,6 +101,26 @@ describe('flow key settings', () => {
     const eight = flowKeyDefs(8);
     assert.deepEqual(eight.map((k) => k.label), ['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']);
     assert.equal(eight.filter((k) => k.hand === 'left').length, 4);
+  });
+});
+
+describe('flowHandLabels (sidebar guide)', () => {
+  it('splits 6 labels 3 | 3 and 8 labels 4 | 4', () => {
+    assert.deepEqual(flowHandLabels(['S', 'D', 'F', 'J', 'K', 'L']), {
+      left: 'S D F',
+      right: 'J K L',
+    });
+    assert.deepEqual(flowHandLabels(['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']), {
+      left: 'A S D F',
+      right: 'J K L ;',
+    });
+  });
+
+  it('shows custom bindings', () => {
+    assert.deepEqual(flowHandLabels(['W', 'D', 'F', 'J', 'K', 'L']), {
+      left: 'W D F',
+      right: 'J K L',
+    });
   });
 });
 
