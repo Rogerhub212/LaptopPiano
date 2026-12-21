@@ -639,9 +639,9 @@ const BUILTIN_SONG_EN: Record<string, { title: string; subtitle: string }> = {
     title: 'Moonlight Sonata',
     subtitle: 'Beethoven · C# Minor · 56 BPM',
   },
-  '圣诞快乐，劳伦斯先生': {
-    title: 'Merry Christmas Mr. Lawrence',
-    subtitle: 'Ryuichi Sakamoto · F Major · 96 BPM',
+  'G 大调小步舞曲': {
+    title: 'Minuet in G Major',
+    subtitle: 'Petzold (attr. J. S. Bach) · G Major · 112 BPM',
   },
   '卡农': {
     title: 'Canon in C',

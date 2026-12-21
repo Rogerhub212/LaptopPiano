@@ -45,8 +45,10 @@ Each cell in the first table is the unadjusted stereo RMS in dBFS. The six isola
 | Excerpt | Plus | Pro | Ultra |
 |---|---:|---:|---:|
 | Canon | −25.53 | −25.43 | −25.64 |
-| Merry Christmas, Mr. Lawrence | −23.64 | −23.81 | −23.47 |
+| Merry Christmas, Mr. Lawrence¹ | −23.64 | −23.81 | −23.47 |
 | Soft then loud | −28.38 | −23.29 | −25.34 |
+
+¹ Measured on the v0.3.0 built-in excerpt. v0.3.1 replaced that song with the public-domain Minuet in G Major; these numbers were not re-measured.
 
 The loud-minus-soft RMS difference over two consecutive 4.2 s windows increased from 14.33 dB in Ultra v1 to 14.79 dB in v2 (+0.45 dB before rounding). The highest absolute sample across the three v2 renders was 0.657.
 
