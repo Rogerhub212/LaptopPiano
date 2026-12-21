@@ -8,8 +8,8 @@ import {
   inTimeSegment,
   progressLabel,
   runFactsOf,
-} from '../../../ui/src/components/cards/cardFlow.ts';
-import { CARD_DEFS } from '../../../ui/src/utils/cards.ts';
+} from '../src/components/cards/cardFlow.ts';
+import { CARD_DEFS } from '../src/utils/cards.ts';
 
 type Any = any;
 
