@@ -194,7 +194,7 @@ Roger 原话要点：打字只用食指/中指/无名指，左拇指按空格，
 | 任务 | 执行 | 审 | 允许改的文件 |
 |---|---|---|---|
 | D 6 键排键算法 | codex-impl（worktree `task-D`，分支 `task/v040-D`） | claude-review | `crates/mapper/src/lib.rs`（只改 `KeyLayout` 和 flow 分配的调用处）、`crates/mapper/src/flow6.rs`（新文件）、mapper 的测试 |
-| E 界面：6/8 键切换、键位提示、改键、存设置 | claude-dev（worktree `task-E`，分支 `task/v040-E`） | codex-review | `ui/src/constants/keyboard.ts` `ui/src/App.tsx` `ui/src/components/PianoDeck.tsx` `ui/src/utils/waterfallRenderer.ts` `ui/src/i18n/index.ts` `ui/src/types/music.ts` `ui/src/api/mockSongs.ts` `ui/src/styles/studio.css` `ui/tests/flowKeys.test.ts`（新文件） |
+| E 界面：6/8 键切换、键位提示、改键、存设置 | claude-dev（worktree `task-E`，分支 `task/v040-E`） | codex-review | `ui/src/constants/keyboard.ts` `ui/src/App.tsx` `ui/src/components/PianoDeck.tsx` `ui/src/utils/waterfallRenderer.ts` `ui/src/i18n/index.ts` `ui/src/types/music.ts` `ui/src/api/mockSongs.ts` `ui/src/styles/studio.css` `ui/tests/flowKeys.test.ts`（新文件） `ui/src/components/Sidebar.tsx`（12-21 追加：侧栏键位说明） |
 | QA | codex-qa | — | 只写 `docs/qa/` |
 
 D 和 E 的白名单不重叠，可以并行。E 只依赖 7.2 的契约（`'flow6'` 这个字符串），不依赖 D 的实现。
