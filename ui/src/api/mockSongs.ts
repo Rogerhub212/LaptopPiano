@@ -14,6 +14,8 @@ import type {
   TimelineBeatEvent,
   TimelineNote,
 } from '../types/music';
+import type { RecordedTake } from '../types/freestyle';
+import { takeToMidi, takeToTimelineNotes } from '../utils/midiWrite.ts';
 import { normalizeProgressPct } from '../utils/progressTracker.ts';
 
 type RawEvent = [beat: number, durBeat: number, pitch: number, role: NoteRole];
@@ -103,7 +105,10 @@ const MOCK_SEEDS: MockSongSeed[] = [
 const mockProgress = new Map<string, number>();
 
 export function listMockSongs(): SongSummary[] {
-  return MOCK_SEEDS.map((s) => ({
+  const works = readWebWorks()
+    .sort((a, b) => b.created_at - a.created_at)
+    .map(workSummary);
+  const builtins: SongSummary[] = MOCK_SEEDS.map((s) => ({
     id: s.id,
     title: s.title,
     subtitle: s.subtitle,
@@ -112,6 +117,7 @@ export function listMockSongs(): SongSummary[] {
     beats_per_bar: s.beats_per_bar,
     progress_pct: mockProgress.get(s.id) ?? 0,
   }));
+  return [...works, ...builtins];
 }
 
 /**
@@ -211,4 +217,225 @@ export function saveMockProgress(id: string, progressPct: number): void {
   if (clamped > prev) {
     mockProgress.set(id, clamped);
   }
+}
+
+// ---------- Browser-preview works (PLAN-next §2.5) ----------
+
+export const WORKS_STORAGE_KEY = 'laptoppiano_works_v1';
+const WORK_ID_PREFIX = 'work:';
+const WEB_WORK_ID_PREFIX = 'work:web-';
+const MAX_TITLE_CHARS = 40;
+
+export interface WebWork {
+  id: string;
+  title: string;
+  /** Unix seconds. */
+  created_at: number;
+  take: RecordedTake;
+}
+
+/** Same rule as Rust `validate_song_title`: trimmed, 1–40 characters (code points). */
+export function validateWorkTitle(title: string): string {
+  const trimmed = title.trim();
+  const length = [...trimmed].length;
+  if (length === 0) throw new Error('名称不能为空');
+  if (length > MAX_TITLE_CHARS) throw new Error(`名称最多 ${MAX_TITLE_CHARS} 个字`);
+  return trimmed;
+}
+
+/** Same rule as Rust `validate_rename`: only `work:` ids may be renamed. */
+export function validateWorkRename(id: string, title: string): string {
+  if (!id.startsWith(WORK_ID_PREFIX)) throw new Error('只有自己录的作品可以改名');
+  return validateWorkTitle(title);
+}
+
+/** Same rule as Rust `export_file_name`: safe file name that ends with `.mid`. */
+export function exportFileName(defaultName: string): string {
+  const cleaned = [...defaultName.trim()]
+    .map((c) => (/[<>:"/\\|?*]/.test(c) || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? '_' : c))
+    .join('')
+    .replace(/[. ]+$/, '');
+  const stem = cleaned.length > 0 ? cleaned : 'LaptopPiano';
+  return stem.toLowerCase().endsWith('.mid') ? stem : `${stem}.mid`;
+}
+
+function webStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function isWebWork(value: unknown): value is WebWork {
+  if (typeof value !== 'object' || value === null) return false;
+  const work = value as Partial<WebWork>;
+  return (
+    typeof work.id === 'string' &&
+    work.id.startsWith(WORK_ID_PREFIX) &&
+    typeof work.title === 'string' &&
+    typeof work.created_at === 'number' &&
+    typeof work.take === 'object' &&
+    work.take !== null &&
+    Array.isArray(work.take.notes)
+  );
+}
+
+export function readWebWorks(): WebWork[] {
+  const store = webStorage();
+  if (!store) return [];
+  try {
+    const parsed: unknown = JSON.parse(store.getItem(WORKS_STORAGE_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter(isWebWork) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeWebWorks(works: WebWork[]): void {
+  const store = webStorage();
+  if (!store) throw new Error('浏览器存储不可用，作品没有保存');
+  try {
+    store.setItem(WORKS_STORAGE_KEY, JSON.stringify(works));
+  } catch {
+    throw new Error('浏览器存储已满或不可用，作品没有保存');
+  }
+}
+
+function workSummary(work: WebWork): SongSummary {
+  const bpm = Math.round(work.take.bpm || 120);
+  return {
+    id: work.id,
+    title: work.title,
+    subtitle: `作品 · ${bpm} BPM · ${work.take.notes.length} 音符`,
+    source_type: 'work',
+    bpm,
+    beats_per_bar: work.take.beats_per_bar || 4,
+    progress_pct: mockProgress.get(work.id) ?? 0,
+  };
+}
+
+export function saveMockWork(title: string, take: RecordedTake): SongSummary {
+  const clean = validateWorkTitle(title);
+  if (take.notes.length === 0) throw new Error('这段录音里没有音符');
+  const works = readWebWorks();
+  let stamp = Date.now();
+  while (works.some((w) => w.id === `${WEB_WORK_ID_PREFIX}${stamp}`)) stamp += 1;
+  const work: WebWork = {
+    id: `${WEB_WORK_ID_PREFIX}${stamp}`,
+    title: clean,
+    created_at: Math.floor(Date.now() / 1000),
+    take,
+  };
+  writeWebWorks([work, ...works]);
+  return workSummary(work);
+}
+
+export function renameMockSong(id: string, title: string): SongSummary {
+  const clean = validateWorkRename(id, title);
+  const works = readWebWorks();
+  const work = works.find((w) => w.id === id);
+  if (!work) throw new Error(`曲库中找不到曲目：${id}`);
+  work.title = clean;
+  writeWebWorks(works);
+  return workSummary(work);
+}
+
+export function deleteMockSong(id: string): void {
+  if (!id.startsWith(WORK_ID_PREFIX)) throw new Error('网页预览里只能删除自己录的作品');
+  const works = readWebWorks();
+  const next = works.filter((w) => w.id !== id);
+  if (next.length === works.length) throw new Error(`曲库中找不到曲目：${id}`);
+  writeWebWorks(next);
+  mockProgress.delete(id);
+}
+
+export function loadMockWork(
+  id: string,
+  layout: LayoutMode,
+  flowKeyCount: FlowKeyCount = getActiveFlowKeyCount(),
+): LoadedSong | null {
+  const work = readWebWorks().find((w) => w.id === id);
+  if (!work) return null;
+  const mapped = takeToTimelineNotes(work.take);
+  let snapped = 0;
+  const placed: TimelineNote[] = mapped.notes.map((note) => {
+    const pitch = effectivePitch(note.original_pitch, layout);
+    if (pitch !== note.original_pitch) snapped++;
+    return { ...note, pitch, is_black: ALL_KEYS_BY_PITCH.get(pitch)?.isBlack ?? note.is_black };
+  });
+  const notes = layout === 'flow' ? assignMockFlowLanes(placed, flowKeyCount) : placed;
+  const beatsPerBar = Math.max(1, work.take.beats_per_bar || 4);
+  const msPerBeat = 60000 / mapped.bpm;
+  const beatEvents: TimelineBeatEvent[] = [];
+  for (let beatIdx = 0; beatIdx * msPerBeat < mapped.total_ms; beatIdx += 1) {
+    const beatInBar = beatIdx % beatsPerBar;
+    beatEvents.push({
+      time_ms: beatIdx * msPerBeat,
+      bar_index: Math.floor(beatIdx / beatsPerBar),
+      beat_in_bar: beatInBar,
+      accent: beatInBar === 0 ? 'strong' : beatsPerBar === 4 && beatInBar === 2 ? 'medium' : 'weak',
+    });
+  }
+  return {
+    id: work.id,
+    title: work.title,
+    subtitle: workSummary(work).subtitle,
+    timeline: {
+      notes,
+      bpm: mapped.bpm,
+      beats_per_bar: beatsPerBar,
+      total_ms: mapped.total_ms,
+      transpose: 0,
+      snapped,
+      folded: 0,
+      uses_black_keys: notes.some((n) => n.role === 'melody' && n.is_black),
+      tracks: [{ index: 0, name: '作品', note_count: notes.length }],
+      pedal_events: mapped.pedal_events,
+      beat_events: beatEvents,
+    },
+  };
+}
+
+/** Browser-preview stand-in for built-in export: rebuild a take from the mock seed. */
+function mockSeedTake(id: string): RecordedTake | null {
+  const seed = MOCK_SEEDS.find((s) => s.id === id);
+  if (!seed) return null;
+  const msPerBeat = 60000 / seed.bpm;
+  const notes = seed.events.map(([beat, durBeat, pitch, role]) => ({
+    start_ms: Math.round(beat * msPerBeat),
+    end_ms: Math.round((beat + durBeat) * msPerBeat),
+    pitch,
+    velocity: role === 'accompaniment' ? 79 : 108,
+    channel: role === 'accompaniment' ? 1 : 0,
+    program: 0,
+  }));
+  const duration = notes.reduce((m, n) => Math.max(m, n.end_ms), 0) + 500;
+  return { notes, pedals: [], bpm: seed.bpm, beats_per_bar: seed.beats_per_bar, duration_ms: duration };
+}
+
+/** MIDI bytes the browser preview can export for `id` (works and mock built-ins). */
+export function mockSongMidiBytes(id: string): Uint8Array {
+  const work = readWebWorks().find((w) => w.id === id);
+  const take = work?.take ?? mockSeedTake(id);
+  if (!take) throw new Error(`曲库中找不到曲目：${id}`);
+  return takeToMidi(take);
+}
+
+/** Download the song as a `.mid` file; returns the file name used. */
+export function exportMockSongMidi(id: string, defaultName: string): string {
+  const bytes = mockSongMidiBytes(id);
+  const fileName = exportFileName(defaultName);
+  const blob = new Blob([bytes as BlobPart], { type: 'audio/midi' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  // Revoking right away can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return fileName;
 }

@@ -13,9 +13,19 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from '../types/music';
-import type { RecordsFile, SongRecord } from '../types/records';
+import type { RecordedTake } from '../types/freestyle';
+import type { RecordsFile, RecordsMeta, SongRecord } from '../types/records';
 import { backendLayoutMode } from '../constants/keyboard';
-import { listMockSongs, loadMockSong, saveMockProgress } from './mockSongs';
+import {
+  deleteMockSong,
+  exportMockSongMidi,
+  listMockSongs,
+  loadMockSong,
+  loadMockWork,
+  renameMockSong,
+  saveMockProgress,
+  saveMockWork,
+} from './mockSongs';
 import { WebPianoAudio } from './webAudio';
 import { normalizeProgressPct } from '../utils/progressTracker';
 
@@ -227,7 +237,69 @@ export const backend = {
         track: track ?? null,
       });
     }
+    if (id.startsWith('work:')) {
+      const work = loadMockWork(id, layout);
+      if (!work) throw new Error(`曲库中找不到曲目：${id}`);
+      return work;
+    }
     return loadMockSong(id, layout);
+  },
+
+  /**
+   * Save a freestyle take as a work. Desktop stores `bytes` (from `takeToMidi`);
+   * the browser preview stores `take` itself, so it is required there.
+   */
+  async saveWork(title: string, bytes: Uint8Array, take?: RecordedTake): Promise<SongSummary> {
+    if (isTauriRuntime()) {
+      return await invoke<SongSummary>('save_work', { title, bytes: Array.from(bytes) });
+    }
+    if (!take) throw new Error('网页预览保存作品需要录音数据');
+    return saveMockWork(title, take);
+  },
+
+  /** Only `work:` songs; title is trimmed and must be 1–40 characters. */
+  async renameSong(id: string, title: string): Promise<SongSummary> {
+    if (isTauriRuntime()) {
+      return await invoke<SongSummary>('rename_song', { id, title });
+    }
+    return renameMockSong(id, title);
+  },
+
+  /**
+   * Desktop: save dialog, resolves to the written path or `null` when cancelled.
+   * Browser preview: triggers a download and resolves to the file name.
+   */
+  async exportSongMidi(id: string, defaultName: string): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return await invoke<string | null>('export_song_midi', { id, defaultName });
+    }
+    return exportMockSongMidi(id, defaultName);
+  },
+
+  async getRecordsMeta(): Promise<RecordsMeta> {
+    if (isTauriRuntime()) {
+      return await invoke<RecordsMeta>('get_records_meta');
+    }
+    const records = readWebRecords();
+    return { global: records.global, achievements: records.achievements };
+  },
+
+  /** Desktop guard-merges (counters only go up, unlocks keep the earliest time). Browser preview stores as-is. */
+  async saveRecordsMeta(meta: RecordsMeta): Promise<RecordsMeta> {
+    if (isTauriRuntime()) {
+      return await invoke<RecordsMeta>('save_records_meta', { meta });
+    }
+    const records = readWebRecords();
+    records.global = { ...records.global, ...meta.global };
+    records.achievements = { ...records.achievements, ...meta.achievements };
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(records));
+      } catch {
+        // Browser preview remains usable when storage is unavailable or full.
+      }
+    }
+    return { global: records.global, achievements: records.achievements };
   },
 
   async importMidiFile(path: string): Promise<SongSummary> {
@@ -264,7 +336,9 @@ export const backend = {
   async deleteSong(id: string): Promise<void> {
     if (isTauriRuntime()) {
       await invoke('delete_song', { id });
+      return;
     }
+    deleteMockSong(id);
   },
 
   async saveProgress(id: string, progressPct: number): Promise<void> {
