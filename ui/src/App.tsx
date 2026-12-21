@@ -12,10 +12,19 @@ import { WaterfallStage } from './components/WaterfallStage';
 import {
   KEY_TO_BLACK,
   KEY_TO_WHITE,
+  FLOW_COUNT_STORAGE,
   PREROLL_SEC,
+  clampFlowLane,
   clusterPitchForKey,
+  defaultFlowKeys,
   effectivePitch,
   flowFreePitch,
+  flowKeysStorageKey,
+  getActiveFlowKeyCount,
+  loadFlowKeyCount,
+  loadFlowKeys,
+  setActiveFlowKeyCount,
+  type FlowKeyCount,
 } from './constants/keyboard';
 import {
   STRINGS,
@@ -77,8 +86,6 @@ import { ImportSelectionGuard, SongSwitchCoordinator, type SongLoadRequest } fro
 
 const MIDI_EXTS = ['.mid', '.midi'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac'];
-const FLOW_KEYS_STORAGE = 'laptoppiano_flow_keys';
-const DEFAULT_FLOW_KEYS = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
 const HOLD_MIN_DUR_SEC = 0.55;
 /** Past this, an unplayed note can no longer be hit (follow windows are 0.30 / 0.34 s). */
 const MISS_AFTER_SEC = 0.34;
@@ -97,19 +104,19 @@ interface RunSpec {
   endSec: number | null;
 }
 
-function loadFlowKeys(): string[] {
+/** Saved 6 / 8 key choice, made active for song loading before the first load. */
+function initFlowKeyCount(): FlowKeyCount {
+  const count = loadFlowKeyCount();
+  setActiveFlowKeyCount(count);
+  return count;
+}
+
+function saveFlowSetting(key: string, value: string): void {
   try {
-    const raw = window.localStorage.getItem(FLOW_KEYS_STORAGE);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length === 8 && parsed.every((k) => typeof k === 'string')) {
-        return parsed.map((k) => k.toLowerCase());
-      }
-    }
+    window.localStorage.setItem(key, value);
   } catch {
     // ignore storage errors
   }
-  return [...DEFAULT_FLOW_KEYS];
 }
 
 function formatKeyLabel(k: string): string {
@@ -185,7 +192,24 @@ export const App: React.FC = () => {
 
   const [mode, setMode] = useState<PlayMode>('follow');
   const [layout, setLayout] = useState<LayoutMode>('flow');
-  const [flowKeys, setFlowKeys] = useState<string[]>(() => loadFlowKeys());
+  const [flowKeyCount, setFlowKeyCount] = useState<FlowKeyCount>(initFlowKeyCount);
+  const flowKeyCountRef = useRef<FlowKeyCount>(flowKeyCount);
+  /** Key count the loaded song's lanes were mapped with; restored when a reload fails. */
+  const activeFlowKeyCountRef = useRef<FlowKeyCount>(flowKeyCount);
+  const applyFlowKeyCountRef = useRef<(count: FlowKeyCount) => void>(() => {});
+  /** Bindings per key count: 6 keys and 8 keys are customised and stored separately. */
+  const [flowKeysByCount, setFlowKeysByCount] = useState<Record<FlowKeyCount, string[]>>(() => ({
+    6: loadFlowKeys(6),
+    8: loadFlowKeys(8),
+  }));
+  const flowKeys = flowKeysByCount[flowKeyCount];
+  const persistedFlowKeysRef = useRef(flowKeysByCount);
+  const updateFlowKeys = useCallback((update: (prev: string[]) => string[]) => {
+    setFlowKeysByCount((prev) => {
+      const count = flowKeyCountRef.current;
+      return { ...prev, [count]: update(prev[count]) };
+    });
+  }, []);
   const [capturingFlowLane, setCapturingFlowLane] = useState<number | null>(null);
   const capturingFlowLaneRef = useRef<number | null>(null);
   useEffect(() => {
@@ -288,7 +312,7 @@ export const App: React.FC = () => {
     pressedFlowLanes: new Set<number>(),
     activeHoldByLane: new Map<number, RuntimeNote>(),
     activeHoldByPitch: new Map<number, RuntimeNote>(),
-    flowKeyBindings: loadFlowKeys(),
+    flowKeyBindings: loadFlowKeys(loadFlowKeyCount()),
     sustainedPitches: new Set<number>(),
     pedalDown: false,
     manualPedalDown: false,
@@ -374,7 +398,7 @@ export const App: React.FC = () => {
   const laneGeometry = useCallback((id: number, flow: boolean) => {
     const width = canvasSizeRef.current.width;
     if (width <= 0) return null;
-    return flow ? flowLaneXAndW(id, width) : laneXAndW(id, width);
+    return flow ? flowLaneXAndW(id, width, flowKeyCountRef.current) : laneXAndW(id, width);
   }, []);
 
   /** Thin fixed-brightness light on the key edge; only for a press that hit its target note. */
@@ -595,11 +619,14 @@ export const App: React.FC = () => {
     const eng = engineRef.current;
     resetPlaybackState(eng, getResetEffects(), { clearAllNotesHold: true });
 
+    // Lanes were mapped for the active key count; clamp anything missing or out of range.
+    const flowCount = getActiveFlowKeyCount();
     const runtimeNotes: RuntimeNote[] = loaded.timeline.notes
       .map((n) => {
         const dur = Math.max(0.08, n.duration_ms / 1000);
         return {
           ...n,
+          flow_lane: req.layout === 'flow' ? clampFlowLane(n.flow_lane, flowCount) : n.flow_lane,
           time: PREROLL_SEC + n.time_ms / 1000,
           dur,
           isHold: n.role === 'melody' && !n.is_drum && dur >= HOLD_MIN_DUR_SEC,
@@ -661,6 +688,7 @@ export const App: React.FC = () => {
 
     activeSongIdRef.current = loaded.id;
     activeLayoutRef.current = req.layout;
+    activeFlowKeyCountRef.current = flowCount;
     activeTrackRef.current = req.track;
     requestedSongIdRef.current = loaded.id;
     requestedTrackRef.current = req.track;
@@ -684,6 +712,7 @@ export const App: React.FC = () => {
       setCapturingFlowLane(null);
       engineRef.current.layout = activeLayoutRef.current;
       setLayout(activeLayoutRef.current);
+      applyFlowKeyCountRef.current(activeFlowKeyCountRef.current);
       prevTargetPitchesRef.current.clear();
       prevTargetFlowRef.current.clear();
     }
@@ -770,12 +799,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     engineRef.current.flowKeyBindings = flowKeys;
-    try {
-      window.localStorage.setItem(FLOW_KEYS_STORAGE, JSON.stringify(flowKeys));
-    } catch {
-      // ignore
-    }
   }, [flowKeys]);
+
+  // Write only the bindings that changed; the 8-key list keeps its old storage key and format.
+  useEffect(() => {
+    for (const count of [6, 8] as const) {
+      if (flowKeysByCount[count] === persistedFlowKeysRef.current[count]) continue;
+      saveFlowSetting(flowKeysStorageKey(count), JSON.stringify(flowKeysByCount[count]));
+    }
+    persistedFlowKeysRef.current = flowKeysByCount;
+  }, [flowKeysByCount]);
 
   useEffect(() => {
     engineRef.current.ergoOverlap = ergoOverlap;
@@ -1264,7 +1297,8 @@ export const App: React.FC = () => {
       if (hitTarget) spawnHitGlow(lane, true);
 
       const soundPitch =
-        targetNote?.sound_pitch ?? flowFreePitch(lane, eng.scaleTonic, eng.scaleIsMinor);
+        targetNote?.sound_pitch ??
+        flowFreePitch(lane, eng.scaleTonic, eng.scaleIsMinor, flowKeyCountRef.current);
       const vel = targetNote?.velocity ?? 104;
       playWithSmartHarmony(flowPressKey(lane), soundPitch, vel, targetNote?.harmony_pitches, 'user');
     },
@@ -1354,7 +1388,7 @@ export const App: React.FC = () => {
           return;
         }
         if (k.length === 1 && k !== ' ') {
-          setFlowKeys((prev) => {
+          updateFlowKeys((prev) => {
             const next = [...prev];
             const existingIdx = next.indexOf(k);
             if (existingIdx !== -1 && existingIdx !== capLane) {
@@ -1992,6 +2026,31 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Switches between 6 and 8 Flow keys (bindings, deck, lanes and wording) and saves the choice. */
+  const applyFlowKeyCount = (next: FlowKeyCount) => {
+    flowKeyCountRef.current = next;
+    setActiveFlowKeyCount(next);
+    setFlowKeyCount(next);
+    engineRef.current.flowKeyBindings = flowKeysByCount[next];
+    saveFlowSetting(FLOW_COUNT_STORAGE, String(next));
+  };
+  applyFlowKeyCountRef.current = applyFlowKeyCount;
+
+  const handleFlowKeyCountChange = (next: FlowKeyCount) => {
+    if (next === flowKeyCountRef.current) return;
+    importSelection.current.invalidate();
+    releaseAllUserKeys();
+    setCapturingFlowLane(null);
+    flowElementsRef.current.forEach((el) => el.classList.remove('target'));
+    prevTargetFlowRef.current.clear();
+    applyFlowKeyCount(next);
+    // Lanes depend on the key count, so the current song is mapped again.
+    const targetSongId = requestedSongIdRef.current ?? loadedSong?.id;
+    if (targetSongId && engineRef.current.layout === 'flow') {
+      void loadSongById(targetSongId, 'flow', requestedTrackRef.current, false);
+    }
+  };
+
   const handleSelectTrack = (trackIndex: number | null) => {
     importSelection.current.invalidate();
     requestedTrackRef.current = trackIndex;
@@ -2109,7 +2168,7 @@ export const App: React.FC = () => {
         capturingFlowLane={capturingFlowLane}
         onStartCaptureFlowLane={setCapturingFlowLane}
         onResetFlowKeys={() => {
-          setFlowKeys([...DEFAULT_FLOW_KEYS]);
+          updateFlowKeys(() => defaultFlowKeys(flowKeyCountRef.current));
           setCapturingFlowLane(null);
         }}
         tracks={loadedSong?.timeline.tracks ?? []}
@@ -2121,6 +2180,7 @@ export const App: React.FC = () => {
         <Sidebar
           locale={locale}
           layout={layout}
+          flowKeyLabels={flowKeyLabels}
           collapsed={sidebarCollapsed}
           songs={songs}
           activeSongId={loadedSong?.id ?? null}
@@ -2159,6 +2219,8 @@ export const App: React.FC = () => {
             layout={layout}
             ergoOverlap={ergoOverlap}
             flowKeyLabels={flowKeyLabels}
+            flowKeyCount={flowKeyCount}
+            onFlowKeyCountChange={handleFlowKeyCountChange}
             usedBlackPitches={usedBlackPitches}
             keyElementsRef={keyElementsRef}
             flowElementsRef={flowElementsRef}

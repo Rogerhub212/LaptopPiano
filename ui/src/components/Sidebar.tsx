@@ -1,5 +1,5 @@
 import React from 'react';
-import { CLUSTER_KEYS, type OctaveZone } from '../constants/keyboard';
+import { CLUSTER_KEYS, flowHandLabels, type OctaveZone } from '../constants/keyboard';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
@@ -28,6 +28,8 @@ const CLUSTER_GUIDE = [
 interface SidebarProps {
   locale: Locale;
   layout: LayoutMode;
+  /** Current Flow key labels (6 or 8), shown in the Flow guide. */
+  flowKeyLabels: string[];
   collapsed: boolean;
   songs: SongSummary[];
   activeSongId: string | null;
@@ -50,6 +52,7 @@ const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
 export const Sidebar: React.FC<SidebarProps> = ({
   locale,
   layout,
+  flowKeyLabels,
   collapsed,
   songs,
   activeSongId,
@@ -214,12 +217,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <span className="zone-dot" style={{ background: 'var(--low)' }} />
             {t.guideFlowLeft}
-            <b>A S D F</b>
+            <b>{flowHandLabels(flowKeyLabels).left}</b>
           </div>
           <div>
             <span className="zone-dot" style={{ background: 'var(--mid)' }} />
             {t.guideFlowRight}
-            <b>J K L ;</b>
+            <b>{flowHandLabels(flowKeyLabels).right}</b>
           </div>
           <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
             {t.guideFlowHintLine1Prefix}

@@ -1,14 +1,16 @@
 import {
   ALL_KEYS_BY_PITCH,
-  FLOW_KEYS,
   PREROLL_SEC,
   WHITE_KEYS,
+  clampFlowLane,
   effectivePitch,
+  flowKeyDefs,
   keyLabelForPitch,
   pitchToName,
   smartDisplayKeys,
   zoneColor,
-} from '../constants/keyboard';
+  type FlowKeyCount,
+} from '../constants/keyboard.ts';
 import type { BeamEffect, HarmonyMode, LayoutMode, RuntimeNote } from '../types/music';
 
 export interface LaneGeometry {
@@ -25,26 +27,34 @@ const ZONE_ACCENTS: Record<'low' | 'mid' | 'high', string> = {
   high: '#d28a7c',
 };
 
-/** Geometry for 8-key Flow mode (`A S D F | J K L ;`), centered cleanly with a subtle hand split. */
-export function flowLaneXAndW(lane: number, width: number): LaneGeometry {
-  const safeLane = Math.max(0, Math.min(7, lane));
+/**
+ * Geometry for Flow mode, `S D F | J K L` (6 keys) or `A S D F | J K L ;` (8 keys): one lane per
+ * key, centered, with a gap between the hands. Matches the PianoDeck flow keys.
+ */
+export function flowLaneXAndW(lane: number, width: number, count: FlowKeyCount = 8): LaneGeometry {
+  const half = count / 2;
+  const safeLane = clampFlowLane(lane, count);
   const maxDeckW = Math.min(width - 44, 780);
   const startX = (width - maxDeckW) * 0.5;
   const centerGap = 24;
   const keyGap = 8;
-  const keyW = (maxDeckW - centerGap - keyGap * 6) / 8;
-  const x =
-    safeLane < 4
-      ? startX + safeLane * (keyW + keyGap)
-      : startX + 4 * keyW + 3 * keyGap + centerGap + (safeLane - 4) * (keyW + keyGap);
-  const zone: 'low' | 'mid' | 'high' = safeLane < 4 ? 'low' : 'mid';
+  const keyW = (maxDeckW - centerGap - keyGap * (count - 2)) / count;
+  const left = safeLane < half;
+  const x = left
+    ? startX + safeLane * (keyW + keyGap)
+    : startX + half * keyW + (half - 1) * keyGap + centerGap + (safeLane - half) * (keyW + keyGap);
   return {
     x,
     w: keyW,
-    color: safeLane < 4 ? '#6d9dc5' : '#d6a957',
-    zone,
+    color: left ? '#6d9dc5' : '#d6a957',
+    zone: left ? 'low' : 'mid',
     isBlack: false,
   };
+}
+
+/** Key count implied by the Flow labels handed to the renderer (6 labels = 6-key mode). */
+export function flowCountForLabels(labels: readonly string[]): FlowKeyCount {
+  return labels.length === 6 ? 6 : 8;
 }
 
 export function laneXAndW(pitch: number, width: number): LaneGeometry {
@@ -175,6 +185,8 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   } = params;
 
   if (w <= 0 || h <= 0) return;
+  const flowCount = flowCountForLabels(flowKeyLabels);
+  const flowDefs = flowKeyDefs(flowCount);
 
   // 1. Pure obsidian velvet stage — zero background clutter
   ctx.clearRect(0, 0, w, h);
@@ -183,7 +195,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   const pxPerSec = (hitY - 14) / lookahead;
   const pad = 22;
 
-  // Subtle center hand-divider hairline in 8-key Flow mode
+  // Subtle center hand-divider hairline in Flow mode
   if (layout === 'flow') {
     const cx = Math.round(w * 0.5) + 0.5;
     const divGrad = ctx.createLinearGradient(0, 48, 0, hitY);
@@ -283,8 +295,8 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       continue;
     }
 
-    const flowIdx = n.flow_lane ?? 3;
-    const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w) : laneXAndW(p, w);
+    const flowIdx = clampFlowLane(n.flow_lane, flowCount);
+    const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w, flowCount) : laneXAndW(p, w);
     const yBottom = hitY - (n.time - time) * pxPerSec;
     const yTop = hitY - (endT - time) * pxPerSec;
     const rawH = yBottom - yTop - 6;
@@ -389,7 +401,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
         const cy = headY + headH * 0.5 + 0.5;
         ctx.fillStyle = '#181a22';
         if (layout === 'flow') {
-          const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+          const keyLbl = flowKeyLabels[flowIdx] ?? flowDefs[flowIdx]?.label ?? '?';
           ctx.font = '700 14px "Inter", -apple-system, sans-serif';
           ctx.fillText(keyLbl, cx, cy);
         } else {
@@ -468,7 +480,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     let promoted = prevPromotedErgo;
     if (layout === 'flow') {
       const cx = lane.x + lane.w * 0.5;
-      const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+      const keyLbl = flowKeyLabels[flowIdx] ?? flowDefs[flowIdx]?.label ?? '?';
       if (barH >= 38) {
         ctx.fillStyle = 'rgba(24, 26, 34, 0.42)';
         ctx.font = '500 9.5px "Inter", -apple-system, sans-serif';

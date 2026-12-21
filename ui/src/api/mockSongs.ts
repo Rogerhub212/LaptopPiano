@@ -1,4 +1,10 @@
-import { ALL_KEYS_BY_PITCH, effectivePitch } from '../constants/keyboard';
+import {
+  ALL_KEYS_BY_PITCH,
+  clampFlowLane,
+  effectivePitch,
+  getActiveFlowKeyCount,
+  type FlowKeyCount,
+} from '../constants/keyboard.ts';
 import type {
   BeatAccent,
   LayoutMode,
@@ -8,7 +14,7 @@ import type {
   TimelineBeatEvent,
   TimelineNote,
 } from '../types/music';
-import { normalizeProgressPct } from '../utils/progressTracker';
+import { normalizeProgressPct } from '../utils/progressTracker.ts';
 
 type RawEvent = [beat: number, durBeat: number, pitch: number, role: NoteRole];
 
@@ -108,23 +114,43 @@ export function listMockSongs(): SongSummary[] {
   }));
 }
 
-export function loadMockSong(id: string, layout: LayoutMode): LoadedSong {
+/**
+ * Browser-preview stand-in for the backend Flow mapper: spreads melody pitches evenly over the
+ * lanes. Notes that already carry a lane keep it; every lane ends up inside 0..count-1.
+ */
+export function assignMockFlowLanes(notes: TimelineNote[], count: FlowKeyCount): TimelineNote[] {
+  const melody = notes.filter((n) => n.role === 'melody').map((n) => n.pitch);
+  const lo = melody.length > 0 ? Math.min(...melody) : 60;
+  const hi = melody.length > 0 ? Math.max(...melody) : 72;
+  const span = Math.max(1, hi - lo);
+  return notes.map((n) => {
+    const guess =
+      n.flow_lane ?? Math.round(((Math.max(lo, Math.min(hi, n.pitch)) - lo) / span) * (count - 1));
+    return { ...n, flow_lane: clampFlowLane(guess, count) };
+  });
+}
+
+export function loadMockSong(
+  id: string,
+  layout: LayoutMode,
+  flowKeyCount: FlowKeyCount = getActiveFlowKeyCount(),
+): LoadedSong {
   const seed = MOCK_SEEDS.find((s) => s.id === id) ?? MOCK_SEEDS[0];
   const msPerBeat = (60 / seed.bpm) * 1000;
   let snapped = 0;
 
-  const notes: TimelineNote[] = seed.events
+  const mapped: TimelineNote[] = seed.events
     .map((ev, idx) => {
       const [beat, durBeat, origPitch, role] = ev;
-      const mapped = effectivePitch(origPitch, layout);
-      if (mapped !== origPitch) snapped++;
-      const isBlack = ALL_KEYS_BY_PITCH.get(mapped)?.isBlack ?? false;
+      const pitch = effectivePitch(origPitch, layout);
+      if (pitch !== origPitch) snapped++;
+      const isBlack = ALL_KEYS_BY_PITCH.get(pitch)?.isBlack ?? false;
       return {
         id: idx,
         time_ms: Math.round(beat * msPerBeat),
         duration_ms: Math.round(durBeat * msPerBeat),
         beat,
-        pitch: mapped,
+        pitch,
         original_pitch: origPitch,
         velocity: role === 'accompaniment' ? 0.62 : 0.85,
         role,
@@ -132,6 +158,7 @@ export function loadMockSong(id: string, layout: LayoutMode): LoadedSong {
       };
     })
     .sort((a, b) => a.time_ms - b.time_ms || a.pitch - b.pitch);
+  const notes: TimelineNote[] = layout === 'flow' ? assignMockFlowLanes(mapped, flowKeyCount) : mapped;
 
   const totalMs =
     notes.reduce((m, n) => Math.max(m, n.time_ms + n.duration_ms), 0) + 1500;
