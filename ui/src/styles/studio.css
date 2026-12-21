@@ -1470,7 +1470,7 @@ canvas.waterfall-canvas {
   margin: 0 auto;
 }
 
-.flow-hand {
+.flow-group {
   flex: 1;
   display: flex;
   gap: 8px;
@@ -1494,18 +1494,8 @@ canvas.waterfall-canvas {
   line-height: 1.1;
 }
 
-.flow-hand-tag {
-  font-size: 10px;
-  letter-spacing: 0.6px;
-  color: #828899;
-}
-
 .wkey.flow-key.target .flow-cap {
   color: #111318;
-}
-
-.wkey.flow-key.target .flow-hand-tag {
-  color: rgba(17, 19, 24, 0.65);
 }
 
 /* 6 / 8 key switch, parked in the deck's left margin */

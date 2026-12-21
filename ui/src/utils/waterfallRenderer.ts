@@ -28,8 +28,9 @@ const ZONE_ACCENTS: Record<'low' | 'mid' | 'high', string> = {
 };
 
 /**
- * Geometry for Flow mode, `S D F | J K L` (6 keys) or `A S D F | J K L ;` (8 keys): one lane per
- * key, centered, with a gap between the hands. Matches the PianoDeck flow keys.
+ * Geometry for Flow mode, `A S D | J K L` (6 keys) or `A S D F | J K L ;` (8 keys): one lane per
+ * key, centered, with a gap in the middle like the real keyboard. Every lane has the same colour
+ * (no left / right hand colouring). Matches the PianoDeck flow keys.
  */
 export function flowLaneXAndW(lane: number, width: number, count: FlowKeyCount = 8): LaneGeometry {
   const half = count / 2;
@@ -46,8 +47,8 @@ export function flowLaneXAndW(lane: number, width: number, count: FlowKeyCount =
   return {
     x,
     w: keyW,
-    color: left ? '#6d9dc5' : '#d6a957',
-    zone: left ? 'low' : 'mid',
+    color: '#d6a957',
+    zone: 'mid',
     isBlack: false,
   };
 }

@@ -169,8 +169,7 @@ export interface Strings {
   emptyDropHint: string;
   deleteSongTitle: string;
   guideFlowHead: string;
-  guideFlowLeft: string;
-  guideFlowRight: string;
+  guideFlowKeys: string;
   guideFlowHintLine1Prefix: string;
   guideFlowHintLine1Suffix: string;
   guideFlowHintLine2: string;
@@ -223,8 +222,6 @@ export interface Strings {
   toastTierCancelFailed: (msg: string) => string;
 
   // PianoDeck
-  leftHand: string;
-  rightHand: string;
 
   // PedalFooter
   pedalDefault: string;
@@ -284,7 +281,7 @@ export const STRINGS: Record<Locale, Strings> = {
       demo: '原曲试听',
     },
     get layoutCycleTitle() {
-      return `点击切换：${six() ? '顺手 6 键 (SDF·JKL)' : '顺手 8 键 (ASDF·JKL;)'} / 21 键入门 / 36 键原声 / 和弦簇`;
+      return `点击切换：${six() ? '顺手 6 键 (ASD·JKL)' : '顺手 8 键 (ASDF·JKL;)'} / 21 键入门 / 36 键原声 / 和弦簇`;
     },
     layouts: {
       get flow() {
@@ -334,7 +331,7 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     layoutOptions: {
       get flow() {
-        return six() ? '顺手 6 键（S D F · J K L）' : '顺手 8 键（含小指，A S D F · J K L ;）';
+        return six() ? '顺手 6 键（A S D · J K L）' : '顺手 8 键（含小指，A S D F · J K L ;）';
       },
       '21': '21 键白键（Q–U / A–J / Z–M）',
       '36': '36 键全音（含黑键）',
@@ -363,7 +360,7 @@ export const STRINGS: Record<Locale, Strings> = {
     flowCountSwitchTitle: '顺手键数',
     flowCount6Short: '6 键',
     flowCount8Short: '8 键',
-    flowCount6Title: '顺手 6 键：S D F | J K L，只用食指、中指、无名指',
+    flowCount6Title: '顺手 6 键：A S D | J K L',
     flowCount8Title: '顺手 8 键（含小指）：A S D F | J K L ;',
     pressAnyKey: '请按任意键…',
     resetKeys: '恢复默认',
@@ -391,12 +388,11 @@ export const STRINGS: Record<Locale, Strings> = {
     get guideFlowHead() {
       return six() ? '顺手 6 键说明' : '顺手 8 键说明';
     },
-    guideFlowLeft: '左手：',
-    guideFlowRight: '右手：',
+    guideFlowKeys: '键位：',
     guideFlowHintLine1Prefix: '按住 ',
     guideFlowHintLine1Suffix: ' 踩延音踏板',
     get guideFlowHintLine2() {
-      return six() ? '6 键不用小指，100% 还原原曲音高' : '8 键含小指，100% 还原原曲音高';
+      return six() ? '6 键更轻松，100% 还原原曲音高' : '8 键含小指，100% 还原原曲音高';
     },
     guidePianoHead: '顺手键位说明',
     guideHighPrefix: '高音：',
@@ -447,8 +443,6 @@ export const STRINGS: Record<Locale, Strings> = {
     toastTierDownloadFailed: (msg) => `没能开始下载：${msg}`,
     toastTierCancelFailed: (msg) => `没能停止下载：${msg}`,
 
-    leftHand: '左手',
-    rightHand: '右手',
 
     pedalDefault: 'SPACE 延音踏板（按住踩下）',
     pedalAutoActive: '自动延音踏板 · 延音中',
@@ -459,7 +453,7 @@ export const STRINGS: Record<Locale, Strings> = {
     footerLeftHint: '左缘金色条 = 踩住空格延音 · 断口 = 轻抬换踏板',
     footerLayout: {
       get flow() {
-        return six() ? '顺手 6 键 (SDF · JKL)' : '顺手 8 键 · 含小指 (ASDF · JKL;)';
+        return six() ? '顺手 6 键 (ASD · JKL)' : '顺手 8 键 · 含小指 (ASDF · JKL;)';
       },
       '21': '21 键入门模式',
       '36': '36 键原声模式',
@@ -571,7 +565,7 @@ export const STRINGS: Record<Locale, Strings> = {
       demo: 'Preview',
     },
     get layoutCycleTitle() {
-      return `Cycle layout: ${six() ? 'Flow 6-Key (SDF·JKL)' : 'Flow 8-Key (ASDF·JKL;)'} / 21-Key / 36-Key / Chord Cluster`;
+      return `Cycle layout: ${six() ? 'Flow 6-Key (ASD·JKL)' : 'Flow 8-Key (ASDF·JKL;)'} / 21-Key / 36-Key / Chord Cluster`;
     },
     layouts: {
       get flow() {
@@ -621,7 +615,7 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     layoutOptions: {
       get flow() {
-        return six() ? 'Flow 6-Key (S D F · J K L)' : 'Flow 8-Key, with pinkies (A S D F · J K L ;)';
+        return six() ? 'Flow 6-Key (A S D · J K L)' : 'Flow 8-Key, with pinkies (A S D F · J K L ;)';
       },
       '21': '21-Key White Keys',
       '36': '36-Key Chromatic',
@@ -650,7 +644,7 @@ export const STRINGS: Record<Locale, Strings> = {
     flowCountSwitchTitle: 'Flow keys',
     flowCount6Short: '6 keys',
     flowCount8Short: '8 keys',
-    flowCount6Title: 'Flow 6-Key: S D F | J K L, index, middle and ring fingers only',
+    flowCount6Title: 'Flow 6-Key: A S D | J K L',
     flowCount8Title: 'Flow 8-Key, with pinkies: A S D F | J K L ;',
     pressAnyKey: 'Press a key…',
     resetKeys: 'Reset',
@@ -678,13 +672,12 @@ export const STRINGS: Record<Locale, Strings> = {
     get guideFlowHead() {
       return six() ? 'Flow 6-Key Guide' : 'Flow 8-Key Guide';
     },
-    guideFlowLeft: 'Left: ',
-    guideFlowRight: 'Right: ',
+    guideFlowKeys: 'Keys: ',
     guideFlowHintLine1Prefix: 'Hold ',
     guideFlowHintLine1Suffix: ' for sustain pedal',
     get guideFlowHintLine2() {
       return six()
-        ? 'No pinkies needed, 100% original pitch'
+        ? '6 easy keys, 100% original pitch'
         : '8 keys with pinkies, 100% original pitch';
     },
     guidePianoHead: 'Keyboard Guide',
@@ -737,8 +730,6 @@ export const STRINGS: Record<Locale, Strings> = {
     toastTierDownloadFailed: (msg) => `Could not start the download: ${msg}`,
     toastTierCancelFailed: (msg) => `Could not stop the download: ${msg}`,
 
-    leftHand: 'Left',
-    rightHand: 'Right',
 
     pedalDefault: 'Hold SPACE for Sustain Pedal',
     pedalAutoActive: 'Auto Sustain · Active',
@@ -749,7 +740,7 @@ export const STRINGS: Record<Locale, Strings> = {
     footerLeftHint: 'Left gold ribbon = Hold Space · Gap = Lift to re-pedal',
     footerLayout: {
       get flow() {
-        return six() ? 'Flow 6-Key (SDF · JKL)' : 'Flow 8-Key · with pinkies (ASDF · JKL;)';
+        return six() ? 'Flow 6-Key (ASD · JKL)' : 'Flow 8-Key · with pinkies (ASDF · JKL;)';
       },
       '21': '21-Key Mode',
       '36': '36-Key Chromatic',

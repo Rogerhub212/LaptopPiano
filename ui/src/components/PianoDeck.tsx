@@ -67,15 +67,17 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
 
   if (layout === 'flow') {
     const defs = flowKeyDefs(flowKeyCount);
-    const renderHand = (hand: 'left' | 'right') => (
-      <div className="flow-hand">
+    const half = flowKeyCount / 2;
+    // Two groups only to mirror the gap on the real keyboard; no hand labels or hand colours.
+    const renderGroup = (side: 'left' | 'right') => (
+      <div className="flow-group">
         {defs
-          .filter((fk) => fk.hand === hand)
+          .filter((fk) => (side === 'left' ? fk.lane < half : fk.lane >= half))
           .map((fk) => (
             <div
               key={fk.lane}
               ref={registerFlow(fk.lane)}
-              className={`wkey flow-key ${hand === 'left' ? 'zone-low' : 'zone-mid'}`}
+              className="wkey flow-key zone-mid"
               data-lane={fk.lane}
               onMouseDown={() => onPressFlowLane(fk.lane)}
               onMouseUp={() => onReleaseFlowLane(fk.lane)}
@@ -85,7 +87,6 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
             >
               <div className="zone-dot-key" />
               <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
-              <div className="flow-hand-tag">{hand === 'left' ? t.leftHand : t.rightHand}</div>
             </div>
           ))}
       </div>
@@ -111,9 +112,9 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
         </div>
         <div className="felt-strip flow-felt" />
         <div className="flow-deck">
-          {renderHand('left')}
+          {renderGroup('left')}
           <div className="flow-split-gap" />
-          {renderHand('right')}
+          {renderGroup('right')}
         </div>
       </div>
     );

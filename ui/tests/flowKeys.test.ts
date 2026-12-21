@@ -6,10 +6,11 @@ import {
   FLOW_COUNT_STORAGE,
   FLOW_KEYS6_STORAGE,
   FLOW_KEYS8_STORAGE,
+  LEGACY_DEFAULT_FLOW_KEYS6,
   backendLayoutMode,
   clampFlowLane,
   flowFreePitch,
-  flowHandLabels,
+  flowKeyGuide,
   flowKeyDefs,
   loadFlowKeyCount,
   loadFlowKeys,
@@ -55,9 +56,47 @@ describe('flow key settings', () => {
     assert.equal(loadFlowKeyCount(null), 6);
   });
 
-  it('6-key defaults are S D F J K L', () => {
-    assert.deepEqual(DEFAULT_FLOW_KEYS6, ['s', 'd', 'f', 'j', 'k', 'l']);
+  it('6-key defaults are A S D J K L', () => {
+    assert.deepEqual(DEFAULT_FLOW_KEYS6, ['a', 's', 'd', 'j', 'k', 'l']);
     assert.deepEqual(loadFlowKeys(6, storage({})), DEFAULT_FLOW_KEYS6);
+  });
+
+  it('a saved old 6-key default (S D F J K L) loads as the new default', () => {
+    assert.deepEqual(LEGACY_DEFAULT_FLOW_KEYS6, ['s', 'd', 'f', 'j', 'k', 'l']);
+    for (const raw of [
+      JSON.stringify(['s', 'd', 'f', 'j', 'k', 'l']),
+      JSON.stringify(['S', 'D', 'F', 'J', 'K', 'L']),
+    ]) {
+      assert.deepEqual(loadFlowKeys(6, storage({ [FLOW_KEYS6_STORAGE]: raw })), [
+        'a', 's', 'd', 'j', 'k', 'l',
+      ], raw);
+    }
+    // The returned array is a fresh copy, not the shared default.
+    const loaded = loadFlowKeys(6, storage({ [FLOW_KEYS6_STORAGE]: JSON.stringify(LEGACY_DEFAULT_FLOW_KEYS6) }));
+    assert.notEqual(loaded, DEFAULT_FLOW_KEYS6);
+  });
+
+  it('6-key bindings the user changed are kept, even if close to the old default', () => {
+    for (const custom of [
+      ['s', 'd', 'g', 'j', 'k', 'l'],
+      ['f', 'd', 's', 'j', 'k', 'l'],
+      ['s', 'd', 'f', 'h', 'j', 'k'],
+      ['a', 's', 'd', 'j', 'k', 'l'],
+    ]) {
+      assert.deepEqual(
+        loadFlowKeys(6, storage({ [FLOW_KEYS6_STORAGE]: JSON.stringify(custom) })),
+        custom,
+      );
+    }
+  });
+
+  it('8-key bindings equal to S D F ... are never migrated', () => {
+    const eight = ['s', 'd', 'f', 'j', 'k', 'l', ';', "'"];
+    assert.deepEqual(parseFlowKeys(JSON.stringify(eight), 8), eight);
+    assert.deepEqual(
+      loadFlowKeys(8, storage({ [FLOW_KEYS8_STORAGE]: JSON.stringify(DEFAULT_FLOW_KEYS8) })),
+      DEFAULT_FLOW_KEYS8,
+    );
   });
 
   it('bad 6-key values fall back to the defaults without throwing', () => {
@@ -94,33 +133,24 @@ describe('flow key settings', () => {
     assert.deepEqual(DEFAULT_FLOW_KEYS8, ['a', 's', 'd', 'f', 'j', 'k', 'l', ';']);
   });
 
-  it('flowKeyDefs splits each count evenly between the hands', () => {
+  it('flowKeyDefs lists the default keys in lane order without hand info', () => {
     const six = flowKeyDefs(6);
-    assert.deepEqual(six.map((k) => k.label), ['S', 'D', 'F', 'J', 'K', 'L']);
-    assert.deepEqual(six.map((k) => k.hand), ['left', 'left', 'left', 'right', 'right', 'right']);
+    assert.deepEqual(six.map((k) => k.label), ['A', 'S', 'D', 'J', 'K', 'L']);
+    assert.deepEqual(six.map((k) => k.lane), [0, 1, 2, 3, 4, 5]);
     const eight = flowKeyDefs(8);
     assert.deepEqual(eight.map((k) => k.label), ['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']);
-    assert.equal(eight.filter((k) => k.hand === 'left').length, 4);
+    for (const def of [...six, ...eight]) assert.ok(!('hand' in def));
   });
 });
 
-describe('flowHandLabels (sidebar guide)', () => {
-  it('splits 6 labels 3 | 3 and 8 labels 4 | 4', () => {
-    assert.deepEqual(flowHandLabels(['S', 'D', 'F', 'J', 'K', 'L']), {
-      left: 'S D F',
-      right: 'J K L',
-    });
-    assert.deepEqual(flowHandLabels(['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']), {
-      left: 'A S D F',
-      right: 'J K L ;',
-    });
+describe('flowKeyGuide (sidebar guide)', () => {
+  it('splits 6 labels 3 · 3 and 8 labels 4 · 4, with no hand words', () => {
+    assert.equal(flowKeyGuide(['A', 'S', 'D', 'J', 'K', 'L']), 'A S D · J K L');
+    assert.equal(flowKeyGuide(['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']), 'A S D F · J K L ;');
   });
 
   it('shows custom bindings', () => {
-    assert.deepEqual(flowHandLabels(['W', 'D', 'F', 'J', 'K', 'L']), {
-      left: 'W D F',
-      right: 'J K L',
-    });
+    assert.equal(flowKeyGuide(['W', 'D', 'F', 'J', 'K', 'L']), 'W D F · J K L');
   });
 });
 
@@ -149,7 +179,7 @@ describe('flow lane clamping', () => {
     assert.equal(clampFlowLane(2.6, 6), 3);
   });
 
-  it('puts missing or non-numeric lanes on the first right-hand key', () => {
+  it('puts missing or non-numeric lanes on the first key right of the gap', () => {
     assert.equal(clampFlowLane(undefined, 6), 3);
     assert.equal(clampFlowLane(null, 6), 3);
     assert.equal(clampFlowLane(Number.NaN, 6), 3);
@@ -183,13 +213,17 @@ describe('flow lane clamping', () => {
     }
   });
 
-  it('waterfall draws 6 lanes, 3 per hand, inside the deck width', () => {
-    assert.equal(flowCountForLabels(['S', 'D', 'F', 'J', 'K', 'L']), 6);
+  it('waterfall draws 6 same-coloured lanes, gap in the middle, inside the deck width', () => {
+    assert.equal(flowCountForLabels(['A', 'S', 'D', 'J', 'K', 'L']), 6);
     assert.equal(flowCountForLabels(['A', 'S', 'D', 'F', 'J', 'K', 'L', ';']), 8);
     const width = 1000;
     const lanes = [0, 1, 2, 3, 4, 5].map((l) => flowLaneXAndW(l, width, 6));
     for (let i = 1; i < lanes.length; i++) assert.ok(lanes[i].x > lanes[i - 1].x);
-    assert.deepEqual(lanes.map((l) => l.zone), ['low', 'low', 'low', 'mid', 'mid', 'mid']);
+    // No left / right hand colouring.
+    assert.deepEqual(lanes.map((l) => l.zone), ['mid', 'mid', 'mid', 'mid', 'mid', 'mid']);
+    assert.equal(new Set(lanes.map((l) => l.color)).size, 1);
+    const eightColors = [0, 1, 2, 3, 4, 5, 6, 7].map((l) => flowLaneXAndW(l, width, 8).color);
+    assert.equal(new Set(eightColors).size, 1);
     const handGap = lanes[3].x - (lanes[2].x + lanes[2].w);
     const keyGap = lanes[1].x - (lanes[0].x + lanes[0].w);
     assert.ok(handGap > keyGap);

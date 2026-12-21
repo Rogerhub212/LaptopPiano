@@ -1,5 +1,5 @@
 import React from 'react';
-import { CLUSTER_KEYS, flowHandLabels, type OctaveZone } from '../constants/keyboard';
+import { CLUSTER_KEYS, flowKeyGuide, type OctaveZone } from '../constants/keyboard';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
@@ -215,14 +215,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="side-guide">
           <div className="side-guide-head">{t.guideFlowHead}</div>
           <div>
-            <span className="zone-dot" style={{ background: 'var(--low)' }} />
-            {t.guideFlowLeft}
-            <b>{flowHandLabels(flowKeyLabels).left}</b>
-          </div>
-          <div>
             <span className="zone-dot" style={{ background: 'var(--mid)' }} />
-            {t.guideFlowRight}
-            <b>{flowHandLabels(flowKeyLabels).right}</b>
+            {t.guideFlowKeys}
+            <b>{flowKeyGuide(flowKeyLabels)}</b>
           </div>
           <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
             {t.guideFlowHintLine1Prefix}

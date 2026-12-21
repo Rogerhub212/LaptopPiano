@@ -37,10 +37,9 @@ export interface FlowKeyDef {
   lane: number;
   key: string;
   label: string;
-  hand: 'left' | 'right';
 }
 
-/** How many home-row keys Flow mode uses: 6 (S D F | J K L, default) or 8 (adds the little fingers). */
+/** How many home-row keys Flow mode uses: 6 (A S D | J K L, default) or 8 (A S D F | J K L ;). */
 export type FlowKeyCount = 6 | 8;
 
 export const DEFAULT_FLOW_KEY_COUNT: FlowKeyCount = 6;
@@ -51,7 +50,12 @@ export const FLOW_KEYS6_STORAGE = 'laptoppiano_flow_keys6';
 /** Custom 8-key bindings; the pre-6-key storage key, read and written in its old format. */
 export const FLOW_KEYS8_STORAGE = 'laptoppiano_flow_keys';
 
-export const DEFAULT_FLOW_KEYS6 = ['s', 'd', 'f', 'j', 'k', 'l'];
+export const DEFAULT_FLOW_KEYS6 = ['a', 's', 'd', 'j', 'k', 'l'];
+/**
+ * The 6-key default before 2026-12-21. A saved array equal to it is the old default, not a
+ * choice, so it loads as the current default; any other saved binding is kept as is.
+ */
+export const LEGACY_DEFAULT_FLOW_KEYS6 = ['s', 'd', 'f', 'j', 'k', 'l'];
 export const DEFAULT_FLOW_KEYS8 = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
 
 export function defaultFlowKeys(count: FlowKeyCount): string[] {
@@ -62,20 +66,24 @@ export function flowKeysStorageKey(count: FlowKeyCount): string {
   return count === 6 ? FLOW_KEYS6_STORAGE : FLOW_KEYS8_STORAGE;
 }
 
-/** Lane definitions with default labels: left hand is the first half, right hand the second. */
+/** Lane definitions with default labels, lane 0 leftmost. */
 export function flowKeyDefs(count: FlowKeyCount): FlowKeyDef[] {
   return defaultFlowKeys(count).map((key, lane) => ({
     lane,
     key,
     label: key === ';' ? ';' : key.toUpperCase(),
-    hand: lane < count / 2 ? 'left' : 'right',
   }));
 }
 
-/** Key hint text per hand, e.g. `S D F` / `J K L`: the first half of the labels is the left hand. */
-export function flowHandLabels(labels: readonly string[]): { left: string; right: string } {
+/**
+ * Sidebar key hint, e.g. `A S D · J K L`: the two halves of the deck, split where the deck has
+ * its gap. Says nothing about which hand plays what.
+ */
+export function flowKeyGuide(labels: readonly string[]): string {
   const half = Math.ceil(labels.length / 2);
-  return { left: labels.slice(0, half).join(' '), right: labels.slice(half).join(' ') };
+  const left = labels.slice(0, half).join(' ');
+  const right = labels.slice(half).join(' ');
+  return right ? `${left} · ${right}` : left;
 }
 
 /** The 8-key table; kept for callers that predate 6-key mode. */
@@ -96,7 +104,11 @@ export function parseFlowKeys(raw: string | null | undefined, count: FlowKeyCoun
         parsed.length === count &&
         parsed.every((k) => typeof k === 'string' && k.length > 0)
       ) {
-        return parsed.map((k: string) => k.toLowerCase());
+        const keys = parsed.map((k: string) => k.toLowerCase());
+        if (count === 6 && keys.every((k, i) => k === LEGACY_DEFAULT_FLOW_KEYS6[i])) {
+          return defaultFlowKeys(6);
+        }
+        return keys;
       }
     } catch {
       // malformed JSON: use defaults
@@ -149,7 +161,7 @@ export function setActiveFlowKeyCount(count: FlowKeyCount): void {
   activeFlowKeyCount = count;
 }
 
-/** A note's Flow lane inside 0..count-1; missing or non-numeric lanes go to the first right-hand key. */
+/** A note's Flow lane inside 0..count-1; missing or non-numeric lanes go to the first key right of the gap. */
 export function clampFlowLane(lane: number | null | undefined, count: FlowKeyCount): number {
   if (typeof lane !== 'number' || !Number.isFinite(lane)) return count / 2;
   return Math.max(0, Math.min(count - 1, Math.round(lane)));
