@@ -53,14 +53,18 @@ const labPlugin = {
 };
 
 /** The real app with a save already in the browser. */
-async function openApp(env, { achievements = {}, songs = {}, global = {}, locale = 'zh', raw, noWebGL = false, ...options } = {}) {
+async function openApp(env, { achievements = {}, songs = {}, global = {}, locale = 'zh', raw, noWebGL = false, unreadable = false, ...options } = {}) {
   const page = await newPage(env, {
     ...options,
-    init: ({ save, locale, noWebGL }) => {
+    init: ({ save, locale, noWebGL, unreadable }) => {
       if (!sessionStorage.getItem('seeded')) {
         sessionStorage.setItem('seeded', '1');
         if (save !== null) localStorage.setItem('laptoppiano_records_v1', save);
         localStorage.setItem('laptoppiano_locale', locale);
+      }
+      if (unreadable) {
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) { if (key === 'laptoppiano_records_v1') throw new Error('unreadable'); return read.call(this, key); };
       }
       window.contexts = [];
       const get = HTMLCanvasElement.prototype.getContext;
@@ -71,7 +75,7 @@ async function openApp(env, { achievements = {}, songs = {}, global = {}, locale
         return c;
       };
     },
-    arg: { save: raw === undefined ? JSON.stringify({ schema_version: 1, global, achievements, songs }) : raw, locale, noWebGL },
+    arg: { save: raw === undefined ? JSON.stringify({ schema_version: 1, global, achievements, songs }) : raw, locale, noWebGL, unreadable },
   });
   await page.goto(`${env.base}/`);
   await page.waitForSelector('.album-btn', { timeout: 60000 });
@@ -180,6 +184,12 @@ const parts = {
     const stage = (page) => page.evaluate(() => document.querySelector('.prism')?.dataset.stage ?? null);
 
     await Promise.all([
+      ...['zh', 'en'].map((locale) => run(`全册弹窗平面卡 ${locale}`, { init: () => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...r) { return /webgl/.test(t) ? null : get.call(this, t, ...r); }; } }, async (page) => {
+        await show(page, ['card_36'], { locale, achievements: await everyCard(env) });
+        await page.waitForSelector('.unlock-card.flat svg', { timeout: 20000, state: 'attached' });
+        const text = await page.evaluate(() => document.querySelector('.unlock-card.flat').textContent);
+        check(`全册弹窗平面卡 ${locale}：条件是定义里的 36 张`, text.includes(locale === 'zh' ? '集齐 36 张' : 'Collect all 36') && !/35/.test(text), text.replace(/\s+/g, ' ').slice(-160));
+      })),
       run('四种收下方式', {}, async (page) => {
         await spy(page);
         for (const key of ['Escape', 'Enter', ' ', 'click']) {
@@ -328,6 +338,10 @@ const parts = {
           await page.locator('.album-badge').nth(i).click();
           await has3d(page, '.album-view-badge');
           await sleep(900);
+          const title = await page.locator('.album-view-title').innerText();
+          const def = await page.evaluate(async ([kind, locale]) => { const { CARD_DEFS } = await import('/src/utils/cards.ts'); const d = CARD_DEFS.find((x) => x.badge === kind); return [d.name[locale], d.how[locale], String(d.displayNo).padStart(3, '0')]; }, [kind, locale]);
+          const cell = (await page.locator('.album-badge').nth(i).innerText()).toLowerCase();
+          check(`${kind} ${locale}：格子有名字和编号，点开有名字和条件`, title.includes(def[0]) && title.includes(def[1]) && cell.includes(def[0].toLowerCase()) && cell.includes(def[2]), { cell, title });
           if (locale === 'zh' || kind === 'orbit') await page.screenshot({ path: path.join(shots, `collection-${kind}-${locale}.jpg`), type: 'jpeg', quality: 80 });
           await page.mouse.move(640, 380); await page.mouse.down(); await page.mouse.move(760, 390, { steps: 4 }); await page.mouse.up();
           const still = await count(page, '.album-view');
@@ -384,19 +398,21 @@ const parts = {
         check('没拿到的徽章不露图', await count(page, '.album-badge') === 1);
         await page.screenshot({ path: path.join(shots, 'collection-locked.jpg'), type: 'jpeg', quality: 80 });
       }),
-      run('没有 WebGL', all, 'zh', async (page) => {
+      ...['zh', 'en'].map((locale) => run(`没有 WebGL ${locale}`, all, locale, async (page) => {
         await openCollection(page);
         await page.locator('.album-badge').first().click();
         await page.waitForSelector('.album-view-badge .ach-card-host', { timeout: 20000 });
         check('没有 WebGL：徽章显示平面卡', true);
         await page.keyboard.press('Escape');
         await page.locator('.album-complete button').click();
-        await page.waitForSelector('.album-3d .ach-card-host', { timeout: 20000 });
+        await page.waitForSelector('.album-3d .ach-card-host svg', { timeout: 20000 });
+        const flat = await page.evaluate(() => document.querySelector('.album-3d .ach-card-host').textContent);
+        check(`全册平面卡 ${locale}：条件是定义里的 36 张`, flat.includes(locale === 'zh' ? '集齐 36 张' : 'Collect all 36') && !/35/.test(flat), flat.replace(/\s+/g, ' ').slice(-160));
         await page.keyboard.press('Escape');
         await sleep(200);
         check('没有 WebGL：琴册显示平面卡，Esc 能退', await count(page, '.album-3d') === 0 && await count(page, '.album') === 1);
         page.errors = page.errors.filter((e) => !/WebGL/i.test(e));
-      }, { noWebGL: true }),
+      }, { noWebGL: true })),
       run('反复开关', all, 'zh', async (page) => {
         await openCollection(page);
         const heap = () => page.evaluate(() => { gc(); gc(); return performance.memory.usedJSHeapSize / 1e6; });
@@ -415,6 +431,174 @@ const parts = {
         const late = await heap();
         const live = await page.evaluate(() => window.contexts.filter((c) => !c.isContextLost()).length);
         check('徽章、琴册各开关 10 次：没有残留画布，内存不涨', live === 0 && late - early < 8, { live, early: early.toFixed(1), late: late.toFixed(1) });
+      }),
+    ]);
+  },
+  /** Saves from before v0.5.0, half-filled ones and damaged ones, in the real app. */
+  async saves(env) {
+    const { all } = await tiers(env);
+    const old = all.filter((id) => id !== 'card_37');
+    const entries = (ids, entry = { unlocked_at: 1760000000 }) => Object.fromEntries(ids.map((id) => [id, entry]));
+    const song = (i) => ({
+      play_count: 1, best_score: 90, best_stars: 3, best_full_speed_stars: 3, best_combo: 40, first_played_at: 1760000000, last_played_at: 1760000000,
+      segment_fingerprint: 'v1:4:40', segments: [], recent_runs: [], title_snapshot: `测试曲目${i}`, source_type: 'midi',
+      first_star_at: 1760000000, first_three_stars_at: 1760000000, all_lit_at: null, first_combo_100_at: null, first_zero_miss_at: 1760000000,
+    });
+    const songs = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`midi:${i}`, song(i)]));
+    /** Opens the app on a save; reads the album, the toast and whatever popped up. */
+    const look = async (name, save, want, extra) => {
+      const page = await openApp(env, save);
+      try {
+        await page.evaluate(() => {
+          window.seen = [];
+          const note = () => { for (const e of document.querySelectorAll('.toast, [data-card]')) { const v = e.dataset.card ?? `toast:${e.textContent}`; if (!window.seen.includes(v)) window.seen.push(v); } };
+          note(); new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+        });
+        await sleep(3000);
+        const seen = await page.evaluate(() => window.seen);
+        await openCollection(page);
+        await page.waitForSelector('.album-grid .ach-card-host', { timeout: 8000 }).catch(() => {});
+        const got = await page.evaluate(() => ({
+          progress: document.querySelector('.album-progress').textContent.trim(),
+          complete: !!document.querySelector('.album-complete button'),
+          orbit: !!document.querySelector('.album-badge img[src*="orbit"]'),
+          stored: Object.keys(JSON.parse(localStorage.laptoppiano_records_v1 ?? '{}').achievements ?? {}).length,
+        }));
+        check(`旧存档 ${name}`, Object.entries(want).every(([k, v]) => got[k] === v) && page.errors.length === 0, { ...got, errors: page.errors.slice(0, 3) });
+        check(`旧存档 ${name}：启动不弹卡`, !seen.some((s) => /^card_/.test(s)), seen);
+        await extra?.(page, seen);
+      } catch (e) { check(`旧存档 ${name} 跑完`, false, String(e).slice(0, 400)); }
+      await page.context().close();
+    };
+    const toast = (re) => (_, seen) => check(`　　提示对`, seen.some((s) => s.startsWith('toast:') && re.test(s)), seen);
+    await Promise.all([
+      look('35 张 + 全册', { achievements: entries(old) }, { progress: '35 / 36', complete: true, orbit: false, stored: 36 }),
+      look('35 张 + 全册，已有 10 首零失误', { achievements: entries(old), songs: songs(10) }, { progress: '36 / 36', complete: true, orbit: true, stored: 37 }, toast(/补发/)),
+      look('35 张 + 全册，只有 9 首零失误', { achievements: entries(old), songs: songs(9) }, { orbit: false, complete: true }),
+      look('没有全册', { achievements: entries(old.filter((id) => id !== 'card_36').slice(0, 20)) }, { progress: '20 / 36', complete: false, orbit: false, stored: 20 }),
+      look('缺字段', { raw: JSON.stringify({ songs: { 'midi:x': { play_count: 1 } }, achievements: { card_01: {}, card_34: { unlocked_at: null, cert: {} }, card_36: { unlocked_at: 1760000000 } } }) }, { complete: true, orbit: false }, async (page) => {
+        await page.locator('.album-badge').first().click();
+        await page.waitForSelector('.album-view-badge canvas', { timeout: 30000 });
+        await sleep(500);
+        check('　　缺日期的徽章能打开，没有 NaN / undefined', !/NaN|undefined|null|1970/.test(await page.evaluate(() => document.body.innerText)) && page.errors.length === 0, page.errors);
+      }),
+      look('空', { raw: null }, { progress: '00 / 36', complete: false, stored: 0 }),
+      look('坏文件', { raw: '{"songs": {"a": ' }, { progress: '00 / 36' }, async (page, seen) => {
+        toast(/备份/)(page, seen);
+        const kept = await page.evaluate(() => Object.entries(localStorage).find(([k]) => k.includes('_corrupt_'))?.[1]);
+        check('　　坏文件原样备份', kept === '{"songs": {"a": ', kept);
+      }),
+      look('读不了', { achievements: entries(old), unreadable: true }, { progress: '00 / 36' }, async (page, seen) => {
+        toast(/读不了/)(page, seen);
+        const same = await page.evaluate(() => localStorage.laptoppiano_records_v1);
+        check('　　读不了的存档一个字没动', same === JSON.stringify({ schema_version: 1, global: {}, achievements: entries(old), songs: {} }));
+      }),
+    ]);
+  },
+  /** Playing a song to the end: order, result page, closing, switching songs, a save that fails first. */
+  async flow(env) {
+    const run = async (name, fn) => {
+      const page = await openApp(env, { raw: null });
+      try {
+        await page.evaluate(() => {
+          window.seen = [];
+          new MutationObserver(() => { for (const e of document.querySelectorAll('[data-card]')) if (window.seen.at(-1) !== e.dataset.card) window.seen.push(e.dataset.card); }).observe(document.body, { subtree: true, childList: true, attributes: true });
+        });
+        await page.locator('header.topbar .tab-btn', { hasText: '等待' }).click();
+        await fn(page);
+        check(`${name}：没有报错`, page.errors.length === 0, page.errors.slice(0, 3));
+      } catch (e) { check(`${name} 跑完`, false, String(e).slice(0, 500)); }
+      await page.context().close();
+    };
+    const pick = async (page, i) => { await page.locator('.song-item').nth(i).click(); await sleep(400); };
+    const play = async (page, start = () => page.click('.ctrl-btn.play')) => {
+      await start();
+      let during = 0;
+      for (const end = Date.now() + 60000; Date.now() < end;) {
+        const s = await page.evaluate(() => ({ done: !!document.querySelector('.result-card'), card: !!document.querySelector('[data-card]'), keys: [...document.querySelectorAll('.flow-key.target .flow-cap')].map((e) => e.textContent.trim().toLowerCase()) }));
+        if (s.done) return during;
+        if (s.card) during++;
+        for (const k of s.keys) { await page.keyboard.down(k); await sleep(25); await page.keyboard.up(k); }
+        await sleep(20);
+      }
+      throw new Error('60 秒没弹完');
+    };
+    const stored = (page) => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('laptoppiano_records_v1') ?? '{}').achievements ?? {}));
+    const settled = (page) => page.waitForSelector('[data-card][data-phase="settled"]', { timeout: 20000 });
+    const quiet = async (page) => { for (let n = 0; n < 8;) { n = await page.locator('[data-card]').count() ? 0 : n + 1; await sleep(250); } };
+    const rank = async (page) => page.evaluate(async () => { const { CARD_DEFS } = await import('/src/utils/cards.ts'); return Object.fromEntries(CARD_DEFS.map((d) => [d.id, d.order])); });
+    await Promise.all([
+      run('弹完一首', async (page) => {
+        await pick(page, 2);
+        await play(page);
+        await settled(page);
+        check('弹窗出着，结果页还在，先不写得卡文字', await page.locator('.result-card').count() === 1 && await page.locator('.result-gotcards').count() === 0);
+        await page.screenshot({ path: path.join(shots, 'flow-corner.jpg'), type: 'jpeg', quality: 80 });
+        await quiet(page);
+        const seen = await page.evaluate(() => window.seen), have = await stored(page), order = await rank(page);
+        check('得的卡一张不少、不重复，按卡号先后出', seen.length > 0 && seen.length === new Set(seen).size && have.length === seen.length && have.every((id) => seen.includes(id)) && seen.every((id, i) => i === 0 || order[seen[i - 1]] < order[id]), { seen, have });
+        const line = await page.locator('.result-gotcards').innerText();
+        check('弹窗全收完，结果页写一行得卡', line.length > 0, line);
+        await page.screenshot({ path: path.join(shots, 'flow-result.jpg'), type: 'jpeg', quality: 80 });
+        await page.evaluate(() => { window.seen = []; });
+        const during = await play(page, async () => { await page.click('.result-btn.primary'); await page.waitForSelector('.result-card', { state: 'detached' }); });
+        check('「再来一次」能用；第二遍弹奏中不弹卡', during === 0, { during });
+        await settled(page);
+        await quiet(page);
+        const again = await page.evaluate(() => window.seen);
+        check('第二遍不重复发同一张', again.length > 0 && again.every((id) => !seen.includes(id)), again);
+      }),
+      run('连续收下', async (page) => {
+        await pick(page, 2);
+        await play(page);
+        for (const key of ['Enter', ' ', 'Escape', 'Enter', ' ', 'Escape']) {
+          if (!await settled(page).catch(() => null)) break;
+          const id = await page.evaluate(() => document.querySelector('[data-card]').dataset.card);
+          const corner = await page.locator('.unlock-corner').count();
+          if (corner) await page.locator('.unlock-corner').click(); else await page.keyboard.press(key);
+          await page.waitForFunction((was) => document.querySelector('[data-card]')?.dataset.card !== was, id, { timeout: 5000 });
+          if (!await page.locator('[data-card]').count()) await sleep(700);
+          if (!await page.locator('[data-card]').count()) break;
+        }
+        await quiet(page);
+        const seen = await page.evaluate(() => window.seen), have = await stored(page);
+        check('一张张点掉，一张不丢，结果页没被关', seen.length === have.length && await page.locator('.result-card').count() === 1, { seen, have });
+        await page.click('.result-close');
+        check('收完后结果页能关', await page.locator('.result-card').count() === 0);
+      }),
+      run('中途换歌', async (page) => {
+        await pick(page, 2);
+        await play(page);
+        await settled(page);
+        const before = await stored(page);
+        await page.click('.result-close');
+        await pick(page, 0);
+        await sleep(500);
+        const after = await stored(page);
+        await quiet(page);
+        await openCollection(page);
+        const progress = await page.locator('.album-progress').innerText();
+        check('关结果页、换歌，卡都在收集册里', before.length > 0 && after.length === before.length && parseInt(progress, 10) === before.length, { before: before.length, progress });
+      }),
+      run('存不上', async (page) => {
+        await page.evaluate(async () => {
+          const { backend } = await import('/src/api/backend.ts');
+          const save = backend.saveRecordsMeta;
+          window.failing = true;
+          backend.saveRecordsMeta = (m) => (window.failing ? Promise.reject(new Error('disk full')) : save.call(backend, m));
+        });
+        await pick(page, 2);
+        await play(page);
+        await settled(page);
+        const shown = await page.locator('.unlock-unsaved').count(), none = (await stored(page)).length;
+        await page.screenshot({ path: path.join(shots, 'flow-unsaved.jpg'), type: 'jpeg', quality: 80 });
+        await quiet(page);
+        const owed = await page.evaluate(() => window.seen);
+        await page.evaluate(() => { window.failing = false; });
+        await play(page, async () => { await page.click('.result-btn.primary'); await page.waitForSelector('.result-card', { state: 'detached' }); });
+        await sleep(1500);
+        const have = await stored(page);
+        check('存不上：卡照弹并注明没存上；下次存上时补写', shown === 1 && none === 0 && owed.length > 0 && owed.every((id) => have.includes(id)), { shown, none, owed, have });
       }),
     ]);
   },
@@ -438,12 +622,16 @@ for (const name of wanted) if (!parts[name]) check(`有 ${name} 这一段`, fals
 const started = Date.now();
 const env = await open();
 try {
-  for (const [name, run] of Object.entries(parts)) {
-    if (wanted.length > 0 && !wanted.includes(name)) continue;
+  const runPart = async (name) => {
+    if (wanted.length > 0 && !wanted.includes(name)) return;
     const t = Date.now();
-    await run(env).catch((e) => check(`${name} 跑完`, false, String(e?.stack ?? e).slice(0, 900)));
+    await parts[name](env).catch((e) => check(`${name} 跑完`, false, String(e?.stack ?? e).slice(0, 900)));
     console.log(`—— ${name} ${((Date.now() - t) / 1000).toFixed(1)} 秒`);
-  }
+  };
+  // popup checks tight timings, so it runs alone; flow mostly waits and runs beside the rest.
+  await runPart('popup');
+  const rest = async () => { for (const name of Object.keys(parts)) if (name !== 'flow' && name !== 'popup') await runPart(name); };
+  await Promise.all([runPart('flow'), rest()]);
 } finally {
   await env.close();
 }

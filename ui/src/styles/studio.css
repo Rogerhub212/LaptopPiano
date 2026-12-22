@@ -2124,8 +2124,11 @@ button.result-suggestion:hover { border-color: var(--gold); }
 .album-slot span { font: 11.5px 'Noto Sans SC', 'Microsoft YaHei', sans-serif; letter-spacing: 0.04em; opacity: 0.85; }
 .album-slot.owned-loading { opacity: 0.6; }
 /* 3D badges: a still picture in the grid (same 5:7 as the cards), the real thing when opened. */
-.album-badge { aspect-ratio: 5 / 7; padding: 0; border: 0; background: none; cursor: pointer; transition: transform 0.25s; }
-.album-badge img { display: block; width: 100%; height: 100%; }
+.album-badge { padding: 0; color: var(--text); text-align: center; border: 0; background: none; cursor: pointer; transition: transform 0.25s; }
+.album-badge img { display: block; width: 100%; aspect-ratio: 5 / 7; }
+.album-badge b, .album-badge span { display: block; }
+.album-badge b { margin-top: 6px; font-size: 11px; font-weight: 400; letter-spacing: 0.25em; text-indent: 0.25em; text-transform: uppercase; }
+.album-badge span { margin-top: 4px; font: 9px 'JetBrains Mono', Consolas, monospace; letter-spacing: 0.2em; text-indent: 0.2em; opacity: 0.7; }
 .album-badge:hover { transform: scale(1.04); }
 .album-complete {
   display: flex;
@@ -2157,7 +2160,10 @@ button.result-suggestion:hover { border-color: var(--gold); }
 }
 .album-complete button:hover { background: rgba(230, 196, 114, 0.12); }
 .album-3d { position: fixed; inset: 0; z-index: 76; }
-.album-view-badge { width: min(92vw, 84vh); height: 82vh; }
+.album-view-badge { width: min(92vw, 76vh); height: 74vh; }
+.album-view-title { text-align: center; }
+.album-view-title h3 { margin: 0; font-weight: 300; font-size: 24px; letter-spacing: 0.3em; text-indent: 0.3em; color: #f6e8cc; }
+.album-view-title p { margin: 6px 0 0; font-size: 13px; color: #a79f92; }
 .album-view {
   position: fixed;
   inset: 0;

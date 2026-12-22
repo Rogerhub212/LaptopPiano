@@ -159,6 +159,8 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({
                   onClick={() => show(def)}
                 >
                   <img src={`/badges/${def.badge}-still.webp`} alt="" draggable={false} />
+                  <b>{def.name[locale]}</b>
+                  <span>{pad3(no)} / {pad3(NUMBERED.length)}</span>
                 </button>
               );
             }
@@ -233,6 +235,12 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({
                 </div>
               ) : (
                 flatCard(open)
+              )}
+              {open.badge && (
+                <div className="album-view-title">
+                  <h3>{open.name[locale]}</h3>
+                  <p>{open.how[locale]}</p>
+                </div>
               )}
               <p className="album-view-hint">
                 {open.badge ? c.badgeHint : reduced ? c.viewHintReduced : c.viewHint}
