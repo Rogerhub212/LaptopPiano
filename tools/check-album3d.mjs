@@ -80,7 +80,7 @@ const serve = async (name, plugins) => {
 };
 const [server, oldServer, browser] = await Promise.all([serve('now', []), serve('before', [before]), launch(loadPlaywright().chromium)]);
 const base = (s) => `http://127.0.0.1:${s.config.server.port}`;
-// The design's pictures were taken on a graphics card; software drawing smooths edges differently and fails the back cover comparison.
+// Edges come out a little different on every graphics card: worth knowing when a picture is compared.
 const gpu = await browser.newPage();
 console.log('drawn by', await gpu.evaluate(() => { const gl = document.createElement('canvas').getContext('webgl2'); return gl ? gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) : 'no WebGL'; }));
 await gpu.close();
@@ -173,16 +173,30 @@ async function looks(locale) {
   await page.close();
 }
 
-/** The back cover against the design's own picture: same angle, size and JPEG quality. */
+/**
+ * The back cover against the design's own page, drawn here and now: edges come out a little different
+ * on another graphics card, so a picture taken elsewhere only compares on the card it was taken on.
+ */
 async function backMatches(locale) {
   const page = await bench(problems, { size: [1920, 1080] });
   await page.evaluate((o) => lab.mount(o), { locale, sign: true });
   await page.addStyleTag({ content: '.alb-btn,.alb-flip{display:none!important}' });
-  await page.evaluate(() => lab.album.pose(180, -15, 0));
-  const mine = (await page.screenshot({ path: path.join(shots, `back-design-${locale}.jpg`), type: 'jpeg', quality: 90 })).toString('base64');
-  const d = await compare(page, mine, gitFile(DESIGN, `${DESIGN_DIR}/shots/back-${locale}.jpg`).toString('base64'));
-  check(`${locale}: back cover is the design's picture`, d.mean < .05 && d.off < .0005, JSON.stringify(d));
-  await page.close();
+  const its = await bench(problems, { size: [1920, 1080], at: `/design/album3d.html?lang=${locale}`, ready: () => window.__album, prepare: (p) => p.route('**/design/**', (r) => {
+    const file = new URL(r.request().url()).pathname.slice('/design/'.length);
+    return r.fulfill({ body: gitFile(DESIGN, `${path.posix.dirname(DESIGN_DIR)}/${file}`), contentType: { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.woff2': 'font/woff2' }[path.extname(file)] ?? 'application/octet-stream' });
+  }) });
+  await its.addStyleTag({ content: '#tip,button,.alb-btn,.alb-flip{display:none!important}' });
+  const look = async (p, album, name) => {
+    await p.evaluate(`${album}.pose(180, -15, 0)`);
+    return (await p.screenshot({ path: name && path.join(shots, name), type: 'jpeg', quality: 90 })).toString('base64');
+  };
+  const d = await compare(page, await look(page, 'lab.album', `back-design-${locale}.jpg`), await look(its, 'window.__album'));
+  check(`${locale}: back cover is the design's, drawn side by side`, d.mean < .05 && d.off < .0005, JSON.stringify(d));
+  // It must be able to tell: the same page turned by half a degree is not the same picture.
+  await its.evaluate(() => window.__album.pose(180.5, -15, 0));
+  const turned = await compare(page, await look(page, 'lab.album'), (await its.screenshot({ type: 'jpeg', quality: 90 })).toString('base64'));
+  check(`${locale}: the back cover comparison notices half a degree`, turned.off > .0005, JSON.stringify(turned));
+  await Promise.all([page.close(), its.close()]);
 }
 
 /** Cover and inside, from the front, against the app before the back cover changed. */
