@@ -136,14 +136,21 @@ export interface CardStrings {
   cardAria: (no: number, name: string) => string;
   viewHint: string;
   viewHintReduced: string;
+  badgeHint: string;
+  /** Opens the 3D album once 全册 is earned. */
+  openComplete: string;
   close: string;
-  newCards: (n: number) => string;
+  /** Corner pop-up label above the card's name. */
+  tierCard: { bronze: string; silver: string; gold: string; prism: string };
+  collectHint: string;
+  /** The card is owned but could not be written to disk yet. */
+  unsaved: string;
+  /** Result page, after the pop-ups. */
+  runGot: (names: string) => string;
   backfilled: (n: number) => string;
   gotCard: (names: string) => string;
   recordsUnavailable: string;
   loadFailed: string;
-  player: string;
-  noSong: string;
   /** Fixed lines printed on the design's card backs, keyed by their zh text. */
   backText: Record<string, string>;
 }
@@ -720,14 +727,17 @@ export const STRINGS: Record<Locale, Strings> = {
       cardAria: (no, name) => `第 ${no} 张：${name}`,
       viewHint: '拖动转卡 · 单击翻面 · Esc 关闭',
       viewHintReduced: 'Esc 关闭',
+      badgeHint: '拖动转徽章 · Esc 关闭',
+      openComplete: '打开琴册',
       close: '关闭',
-      newCards: (n) => (n > 1 ? `这一局得到 ${n} 张成就卡` : '这一局得到一张成就卡'),
+      tierCard: { bronze: '铜卡', silver: '银卡', gold: '金卡', prism: '幻彩卡' },
+      collectHint: '点一下收下',
+      unsaved: '这张卡还没存到电脑上，下次保存时会自动补上。',
+      runGot: (names) => `这一局得到：${names}`,
       backfilled: (n) => `补发了 ${n} 张成就卡`,
       gotCard: (names) => `得到成就卡：${names}`,
       recordsUnavailable: '练习记录读不了，这次成就卡先不记，弹琴和作品不受影响。',
       loadFailed: '卡面没加载出来，稍后再打开试试。',
-      player: '演奏者',
-      noSong: '—',
       backText: {},
     },
   },
@@ -1099,17 +1109,19 @@ export const STRINGS: Record<Locale, Strings> = {
       cardAria: (no, name) => `No. ${no}: ${name}`,
       viewHint: 'Drag to turn · Click to flip · Esc to close',
       viewHintReduced: 'Esc to close',
+      badgeHint: 'Drag to turn · Esc to close',
+      openComplete: 'Open the album',
       close: 'Close',
-      newCards: (n) => (n > 1 ? `${n} new cards this run` : 'A new card this run'),
+      tierCard: { bronze: 'Bronze card', silver: 'Silver card', gold: 'Gold card', prism: 'Prism card' },
+      collectHint: 'Click to collect',
+      unsaved: "This card isn't saved on this computer yet. It will be added at the next save.",
+      runGot: (names) => `This run you got: ${names}`,
       backfilled: (n) => `${n} achievement card${n > 1 ? 's' : ''} added from your past play`,
       gotCard: (names) => `New card: ${names}`,
       recordsUnavailable: "Your practice log can't be read, so cards aren't saved for now. Playing and takes still work.",
       loadFailed: "The cards didn't load. Try opening the album again later.",
-      player: 'Player',
-      noSong: '—',
       backText: {
         '这一刻，你弹的是': 'THIS MOMENT, YOU PLAYED',
-        '授予': 'AWARDED TO',
         '每张卡都是你弹出来的。': 'Every card here, you played for.',
       },
     },
