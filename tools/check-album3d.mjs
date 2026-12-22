@@ -12,7 +12,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), UI = path.join(ROOT, 'ui');
-const SRC = path.join(UI, 'src/components/cards/album3d'), DESIGN = 'eb4f5c9';
+const SRC = path.join(UI, 'src/components/cards/album3d'), DESIGN = '15aa967', DESIGN_DIR = 'docs/design/achievement-cards/album3d';
+/** The app right before the back cover changed: cover and inside must still look exactly like this. */
+const BEFORE = '01cafc6';
 const at = process.argv.indexOf('--shots');
 const shots = path.resolve(at > 0 ? process.argv[at + 1] : path.join(ROOT, 'docs/qa/v050/album3d'));
 const LOCKED = [3, 8, 14, 20, 27, 31, 36];
@@ -40,39 +42,57 @@ async function launch(chromium) {
 const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 
 // ---- source ----
-const files = fs.readdirSync(SRC).map((f) => [f, fs.readFileSync(path.join(SRC, f), 'utf8')]);
+const files = fs.readdirSync(SRC).filter((f) => /\.tsx?$/.test(f)).map((f) => [f, fs.readFileSync(path.join(SRC, f), 'utf8')]);
 const hits = files.flatMap(([f, s]) => [...SAMPLES, '集齐前 35 张'].filter((x) => s.includes(x)).map((x) => `${f}: ${x}`));
 check('no sample player or date in the source', !hits.length, hits.join('; '));
 for (const f of ['index.ts', 'Album3D.tsx', 'strings.ts', 'data.ts', 'emblems.ts']) {
   const s = files.find(([n]) => n === f)[1];
   check(`${f} does not import three statically`, !/^import (?!type).*from '(three|\.\/(model|album|cover))'/m.test(s));
 }
-const design = execFileSync('git', ['show', `${DESIGN}:docs/design/achievement-cards/album3d/model.js`], { cwd: ROOT, encoding: 'utf8' });
+const gitFile = (rev, file) => execFileSync('git', ['show', `${rev}:${file}`], { cwd: ROOT, maxBuffer: 1 << 26 });
+const design = gitFile(DESIGN, `${DESIGN_DIR}/model.js`).toString('utf8');
+const text = (b) => b.toString('utf8').replaceAll('\r\n', '\n');
+for (const f of ['cormorant-300', 'cormorant-300i', 'cormorant-400i', 'noto-serif-sc-200', 'noto-serif-sc-300'].map((f) => `fonts/${f}.woff2`).concat('sign.png')) {
+  check(`${f} is the design's file`, fs.readFileSync(path.join(SRC, f)).equals(gitFile(DESIGN, `${DESIGN_DIR}/${f}`)));
+}
+for (const f of ['OFL-CormorantGaramond.txt', 'OFL-NotoSerifSC.txt']) { // ui/public is copied into ui/dist as it is
+  check(`licence ships with the app: ${f}`, text(fs.readFileSync(path.join(UI, 'public/licenses', f))) === text(gitFile(DESIGN, `${DESIGN_DIR}/fonts/${f}`)));
+}
 const THANKS = new Function(`return ${/export const THANKS = (\{[\s\S]*?\n\});/.exec(design)[1]}`)();
 
 // ---- server and browser ----
 const uiRequire = createRequire(path.join(UI, 'package.json'));
 const viteEntry = path.join(path.dirname(uiRequire.resolve('vite/package.json')), 'dist/node/index.js');
 const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'album3d-vite-'));
+/** Serves the album's own sources as they were at BEFORE. */
+const before = {
+  name: 'album-before', enforce: 'pre',
+  load(id) { const f = path.relative(SRC, id.split('?')[0]).replaceAll('\\', '/'); return /^[\w.]+\.tsx?$/.test(f) ? gitFile(BEFORE, `ui/src/components/cards/album3d/${f}`).toString('utf8') : undefined; },
+};
 const { createServer } = await import(pathToFileURL(viteEntry).href);
-const [server, browser] = await Promise.all([
-  freePort().then(async (port) => (await createServer({
-    root: UI, configFile: path.join(UI, 'vite.config.ts'), logLevel: 'error', cacheDir,
+const serve = async (name, plugins) => {
+  const port = await freePort();
+  return (await createServer({
+    root: UI, configFile: path.join(UI, 'vite.config.ts'), logLevel: 'error', cacheDir: path.join(cacheDir, name), plugins,
     server: { host: '127.0.0.1', port, strictPort: true, hmr: false, watch: null, open: false },
-    optimizeDeps: { entries: ['dev/album3d.html'], include: ['three', 'react', 'react-dom/client', 'react/jsx-dev-runtime'] },
-  })).listen()),
-  launch(loadPlaywright().chromium),
-]);
-const url = `http://127.0.0.1:${server.config.server.port}/dev/album3d.html?bench`;
+    optimizeDeps: { entries: ['dev/album3d.html'], include: ['three', 'three/examples/jsm/loaders/GLTFLoader.js', 'three/examples/jsm/libs/meshopt_decoder.module.js', 'react', 'react-dom', 'react-dom/client', 'react/jsx-dev-runtime', '@tauri-apps/api/core', '@tauri-apps/api/event'] },
+  })).listen();
+};
+const [server, oldServer, browser] = await Promise.all([serve('now', []), serve('before', [before]), launch(loadPlaywright().chromium)]);
+const base = (s) => `http://127.0.0.1:${s.config.server.port}`;
 
-const problems = [];
-async function bench(problems) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const problems = [], outside = [];
+const isOutside = (u) => /^(https?|wss?):$/.test(u.protocol) && u.hostname !== '127.0.0.1';
+async function bench(problems, { size = [1280, 800], from = server, at = '/dev/album3d.html?bench', ready = () => window.labReady, prepare } = {}) {
+  const page = await browser.newPage({ viewport: { width: size[0], height: size[1] } });
+  await page.route(isOutside, (r) => r.abort()); // offline: nothing but this machine answers
+  page.on('request', (r) => { if (isOutside(new URL(r.url()))) outside.push(r.url()); });
+  await prepare?.(page);
   page.setDefaultTimeout(30000);
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push('uncaught: ' + e.message));
   await page.addInitScript(() => {
-    window.gls = []; window.drawn = [];
+    window.gls = []; window.drawn = []; window.signs = 0;
     const get = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...a) {
       const c = get.call(this, type, ...a);
@@ -83,27 +103,44 @@ async function bench(problems) {
     const fill = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (s, x, y) {
       const w = this.measureText(s).width, l = this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x;
-      window.drawn.push({ s, fits: l >= 0 && l + w <= this.canvas.width + 1 });
+      window.drawn.push({ s, y, font: this.font, fits: l >= 0 && l + w <= this.canvas.width + 1 });
       return fill.call(this, s, x, y);
     };
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (im, ...a) { if (/\/sign[^/]*\.png/.test(im.src ?? '')) window.signs += 1; return draw.call(this, im, ...a); };
   });
-  await page.goto(url);
-  await page.waitForFunction(() => window.labReady);
+  await page.goto(base(from) + at);
+  await page.waitForFunction(ready);
   return page;
 }
 const shot = (page, name) => page.screenshot({ path: path.join(shots, `${name}.jpg`), type: 'jpeg', quality: 88 });
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** Lines of the back cover, put together again from the pieces drawn in the back cover fonts. */
+const backLines = (drawn) => { const by = new Map(); for (const d of drawn) if (/Album(Song|Latin)/.test(d.font)) by.set(d.y, (by.get(d.y) ?? '') + d.s); return [...by.values()]; };
+const FACES = { zh: ['AlbumLatin 300 normal', 'AlbumSong 200 normal', 'AlbumSong 300 normal'], en: ['AlbumLatin 300 italic', 'AlbumLatin 400 italic'] };
+const face = (font) => `${/Album\w+/.exec(font)?.[0]} ${/\b[1-9]00\b/.exec(font)?.[0] ?? 400} ${/italic/.test(font) ? 'italic' : 'normal'}`;
+const loadedFaces = (page) => page.evaluate(() => [...document.fonts].filter((f) => /^Album/.test(f.family)).map((f) => `${f.family} ${f.weight === 'normal' ? 400 : f.weight} ${f.style}${f.status === 'loaded' ? '' : ' ' + f.status}`).sort());
+/** Compares two pictures (base64) pixel by pixel: biggest and mean difference (0-255), share of pixels off by more than 8. */
+const compare = (page, a, b) => page.evaluate(async (two) => {
+  const [p, q] = await Promise.all(two.map(async (s) => { const im = await createImageBitmap(await (await fetch(`data:image/*;base64,${s}`)).blob()), c = new OffscreenCanvas(im.width, im.height).getContext('2d'); c.drawImage(im, 0, 0); return c.getImageData(0, 0, im.width, im.height); }));
+  if (p.width !== q.width || p.height !== q.height) return { max: 255, mean: 255, off: 1, size: [p.width, p.height, q.width, q.height] };
+  let max = 0, sum = 0, off = 0;
+  for (let i = 0; i < p.data.length; i += 4) { const d = Math.max(Math.abs(p.data[i] - q.data[i]), Math.abs(p.data[i + 1] - q.data[i + 1]), Math.abs(p.data[i + 2] - q.data[i + 2])); max = Math.max(max, d); sum += d; if (d > 8) off += 1; }
+  return { max, mean: +(sum / (p.data.length / 4)).toFixed(4), off: +(off / (p.data.length / 4)).toFixed(6) };
+}, [a, b]);
 const wantNotes = Array.from({ length: 36 }, (_, i) => [['on', 48 + i], ['off', 48 + i]]).flat();
 const bare = (notes) => notes.map(([k, m]) => [k, m]);
 
 /** Screenshots and fixed text, one page per language. */
 async function looks(locale) {
   const page = await bench(problems), POSE = { closed: [22, 11, 0], open: [-10, -11, 1], back: [168, 4, 0] };
-  await page.evaluate((o) => lab.mount(o), { locale, locked: LOCKED });
+  await page.evaluate((o) => lab.mount(o), { locale, locked: LOCKED, sign: true });
   check(`${locale}: thanks text is the design's`, eq(await page.evaluate((l) => lab.strings[l].thanks, locale), THANKS[locale]));
   for (const [name, p] of Object.entries(POSE)) { await page.evaluate((p) => lab.album.pose(...p), p); await shot(page, `${name}-${locale}`); }
   const drawn = await page.evaluate(() => window.drawn);
-  check(`${locale}: thanks lines are drawn on the back`, THANKS[locale].every((t) => drawn.some((d) => d.s === t)));
+  check(`${locale}: thanks lines are drawn on the back`, eq(backLines(drawn), THANKS[locale]), backLines(drawn).join(' | '));
+  const loaded = await loadedFaces(page), used = [...new Set(drawn.filter((d) => /Album/.test(d.font)).map((d) => face(d.font)))].sort();
+  check(`${locale}: back cover fonts are loaded and used`, eq(loaded, FACES[locale]) && eq(used, FACES[locale]), loaded.join(', '));
   check(`${locale}: every drawn text fits its plate`, drawn.length > 5 && drawn.every((d) => d.fits), drawn.filter((d) => !d.fits).map((d) => d.s).join(' | '));
   if (locale === 'en') check('en: nothing drawn in Chinese', !drawn.some((d) => /[\u4e00-\u9fff]/.test(d.s)));
   check(`${locale}: no sample value on screen`, !drawn.some((d) => SAMPLES.some((s) => d.s.includes(s))) && !(await page.evaluate((s) => s.some((x) => document.body.innerText.includes(x)), SAMPLES)));
@@ -130,6 +167,95 @@ async function looks(locale) {
   check(`${locale}: missing dates draw nothing`, !undated.some((s) => /\d{4}|undefined/.test(s)) && (await page.evaluate(() => document.querySelector('.alb-info span').textContent)) === '001 / 036');
   await page.evaluate(() => lab.dispose());
   await page.close();
+}
+
+/** The back cover against the design's own picture: same angle, size and JPEG quality. */
+async function backMatches(locale) {
+  const page = await bench(problems, { size: [1920, 1080] });
+  await page.evaluate((o) => lab.mount(o), { locale, sign: true });
+  await page.addStyleTag({ content: '.alb-btn,.alb-flip{display:none!important}' });
+  await page.evaluate(() => lab.album.pose(180, -15, 0));
+  const mine = (await page.screenshot({ path: path.join(shots, `back-design-${locale}.jpg`), type: 'jpeg', quality: 90 })).toString('base64');
+  const d = await compare(page, mine, gitFile(DESIGN, `${DESIGN_DIR}/shots/back-${locale}.jpg`).toString('base64'));
+  check(`${locale}: back cover is the design's picture`, d.mean < .05 && d.off < .0005, JSON.stringify(d));
+  await page.close();
+}
+
+/** Cover and inside, from the front, against the app before the back cover changed. */
+async function restUnchanged(locale) {
+  const POSES = [[22, 11, 0], [0, -15, 0], [-35, 5, 0], [15, 0, .5], [-10, -11, 1], [35, 10, 1], [0, -45, 1]];
+  const [now, old] = await Promise.all([server, oldServer].map((from) => bench(problems, { from })));
+  // The graphics card is off by one level on a few pixels even between two pictures of one page, so
+  // both sides take several, mounted anew each round, and one pair must be exactly alike: a real change never gives such a pair.
+  const all = POSES.map(() => ({ max: 255, seen: [new Set(), new Set()] }));
+  for (let round = 0; round < 5 && all.some((d) => d.max); round++) {
+    await Promise.all([now, old].map((p, i) => p.evaluate((o) => { lab.dispose(); return lab.mount(o); }, { locale, locked: LOCKED, sign: i === 0 })));
+    for (const [k, pose] of POSES.entries()) for (let n = 0; n < 4 && all[k].max; n++) {
+      const [a, b] = await Promise.all([now, old].map(async (page, i) => { await page.evaluate((p) => lab.album.pose(...p), pose); const s = (await page.screenshot()).toString('base64'); all[k].seen[i].add(s); return s; }));
+      all[k].max = [...all[k].seen[0]].some((s) => all[k].seen[1].has(s)) ? 0 : (await compare(now, a, b)).max || 1;
+    }
+  }
+  check(`${locale}: cover and inside are unchanged (${POSES.length} angles)`, all.every((d) => d.max === 0), `biggest difference ${all.map((d) => d.max).join(' ')}`);
+  check(`${locale}: the old album really is the old one`, !(await loadedFaces(old)).length && (await loadedFaces(now)).length > 0);
+  await Promise.all([now.close(), old.close()]);
+}
+
+/** Fonts or signature missing, damaged or stuck: only a warning, the album opens and turns. */
+async function broken(name, glob, answer, warnings) {
+  const said = [], page = await bench(said, { prepare: (p) => p.route(glob, answer) }), locale = 'zh', t = Date.now(), dropped = [];
+  page.on('requestfailed', (r) => dropped.push(r.url()));
+  await page.evaluate((o) => lab.mount(o), { locale, sign: true });
+  const ms = Date.now() - t, drawn = await page.evaluate(() => window.drawn);
+  const moved = await page.evaluate(() => { const a = lab.album; a.open(); const o = a.isOpen; a.flip(true); const b = a.isBack; a.flip(false); a.close(); return [o, b, a.isBack, a.isOpen]; });
+  const sign = await page.evaluate(() => !!lab.album.model.scene.getObjectByName('sign')), fonts = await loadedFaces(page);
+  await page.evaluate(() => lab.album.pose(180, -15, 0)); await shot(page, `back-${name}`);
+  const isFont = /woff2/.test(glob), warned = said.filter((s) => s.startsWith(isFont ? 'album font skipped' : 'album signature skipped')), other = said.filter((s) => !warned.includes(s) && !/^(Failed to load resource|Failed to decode downloaded font|OTS parsing error)/.test(s)); // the browser's own notes
+  check(`${name}: album opens and turns, text is there`, eq(moved, [true, true, false, false]) && eq(backLines(drawn), THANKS[locale]) && ms < 7000, `up after ${ms} ms`);
+  check(`${name}: the rest is still used`, isFont ? sign && !fonts.length : !sign && eq(fonts, FACES[locale]));
+  if (name === 'fonts-stuck') check(`${name}: the stuck requests are cancelled`, dropped.filter((u) => /woff2/.test(u)).length === FACES[locale].length, dropped.length);
+  check(`${name}: only warnings`, warned.length === warnings && !other.length, [warned.length, ...other].join(' | '));
+  await page.evaluate(() => lab.dispose()); await page.close();
+}
+
+/** Closed while the fonts are on their way: no context is taken, nothing stays behind. */
+async function closedWhileFontsLoad() {
+  let go; const wait = new Promise((ok) => { go = ok; }), said = [], waiting = [];
+  const page = await bench(said, { prepare: (p) => p.route('**/*.woff2', async (r) => { waiting.push(r.request().url()); await wait; await r.continue(); }) });
+  const until = async (n) => { for (let i = 0; i < 100 && waiting.length < n; i++) await page.waitForTimeout(50); };
+  await page.evaluate(() => lab.react({ sign: true })); await until(3);
+  const during = await page.evaluate(() => [window.gls.length, !!document.querySelector('[role=status]')]);
+  await page.evaluate(() => lab.unreact()); await page.waitForTimeout(100);
+  // The pop-up owns its renderer and is closed the same way.
+  await page.evaluate(() => lab.popup('en')); await until(5);
+  await page.waitForFunction(() => window.gls.length === 1); await page.evaluate(() => lab.unreact()); await page.waitForTimeout(100);
+  const gone = await page.evaluate(() => window.live());
+  go(); await page.waitForTimeout(1200);
+  const after = await page.evaluate(() => [window.gls.length, window.live(), !!document.querySelector('.alb,canvas')]);
+  check('closing while fonts load: nothing is left, now or later', waiting.length === 5 && eq(during, [0, true]) && gone === 0 && eq(after, [1, 0, false]), JSON.stringify([waiting.length, during, gone, after]));
+  check('closing while fonts load: no error', !said.length, said.join(' | '));
+  await page.close();
+}
+
+/** The two real places: the collection of the app, and the pop-up. */
+async function signedCollection() {
+  const page = await bench(problems, { at: '/', ready: () => document.querySelector('.album-btn'), prepare: (p) => p.addInitScript(() => {
+    const achievements = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`card_${String(i + 1).padStart(2, '0')}`, { unlocked_at: 981158400 }]));
+    localStorage.setItem('laptoppiano_records_v1', JSON.stringify({ schema_version: 1, global: {}, achievements, songs: {} })); localStorage.setItem('laptoppiano_locale', 'zh');
+  }) });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.click('.album-btn'); await page.click('.album-complete button'); await page.waitForSelector('.alb-flip');
+  await page.click('.alb-flip'); await page.waitForTimeout(300); await shot(page, 'back-in-collection');
+  check('collection: the album is signed, in its fonts', (await page.evaluate(() => window.signs)) > 0 && eq(await loadedFaces(page), FACES.zh));
+  await page.close();
+}
+async function signedPopup() {
+  const page = await bench(problems); await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => lab.popup('en')); await page.waitForSelector('.unlock-canvas');
+  await page.waitForFunction(() => lab.queue.view?.phase === 'settled'); await page.waitForTimeout(300);
+  await page.mouse.move(440, 380); await page.mouse.down(); await page.mouse.move(840, 380, { steps: 8 }); await page.waitForTimeout(200); await page.mouse.up(); await page.waitForTimeout(100);
+  await shot(page, 'back-in-popup');
+  check('pop-up: the album is signed, in its fonts', (await page.evaluate(() => window.signs)) > 0 && eq(await loadedFaces(page), FACES.en));
+  await page.evaluate(() => lab.unreact()); await page.close();
 }
 
 /** Signature: none, a test drawing, a broken file. */
@@ -261,16 +387,19 @@ async function resources() {
 
 try {
   fs.mkdirSync(shots, { recursive: true });
-  await Promise.all([looks('zh'), looks('en'), signature()]);
+  await Promise.all([looks('zh'), looks('en'), signature(), broken('fonts-stuck', '**/*.woff2', () => {}, 3), closedWhileFontsLoad()]);
+  await Promise.all([backMatches('zh'), backMatches('en'), broken('fonts-missing', '**/*.woff2', (r) => r.abort(), 3), broken('fonts-damaged', '**/*.woff2', (r) => r.fulfill({ contentType: 'font/woff2', body: 'not a font' }), 3)]);
+  await Promise.all([restUnchanged('zh'), restUnchanged('en'), broken('sign-missing', '**/sign.png*', (r) => r.abort(), 1), broken('sign-damaged', '**/sign.png*', (r) => r.fulfill({ contentType: 'image/png', body: 'not a picture' }), 1), signedCollection(), signedPopup()]);
   await keys();
   await motion();
   check('no console errors or warnings', !problems.length, [...new Set(problems)].slice(0, 5).join(' | '));
   await resources();
+  check('offline: no request leaves this machine', !outside.length, [...new Set(outside)].join(' '));
 } catch (e) {
   check('ran to the end', false, e.stack);
 } finally {
   await browser.close();
-  await server.close();
+  await Promise.all([server.close(), oldServer.close()]);
   fs.rmSync(cacheDir, { recursive: true, force: true });
 }
 console.log(`\n${failed ? failed + ' failed' : 'all passed'} in ${((Date.now() - t0) / 1000).toFixed(0)} s; screenshots in ${shots}`);

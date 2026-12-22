@@ -195,10 +195,18 @@ const parts = {
         for (const key of ['Escape', 'Enter', ' ', 'click']) {
           const act = () => (key === 'click' ? page.mouse.click(200, 300) : page.keyboard.press(key));
           await show(page, [gold], { achievements: owned(gold) });
-          await phase(page, 'show');
-          if (key !== 'click') {
-            await act();
-            check(`${JSON.stringify(key)} 刚出现 350 ms 内不算`, (await view(page))?.phase === 'show');
+          if (key === 'click') await phase(page, 'show');
+          else {
+            // Pressed inside the page the moment the card is up: a round trip from here can take over 350 ms on a busy computer.
+            const early = await page.evaluate((k) => new Promise((ok) => {
+              const look = () => {
+                if (window.lab.queue.view?.phase !== 'show') return void setTimeout(look, 0);
+                for (const type of ['keydown', 'keyup']) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: k, code: k === ' ' ? 'Space' : k, bubbles: true, cancelable: true }));
+                ok(window.lab.queue.view?.phase);
+              };
+              look();
+            }), key);
+            check(`${JSON.stringify(key)} 刚出现 350 ms 内不算`, early === 'show', early);
           }
           await sleep(400);
           await act();

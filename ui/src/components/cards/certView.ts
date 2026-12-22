@@ -7,7 +7,7 @@ type Songs = Record<string, SongRecord>;
 type Owned = Record<string, AchievementEntry>;
 
 /** Signature on the back cover of the album; undefined = the space stays empty. */
-export const ALBUM_SIGNATURE: string | undefined = undefined;
+export const ALBUM_SIGNATURE: string | undefined = new URL('./album3d/sign.png', import.meta.url).href;
 
 const COMBO_GOAL = 1000;
 const FLAWLESS_GOAL = 10;

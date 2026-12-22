@@ -1,4 +1,4 @@
-// Geometry and materials of the album, ported from the final design (album3d/model.js @ eb4f5c9)
+// Geometry and materials of the album, ported from the final design (album3d/model.js @ 15aa967)
 // and kept line for line where possible. Everything is built in code, there is no model file.
 // Axes: the album lies flat, +Y is the cover, +Z the player's side, the hinge is at -Z; 10 units wide.
 import * as THREE from 'three';
@@ -71,6 +71,28 @@ function keyGeo(w: number, len: number, h: number, bev: number, taper = 0): THRE
 }
 const canvas = (w: number, h: number, f: Draw): HTMLCanvasElement => { const c = document.createElement('canvas'); c.width = w; c.height = h; f(c.getContext('2d')!, w, h); return c; };
 const rnd = (s: number) => () => (s = (s * 16807) % 2147483647) / 2147483647;
+
+// Back cover fonts: subsets of just the thanks text (fonts/README.md); change the text and fonts/subset.py must run again
+type BackFont = [name: string, weight: string, style: string, url: string];
+const BACK_FONTS: Record<Locale, BackFont[]> = {
+  zh: [['AlbumSong', '200', 'normal', new URL('./fonts/noto-serif-sc-200.woff2', import.meta.url).href], ['AlbumSong', '300', 'normal', new URL('./fonts/noto-serif-sc-300.woff2', import.meta.url).href], ['AlbumLatin', '300', 'normal', new URL('./fonts/cormorant-300.woff2', import.meta.url).href]],
+  en: [['AlbumLatin', '300', 'italic', new URL('./fonts/cormorant-300i.woff2', import.meta.url).href], ['AlbumLatin', '400', 'italic', new URL('./fonts/cormorant-400i.woff2', import.meta.url).href]],
+};
+const fontJobs = new Map<string, Promise<void>>(); // each font loads once; a failed one is tried again next time
+const loadFont = ([name, weight, style, url]: BackFont): Promise<void> => {
+  let job = fontJobs.get(url);
+  if (!job) {
+    // fetched here and not by FontFace, so that a stuck request is really cancelled after 4 s
+    job = fetch(url, { signal: AbortSignal.timeout(4000) })
+      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+      .then(data => new FontFace(name, data, { weight, style }).load())
+      .then(f => { document.fonts.add(f); }).catch(e => { fontJobs.delete(url); console.warn('album font skipped, using a system font:', e); });
+    fontJobs.set(url, job);
+  }
+  return job;
+};
+/** Await this before buildAlbum, and before taking a WebGL context: it can take 4 s. Never rejects; without the fonts the text is drawn in a system font. */
+export const loadBackFonts = async (locale: Locale): Promise<void> => { await Promise.all(BACK_FONTS[locale].map(loadFont)); };
 
 // Signature image to an engraving mask: alpha for transparent images, darkness for ink on white; margins are cropped
 async function signMask(src: string): Promise<HTMLCanvasElement> {
@@ -170,20 +192,29 @@ export async function buildAlbum(
   const cutGold = (c: HTMLCanvasElement) => { const m = std({ color: 0xe3b866, roughness: .34, emissive: 0xa87c36, emissiveIntensity: .75, alphaMap: tex(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }); return m; };
   // u, v: position as seen facing the back (right and up positive, 0 = centre), mirrored against the cover
   const back = (g: THREE.BufferGeometry, m: THREE.Material, u: number, v: number) => { const o = put(base, g.rotateX(Math.PI / 2).rotateY(Math.PI), m, -u, -.003, -v); o.name = 'back'; return o; };
-  { const bw = 8.2, bh = 4.2, px = 250;
+  { const FAT = .004; // body strokes are thickened by this much in total, so thin ones survive slanted views and small windows; the title is not
+    const bw = 8.4, bh = 4.8, px = 250, SYS = '"Segoe UI",Inter,"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
     back(new THREE.PlaneGeometry(bw, bh), cutGold(canvas(bw * px, bh * px, (x, w, h) => {
-      const zh = locale !== 'en', F = '"Segoe UI",Inter,"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
-      x.fillStyle = '#000'; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.textBaseline = 'alphabetic';
-      const line = (s: string, y: number, size: number, sp: number) => { // too wide: shrink the whole line
-        const set = (k: number) => { x.font = `300 ${size * px * k}px ${F}`; x.letterSpacing = sp * size * px * k + 'px'; }; set(1);
-        const n = x.measureText(s).width; if (n > w - 8) set((w - 8) / n); x.fillText(s, 4, y * px); };
+      x.fillStyle = '#000'; x.fillRect(0, 0, w, h); x.fillStyle = x.strokeStyle = '#fff'; x.lineJoin = 'round'; x.textBaseline = 'alphabetic';
+      // y baseline, size, sp letter spacing (in sizes), fat stroke width (album units); too wide: shrink the whole line
+      const line = (s: string, y: number, size: number, sp: number, wt: number, fat: number, css = '') => {
+        const run = (k: number, draw = false) => { let at = 4;
+          for (const t of css ? [s] : s.match(/[，。]|[^\x00-\x7f，。]+|[\x00-\x7f]+/g) ?? []) { // Chinese line: thin serif, LaptopPiano in Cormorant, punctuation smaller and pulled in
+            const dot = /[，。]/.test(t), e = size * px * k * (dot ? .8 : 1);
+            x.font = css ? `${css} ${wt} ${e}px AlbumLatin,${SYS}` : /[\x00-\x7f]/.test(t) ? `300 ${e}px AlbumLatin,${SYS}` : `${dot ? 300 : wt} ${e}px AlbumSong,${SYS}`;
+            x.letterSpacing = sp * size * px * k + 'px';
+            if (draw) { x.fillText(t, at, y * px); if (fat) { x.lineWidth = fat * px; x.strokeText(t, at, y * px); } }
+            at += x.measureText(t).width - (dot ? .25 * e : 0);
+          } return at; };
+        const n = run(1); run(n > w - 8 ? (w - 8) / n : 1, true); };
       const [a, b, c] = strings.thanks;
-      line(a, .5, zh ? .4 : .38, zh ? .1 : .015); line(b, 1.45, zh ? .27 : .265, zh ? .1 : .02); line(c, 1.95, zh ? .27 : .265, zh ? .1 : .02);
-      line(strings.wordmark, 4.1, .13, .6);
+      if (locale !== 'en') { line(a, 1.02, .63, .113, 200, 0); line(b, 2.02, .29, .143, 300, FAT); line(c, 2.59, .29, .143, 300, FAT); }
+      else { line(a, .91, .64, 0, 300, 0, 'italic'); line(b, 2.04, .352, .015, 400, FAT, 'italic'); line(c, 2.6, .352, .015, 400, FAT, 'italic'); }
+      x.font = `300 ${.13 * px}px ${SYS}`; x.letterSpacing = .6 * .13 * px + 'px'; x.fillText(strings.wordmark, 4, 4.7 * px);
     })), 0, 0); }
   if (sign) try { // no image: nothing there; a broken image never breaks the album
-    const c = await signMask(sign), k = Math.min(2.6 / c.width, .95 / c.height), sw = c.width * k, sh = c.height * k;
-    back(new THREE.PlaneGeometry(sw, sh), cutGold(c), 4.1 - sw / 2, -2 + sh / 2).name = 'sign';
+    const c = await signMask(sign), k = Math.min(2.2 / c.width, 1.53 / c.height), sw = c.width * k, sh = c.height * k;
+    back(new THREE.PlaneGeometry(sw, sh), cutGold(c), 4.35 - sw / 2, -2.42 + sh / 2).name = 'sign';
   } catch (e) { console.warn('album signature skipped:', e); }
 
   // ---- lid (z from the hinge) ----
