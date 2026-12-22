@@ -139,6 +139,11 @@ async function openLab(env, options) {
   await page.waitForFunction('window.lab', null, { timeout: 60000 });
   return page;
 }
+/** The card has been painted and the 350 ms without keys are over. */
+const keysCount = async (page) => {
+  await page.evaluate(() => new Promise((ok) => { let frames = 4; const next = () => (frames-- ? requestAnimationFrame(next) : ok()); next(); }));
+  await sleep(400);
+};
 const show = (page, ids, extra = {}) => page.evaluate(([i, x]) => window.lab.show(i, x), [ids, extra]);
 const owned = (...ids) => Object.fromEntries(ids.map((id) => [id, { unlocked_at: NOW, cert: CERT }]));
 /** 全册 comes up with the other 36 already in hand: its keys are lit. */
@@ -197,18 +202,23 @@ const parts = {
           await show(page, [gold], { achievements: owned(gold) });
           if (key === 'click') await phase(page, 'show');
           else {
-            // Pressed inside the page the moment the card is up: a round trip from here can take over 350 ms on a busy computer.
+            // The page is kept busy for 600 ms right after the card is put in: a key that waited that long is still too early, nobody has seen the card.
             const early = await page.evaluate((k) => new Promise((ok) => {
-              const look = () => {
-                if (window.lab.queue.view?.phase !== 'show') return void setTimeout(look, 0);
+              const put = () => {
+                if (!document.querySelector('[data-card]')) return;
+                seen.disconnect();
+                for (const end = performance.now() + 600; performance.now() < end;);
                 for (const type of ['keydown', 'keyup']) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: k, code: k === ' ' ? 'Space' : k, bubbles: true, cancelable: true }));
-                ok(window.lab.queue.view?.phase);
+                const now = window.lab.queue.view?.phase;
+                ok(now);
               };
-              look();
+              const seen = new MutationObserver(put);
+              seen.observe(document.body, { childList: true, subtree: true });
+              put();
             }), key);
-            check(`${JSON.stringify(key)} 刚出现 350 ms 内不算`, early === 'show', early);
+            check(`${JSON.stringify(key)} 画面出来前和刚出现时不算`, early === 'show', early);
           }
-          await sleep(400);
+          await keysCount(page);
           await act();
           check(`${JSON.stringify(key)} 第一下跳到定格`, (await view(page))?.phase === 'settled', await view(page));
           await act();
@@ -240,7 +250,7 @@ const parts = {
       run('幻彩跳过', {}, async (page) => {
         await show(page, ['card_34', 'card_36'], { achievements: owned('card_34', 'card_36') });
         await ready(page);
-        await sleep(500);
+        await keysCount(page);
         await page.keyboard.press('Enter');
         check('幻彩可跳过', (await view(page)).phase === 'settled');
         await page.mouse.move(640, 350); await page.mouse.down(); await page.mouse.move(760, 350, { steps: 4 }); await page.mouse.up();
@@ -262,7 +272,7 @@ const parts = {
           await show(page, [id], { achievements: owned(id) });
           await phase(page, 'settled', 2500);
           await ready(page);
-          await sleep(400);
+          await keysCount(page);
           if (id === bronze || id === silver) await page.click('.unlock-corner'); else await page.keyboard.press(' ');
           await phase(page, null, 3000);
           check(`减弱动态效果 ${id} 直接定格并可收下`, true);
@@ -272,7 +282,7 @@ const parts = {
         for (const id of ['card_37', 'card_36']) {
           await show(page, [id], { achievements: owned(id) });
           await page.waitForSelector('.unlock-card.flat .card', { timeout: 15000 });
-          await sleep(500);
+          await keysCount(page);
           if (id === 'card_37') await page.screenshot({ path: path.join(shots, 'no-webgl.jpg'), type: 'jpeg', quality: 85 });
           await page.keyboard.press('Escape');
           await phase(page, null, 3000);
@@ -296,6 +306,7 @@ const parts = {
         await page.evaluate(() => window.gls.at(-1).getExtension('WEBGL_lose_context').loseContext());
         await page.waitForSelector('.unlock-card.flat .card', { timeout: 5000 });
         check('上下文丢失：换成平面卡', (await view(page)).phase === 'settled');
+        await keysCount(page);
         await page.keyboard.press('Enter');
         await phase(page, null);
         const heap = () => page.evaluate(async () => { window.gls = window.gls.filter((g) => !g.isContextLost()); for (let i = 0; i < 3; i++) { window.gc?.(); await new Promise((r) => setTimeout(r, 60)); } return { alive: window.gls.length, mb: performance.memory.usedJSHeapSize / 1048576, canvases: document.querySelectorAll('canvas').length }; });
@@ -304,7 +315,7 @@ const parts = {
           await show(page, ['card_34'], { achievements: owned('card_34') });
           await ready(page);
           if (i % 2) await page.evaluate(() => window.lab.queue.cancel());
-          else { await sleep(380); await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); }
+          else { await keysCount(page); await page.keyboard.press('Enter'); await page.keyboard.press('Enter'); }
           await phase(page, null);
           marks.push(await heap());
         }
@@ -324,7 +335,7 @@ const parts = {
       const lit = () => page.waitForFunction(() => document.querySelector('.prism')?.dataset.stage === 'scene', null, { timeout: 30000, polling: 30 });
       await show(page, ['card_34'], { achievements: owned('card_34'), volume: 0.5 });
       await phase(page, 'show');
-      await sleep(500);
+      await keysCount(page);
       await page.keyboard.press('Enter');
       const early = { stage: await stage(page), phase: (await view(page)).phase };
       release();

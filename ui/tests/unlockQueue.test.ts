@@ -19,6 +19,7 @@ function opened(ids: string[], reduced = false) {
   const q = createUnlockQueue({ reduced: () => reduced });
   q.enqueue(ids, { source: 'result', now: T0 });
   q.tick(T0 + UNLOCK_DELAY_MS);
+  q.shown(q.view!.key, T0 + UNLOCK_DELAY_MS);
   return { q, at: T0 + UNLOCK_DELAY_MS };
 }
 
@@ -46,6 +47,7 @@ test('one at a time by tier then album order, duplicates once', () => {
     assert.equal(q.press(now, { key: true }), 'leaving');
     now = q.wakeAt!;
     q.tick(now);
+    if (q.view) q.shown(q.view.key, now);
   }
   assert.deepEqual(seen, [bronzeA, bronzeB, silver, gold, 'card_35', 'card_37', 'card_36']);
 });
@@ -62,7 +64,13 @@ test('keys are ignored for 350 ms and while repeating; clicks are not', () => {
   assert.equal(next, at + 20 + TIER_TIMING.gold.leave);
   q.tick(next);
   assert.equal(q.view?.id, goldB);
-  assert.equal(q.press(next + 100, { key: true }), 'ignored', 'each card has its own guard');
+  assert.equal(q.press(next + 900, { key: true }), 'ignored', 'not painted yet, however long it takes');
+  q.shown(q.view!.key - 1, next + 900);
+  assert.equal(q.press(next + 1300, { key: true }), 'ignored', 'the card before does not count');
+  q.shown(q.view!.key, next + 1300);
+  q.shown(q.view!.key, next + 1600);
+  assert.equal(q.press(next + 1300 + KEY_GUARD_MS - 1, { key: true }), 'ignored', 'each card has its own guard');
+  assert.equal(q.press(next + 1300 + KEY_GUARD_MS, { key: true }), 'settled');
 });
 
 test('gold settles by itself and then waits; corner cards leave by themselves', () => {
@@ -102,6 +110,7 @@ test('a scene that fails goes to its settled card and is collected the usual way
   q.press(at + 400, { key: true });
   q.tick(q.wakeAt!);
   assert.equal(q.view?.id, 'card_36');
+  q.shown(q.view!.key, at + 2000);
   q.settle(q.view!.key - 1, at + 3000);
   assert.equal(q.view?.phase, 'show');
   q.settle(q.view!.key, at + 3000);

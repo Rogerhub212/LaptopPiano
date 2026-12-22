@@ -3,7 +3,7 @@ import { cardDef, sortForPopup } from './cardFlow.ts';
 
 /** Wait after the result page appears (or after the player stops) before the first card. */
 export const UNLOCK_DELAY_MS = 1200;
-/** Keys are ignored this long after a card opens: they are leftovers of the playing. */
+/** Keys are ignored until a card has been on screen this long: they are leftovers of the playing. */
 export const KEY_GUARD_MS = 350;
 
 export interface TierTiming {
@@ -51,7 +51,8 @@ interface Active {
   item: Item;
   tier: CardTier;
   phase: UnlockPhase;
-  openedAt: number;
+  /** null until the card has been painted, which can take a while on a busy computer. */
+  shownAt: number | null;
   /** null while the scene is loading. */
   startedAt: number | null;
   leavingAt: number;
@@ -105,7 +106,7 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
       item,
       tier,
       phase: options.reduced?.() ? 'settled' : 'show',
-      openedAt: now,
+      shownAt: null,
       startedAt: tier === 'prism' ? null : now,
       leavingAt: 0,
     };
@@ -166,6 +167,11 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
       if (!active && waiting.length > 0) changed();
     },
 
+    /** The card has been painted: keys count from KEY_GUARD_MS after this. */
+    shown(key: number, now: number): void {
+      if (active?.key === key) active.shownAt ??= now;
+    },
+
     /** A scene that had to load is on screen: its show starts now. */
     started(key: number, now: number): void {
       if (!active || active.key !== key || active.startedAt !== null) return;
@@ -201,7 +207,10 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
     /** Click, Esc, Enter or Space: jump to the end of the show, then collect. */
     press(now: number, input: { key: boolean; repeat?: boolean }): PressResult {
       if (!active || active.phase === 'leaving') return 'ignored';
-      if (input.key && (input.repeat || now - active.openedAt < KEY_GUARD_MS)) return 'ignored';
+      if (input.key) {
+        const early = active.shownAt === null || now - active.shownAt < KEY_GUARD_MS;
+        if (early || input.repeat) return 'ignored';
+      }
       if (active.phase === 'show') active.phase = 'settled';
       else {
         active.phase = 'leaving';

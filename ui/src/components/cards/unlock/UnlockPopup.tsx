@@ -488,6 +488,15 @@ export const UnlockPopup: React.FC<UnlockPopupProps> = (props) => {
   const key = view?.key ?? 0;
   useUnlockKeys(queue);
 
+  // The second frame starts after the first one, with the card in it, was painted.
+  useEffect(() => {
+    if (!key) return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => queue.shown(key, performance.now()));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [key, queue]);
+
   useEffect(() => {
     let alive = true;
     loadCardRuntime(locale).then(
