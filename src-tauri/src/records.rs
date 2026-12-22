@@ -820,6 +820,47 @@ mod tests {
     }
 
     #[test]
+    fn achievement_cert_survives_reload_and_same_key_merge() {
+        let dir = TempDir::new("achievement-cert");
+        let store = RecordsStore::at(dir.path());
+        store
+            .save_meta(meta_from(serde_json::json!({
+                "global": {},
+                "achievements": {
+                    "card_37": {
+                        "unlocked_at": 50,
+                        "song_id": "song-a",
+                        "cert": {"song_title": "First", "score": 91, "stars": 3}
+                    }
+                }
+            })))
+            .unwrap();
+
+        let reloaded = RecordsStore::at(dir.path());
+        assert_eq!(
+            reloaded.meta().achievements["card_37"]["cert"]["song_title"],
+            "First"
+        );
+        reloaded
+            .save_meta(meta_from(serde_json::json!({
+                "global": {},
+                "achievements": {
+                    "card_37": {
+                        "unlocked_at": 80,
+                        "cert": {"song_title": "Replacement", "score": 10}
+                    },
+                    "unknown_future_card": {"unlocked_at": 90, "future": true}
+                }
+            })))
+            .unwrap();
+
+        let final_meta = RecordsStore::at(dir.path()).meta();
+        assert_eq!(final_meta.achievements["card_37"]["unlocked_at"], 50);
+        assert_eq!(final_meta.achievements["card_37"]["cert"]["score"], 91);
+        assert_eq!(final_meta.achievements["unknown_future_card"]["future"], true);
+    }
+
+    #[test]
     fn save_meta_failed_write_keeps_memory() {
         let dir = TempDir::new("meta-write-fail");
         let store = RecordsStore::at(dir.path());

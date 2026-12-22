@@ -58,7 +58,7 @@ const TABLE: Row[] = [
   [33, 'gold', '百遍', 'HUNDRED PLAYS', '一共弹完 100 遍', 'Finish songs 100 times in total'],
   [34, 'prism', '心曲', 'HEART SONG', '一首自己扒的或原创的曲子满星且原速零失误', 'Three stars and a flawless full-speed run on a song of your own'],
   [35, 'prism', '千连', 'THOUSAND RUN', '各首最长连击加起来到 1000', 'Your best streaks add up to 1000'],
-  [36, 'prism', '全册', 'COMPLETE', '集齐前 35 张', 'Collect the other 35'],
+  [36, 'prism', '全册', 'COMPLETE', '集齐 36 张', 'Collect all 36'],
 ];
 
 const MOTIFS = [
@@ -161,22 +161,31 @@ const hourIsAt = (s: number) => s;
 // ---------- definitions ----------
 
 describe('CARD_DEFS', () => {
-  it('matches the §2.8 table verbatim (no, id, tier, zh/en name and how)', () => {
-    assert.equal(CARD_DEFS.length, 36);
+  it('matches the card contract and text table', () => {
+    assert.equal(CARD_DEFS.length, 37);
     for (const [no, tier, zh, en, howZh, howEn] of TABLE) {
-      const card = CARD_DEFS[no - 1];
-      assert.equal(card.no, no);
+      const card = CARD_DEFS.find(candidate => candidate.id === id(no))!;
       assert.equal(card.id, id(no));
+      assert.equal(card.displayNo, no === 36 ? null : no);
+      assert.equal(card.order, no === 36 ? 37 : no);
+      assert.equal(card.artNo, no === 36 ? 36 : no);
       assert.equal(card.tier, tier, `tier of ${no}`);
       assert.deepEqual(card.name, { zh, en }, `name of ${no}`);
       assert.deepEqual(card.how, { zh: howZh, en: howEn }, `how of ${no}`);
     }
+    const orbit = CARD_DEFS.find(card => card.id === 'card_37')!;
+    assert.equal(orbit.displayNo, 36);
+    assert.equal(orbit.order, 36);
+    assert.equal(orbit.artNo, 36);
+    assert.equal(orbit.artImage, '/badges/orbit-face.jpg');
+    assert.equal(orbit.badge, 'orbit');
+    assert.deepEqual(orbit.name, { zh: '星轨', en: 'STAR ORBIT' });
   });
 
-  it('keeps motif order and tier counts 14/11/8/3', () => {
-    assert.deepEqual(CARD_DEFS.map(c => c.motif), MOTIFS);
+  it('keeps motif order and tier counts 14/11/8/4 in the definitions', () => {
+    assert.deepEqual(CARD_DEFS.map(c => c.motif), [...MOTIFS.slice(0, 35), 'orbit', 'seal']);
     const count = (t: CardTier) => CARD_DEFS.filter(c => c.tier === t).length;
-    assert.deepEqual([count('bronze'), count('silver'), count('gold'), count('prism')], [14, 11, 8, 3]);
+    assert.deepEqual([count('bronze'), count('silver'), count('gold'), count('prism')], [14, 11, 8, 4]);
   });
 
   it('has no empty text', () => {
@@ -529,6 +538,15 @@ describe('evaluateCards per card', () => {
       ctx([song({ best_combo: 600 }), song({ best_combo: 399 })], { global: { best_combo_any: 5000 } }),
     );
   });
+
+  it('37 星轨 requires ten long songs with full-speed zero misses', () => {
+    const flawless = many(10, { first_zero_miss_at: 1 });
+    assert.equal(has(ctx(flawless), 37), true);
+    assert.equal(has(ctx([...many(9, { first_zero_miss_at: 1 }), song({ first_zero_miss_at: null })]), 37), false);
+    assert.equal(has(ctx([...many(9, { first_zero_miss_at: 1 }), song({ first_zero_miss_at: 1, segment_fingerprint: SHORT })]), 37), false);
+    // Ten plays of one song are still one song.
+    assert.equal(has(ctx([song({ first_zero_miss_at: 1, play_count: 10 })]), 37), false);
+  });
 });
 
 // ---------- 36 全册 ----------
@@ -542,15 +560,31 @@ function owned(nos: number[]): Record<string, AchievementEntry> {
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
 describe('36 全册', () => {
-  it('unlocks when 1–35 are all owned', () => {
-    assert.equal(has(ctx([], { achievements: owned(range(1, 35)) }), 36), true);
+  it('stays locked with 1–35 but no 星轨', () => {
+    assert.equal(has(ctx([], { achievements: owned(range(1, 35)) }), 36), false);
+  });
+
+  it('10th flawless song grants 星轨 and 全册 together; an old 全册 is not granted again', () => {
+    const songs = many(10, { first_zero_miss_at: 1 });
+    const fresh = ctx(songs, { achievements: owned(range(1, 35)) });
+    assert.deepEqual(newlyUnlocked(fresh, new Set(Object.keys(fresh.meta.achievements))), ['card_37', 'card_36']);
+    const old = ctx(songs, { achievements: owned(range(1, 36)) });
+    assert.deepEqual(newlyUnlocked(old, new Set(Object.keys(old.meta.achievements))), ['card_37']);
+  });
+
+  it('unlocks when 1–35 and 星轨 are all owned', () => {
+    const achievements = owned(range(1, 35));
+    achievements.card_37 = { unlocked_at: 1 };
+    assert.equal(has(ctx([], { achievements }), 36), true);
   });
 
   it('counts this evaluation: owned 1–34 ∪ now satisfying 35', () => {
-    const c = ctx([song({ best_combo: 1000 })], { achievements: owned(range(1, 34)) });
+    const achievements = owned(range(1, 34));
+    achievements.card_37 = { unlocked_at: 1 };
+    const c = ctx([song({ best_combo: 1000 })], { achievements });
     assert.equal(has(c, 35), true);
     assert.equal(has(c, 36), true);
-    assert.equal(has(ctx([song({ best_combo: 999 })], { achievements: owned(range(1, 34)) }), 36), false);
+    assert.equal(has(ctx([song({ best_combo: 999 })], { achievements }), 36), false);
   });
 
   it('is not fooled by card_36 itself or unknown keys', () => {

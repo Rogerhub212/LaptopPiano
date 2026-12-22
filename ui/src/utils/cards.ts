@@ -41,7 +41,7 @@ const TEXTS: CardText[] = [
   ['百遍', 'HUNDRED PLAYS', '一共弹完 100 遍', 'Finish songs 100 times in total'],
   ['心曲', 'HEART SONG', '一首自己扒的或原创的曲子满星且原速零失误', 'Three stars and a flawless full-speed run on a song of your own'],
   ['千连', 'THOUSAND RUN', '各首最长连击加起来到 1000', 'Your best streaks add up to 1000'],
-  ['全册', 'COMPLETE', '集齐前 35 张', 'Collect the other 35'],
+  ['全册', 'COMPLETE', '集齐 36 张', 'Collect all 36'],
 ];
 
 const MOTIFS = [
@@ -62,16 +62,41 @@ function cardId(no: number): string {
   return `card_${String(no).padStart(2, '0')}`;
 }
 
-export const CARD_DEFS: CardDef[] = TEXTS.map(([zh, en, howZh, howEn], index) => ({
-  no: index + 1,
-  id: cardId(index + 1),
-  tier: tierOf(index + 1),
-  motif: MOTIFS[index],
-  name: { zh, en },
-  how: { zh: howZh, en: howEn },
-}));
+const CARD_DEFS_BASE: CardDef[] = TEXTS.map(([zh, en, howZh, howEn], index) => {
+  const number = index + 1;
+  return {
+    id: cardId(number),
+    displayNo: number === 36 ? null : number,
+    order: number === 36 ? 37 : number,
+    artNo: number,
+    ...(number === 34 ? { badge: 'heart' as const } : {}),
+    ...(number === 35 ? { badge: 'run' as const } : {}),
+    tier: tierOf(number),
+    motif: MOTIFS[index],
+    name: { zh, en },
+    how: { zh: howZh, en: howEn },
+  };
+});
 
-const COMPLETE_NO = 36;
+const ORBIT_CARD: CardDef = {
+  id: 'card_37',
+  displayNo: 36,
+  order: 36,
+  artNo: 36,
+  artImage: '/badges/orbit-face.jpg',
+  badge: 'orbit',
+  tier: 'prism',
+  motif: 'orbit',
+  name: { zh: '星轨', en: 'STAR ORBIT' },
+  how: {
+    zh: '10 首不同的曲子原速零失误',
+    en: 'Flawless full-speed runs on 10 different songs',
+  },
+};
+
+export const CARD_DEFS: CardDef[] = [...CARD_DEFS_BASE.slice(0, 35), ORBIT_CARD, CARD_DEFS_BASE[35]];
+
+const COMPLETE_ID = 'card_36';
 
 // ---------- helpers (exported for tests) ----------
 
@@ -201,48 +226,49 @@ function collect(ctx: CardContext): Facts {
   };
 }
 
-function satisfies(no: number, ctx: CardContext, f: Facts): boolean {
-  switch (no) {
-    case 1: return f.played >= 1;
-    case 2: return f.songs.some(song => num(song.best_stars) >= 1);
-    case 3: return f.transcribed >= 1;
-    case 4: return f.songs.some(song => segmentsOf(song).some(segment => segment.lit));
-    case 5: return f.songs.some(song => num(song.play_count) >= 2);
-    case 6: return f.combo >= 10;
-    case 7: return f.played >= 3;
-    case 8: return finishedAt(ctx, isNight);
-    case 9: return finishedAt(ctx, isMorning);
-    case 10: return hasSlow(ctx);
-    case 11: return f.songs.some(beatOwnBest);
-    case 12: return f.works >= 1;
-    case 13: return f.segmentRuns >= 1;
-    case 14: return ctx.run?.in_time_segment === true;
-    case 15: return f.longThreeStars >= 1;
-    case 16: return f.longAllLit >= 1;
-    case 17: return f.combo >= 100;
-    case 18: return f.played >= 10;
-    case 19: return f.songs.some(plusTen);
-    case 20: return f.transcribed >= 5;
-    case 21: return f.songs.some(song => num(song.play_count) >= 20);
-    case 22: return f.playMs >= 3_600_000;
-    case 23: return f.longThreeStars >= 3;
-    case 24: return f.songs.some(song => runsOf(song).filter(entry => entry.stars >= 2).length >= 3);
-    case 25: return f.works >= 3;
-    case 26: return f.long.some(song => isSet(song.first_zero_miss_at));
-    case 27: return f.longThreeStars >= 10;
-    case 28: return f.combo >= 300;
-    case 29: return f.transcribed >= 10;
-    case 30: return f.playMs >= 36_000_000;
-    case 31: return f.longAllLit >= 10;
-    case 32: return f.works >= 10;
-    case 33: return f.totalPlays >= 100;
-    case 34:
+function satisfies(id: string, ctx: CardContext, f: Facts): boolean {
+  switch (id) {
+    case 'card_01': return f.played >= 1;
+    case 'card_02': return f.songs.some(song => num(song.best_stars) >= 1);
+    case 'card_03': return f.transcribed >= 1;
+    case 'card_04': return f.songs.some(song => segmentsOf(song).some(segment => segment.lit));
+    case 'card_05': return f.songs.some(song => num(song.play_count) >= 2);
+    case 'card_06': return f.combo >= 10;
+    case 'card_07': return f.played >= 3;
+    case 'card_08': return finishedAt(ctx, isNight);
+    case 'card_09': return finishedAt(ctx, isMorning);
+    case 'card_10': return hasSlow(ctx);
+    case 'card_11': return f.songs.some(beatOwnBest);
+    case 'card_12': return f.works >= 1;
+    case 'card_13': return f.segmentRuns >= 1;
+    case 'card_14': return ctx.run?.in_time_segment === true;
+    case 'card_15': return f.longThreeStars >= 1;
+    case 'card_16': return f.longAllLit >= 1;
+    case 'card_17': return f.combo >= 100;
+    case 'card_18': return f.played >= 10;
+    case 'card_19': return f.songs.some(plusTen);
+    case 'card_20': return f.transcribed >= 5;
+    case 'card_21': return f.songs.some(song => num(song.play_count) >= 20);
+    case 'card_22': return f.playMs >= 3_600_000;
+    case 'card_23': return f.longThreeStars >= 3;
+    case 'card_24': return f.songs.some(song => runsOf(song).filter(entry => entry.stars >= 2).length >= 3);
+    case 'card_25': return f.works >= 3;
+    case 'card_26': return f.long.some(song => isSet(song.first_zero_miss_at));
+    case 'card_27': return f.longThreeStars >= 10;
+    case 'card_28': return f.combo >= 300;
+    case 'card_29': return f.transcribed >= 10;
+    case 'card_30': return f.playMs >= 36_000_000;
+    case 'card_31': return f.longAllLit >= 10;
+    case 'card_32': return f.works >= 10;
+    case 'card_33': return f.totalPlays >= 100;
+    case 'card_34':
       return f.long.some(song =>
         (song.source_type === 'transcribed' || song.source_type === 'work')
         && num(song.best_stars) >= 3
         && isSet(song.first_zero_miss_at),
       );
-    case 35: return f.comboSum >= 1000;
+    case 'card_35': return f.comboSum >= 1000;
+    case 'card_37': return f.long.filter(song => isSet(song.first_zero_miss_at)).length >= 10;
     default: return false;
   }
 }
@@ -253,13 +279,13 @@ function satisfies(no: number, ctx: CardContext, f: Facts): boolean {
 export function evaluateCards(ctx: CardContext): string[] {
   const facts = collect(ctx);
   const met = CARD_DEFS
-    .filter(card => card.no !== COMPLETE_NO && satisfies(card.no, ctx, facts))
+    .filter(card => card.id !== COMPLETE_ID && satisfies(card.id, ctx, facts))
     .map(card => card.id);
   const have = new Set([...Object.keys(ctx.meta.achievements), ...met]);
   const complete = CARD_DEFS
-    .filter(card => card.no !== COMPLETE_NO)
+    .filter(card => card.displayNo !== null)
     .every(card => have.has(card.id));
-  return complete ? [...met, cardId(COMPLETE_NO)] : met;
+  return complete ? [...met, COMPLETE_ID] : met;
 }
 
 export function newlyUnlocked(ctx: CardContext, owned: Set<string>): string[] {

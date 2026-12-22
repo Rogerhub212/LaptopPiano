@@ -5,6 +5,7 @@
 import type { CardContext, CardDef, CardTier, RunFacts } from '../../types/cards.ts';
 import type { SongSummary } from '../../types/music.ts';
 import type {
+  AchievementCert,
   AchievementEntry,
   RecordsMeta,
   RunOutcome,
@@ -79,6 +80,8 @@ export interface GrantInput {
   now: number;
   /** Song the run was on (settlement only). */
   songId?: string;
+  /** Facts captured at the end of the run for the card certificate. */
+  cert?: AchievementCert;
   /** Startup backfill marks its cards. */
   backfilled?: boolean;
 }
@@ -106,35 +109,59 @@ export function grantCards(input: GrantInput): GrantResult {
   const ids = newlyUnlocked(ctx, owned);
   const achievements: Record<string, AchievementEntry> = { ...lifted.achievements };
   for (const id of ids) {
-    const entry: AchievementEntry = { unlocked_at: input.now, tier: cardDef(id)?.tier };
+    const entry: AchievementEntry = { unlocked_at: input.now };
+    const tier = cardDef(id)?.tier;
+    if (tier) entry.tier = tier;
     if (input.songId) entry.song_id = input.songId;
     if (input.backfilled) entry.backfilled = true;
+    if (!input.backfilled && input.cert) {
+      const cert = Object.fromEntries(
+        Object.entries(input.cert).filter(([, value]) => value !== undefined),
+      ) as AchievementCert;
+      if (Object.keys(cert).length > 0) entry.cert = cert;
+    }
     achievements[id] = entry;
   }
   return { meta: { ...lifted, achievements }, ids };
 }
 
 export interface AlbumStats {
+  /** Numbered cards only; 全册 is `complete`. */
   owned: number;
   total: number;
+  complete: boolean;
   byTier: Record<CardTier, { owned: number; total: number }>;
 }
+
+const ALBUM_TOTAL = 36;
 
 export function albumStats(owned: Iterable<string>): AlbumStats {
   const have = new Set(owned);
   const byTier = Object.fromEntries(TIERS.map((t) => [t, { owned: 0, total: 0 }])) as AlbumStats['byTier'];
   let count = 0;
-  for (const def of CARD_DEFS) {
+  for (const def of CARD_DEFS.filter((candidate) => candidate.displayNo !== null)) {
     byTier[def.tier].total += 1;
     if (have.has(def.id)) {
       byTier[def.tier].owned += 1;
       count += 1;
     }
   }
-  return { owned: count, total: CARD_DEFS.length, byTier };
+  return { owned: count, total: ALBUM_TOTAL, complete: have.has('card_36'), byTier };
 }
 
 /** "NN / 36" */
 export function progressLabel(stats: AlbumStats): string {
-  return `${String(stats.owned).padStart(2, '0')} / ${stats.total}`;
+  return `${String(stats.owned).padStart(2, '0')} / ${ALBUM_TOTAL}`;
+}
+
+export function sortForPopup(ids: Iterable<string>): string[] {
+  const unique = new Set(ids);
+  return [...unique]
+    .map((id) => DEF_BY_ID.get(id))
+    .filter((def): def is CardDef => def !== undefined)
+    .sort((left, right) => {
+      const tierOrder = TIERS.indexOf(left.tier) - TIERS.indexOf(right.tier);
+      return tierOrder || left.order - right.order;
+    })
+    .map((def) => def.id);
 }
