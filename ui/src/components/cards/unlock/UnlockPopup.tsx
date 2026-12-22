@@ -123,11 +123,13 @@ function useUnlockSound(view: UnlockView, started: boolean, volume: number, redu
   const startedAtRef = useRef(0);
   useEffect(() => {
     if (!started) return;
+    // Skipped while the model was loading: there is no show left to go with the sound.
+    if (view.phase === 'leaving' || (view.phase === 'settled' && !reduced)) return;
     startedAtRef.current = performance.now();
     const sound = playUnlockSound(view.tier, volume, reduced);
     soundRef.current = sound;
     return () => sound.dispose();
-    // The volume the show starts with is the one it keeps.
+    // The volume and phase the show starts with are the ones that count.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started, view.tier]);
   useEffect(() => {

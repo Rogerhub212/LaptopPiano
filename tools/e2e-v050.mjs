@@ -304,6 +304,33 @@ const parts = {
         check('弹窗开关 10 次：没有活着的 WebGL，内存不累积', marks.every((m) => m.alive === 0 && m.canvases === 0) && grown < 8, { alive: marks.map((m) => m.alive).join(), mb: marks.map((m) => m.mb.toFixed(1)).join(' ') });
       }),
     ]);
+    // On its own: one more page would slow the 350 ms check above.
+    await run('加载中跳过', { init: () => {
+      window.tones = 0;
+      const start = OscillatorNode.prototype.start;
+      OscillatorNode.prototype.start = function (...a) { window.tones++; return start.apply(this, a); };
+    } }, async (page) => {
+      let release;
+      const held = new Promise((ok) => { release = ok; });
+      await page.route(/badges\/.*\.bin/, async (r) => { await held; await r.continue(); });
+      const lit = () => page.waitForFunction(() => document.querySelector('.prism')?.dataset.stage === 'scene', null, { timeout: 30000, polling: 30 });
+      await show(page, ['card_34'], { achievements: owned('card_34'), volume: 0.5 });
+      await phase(page, 'show');
+      await sleep(500);
+      await page.keyboard.press('Enter');
+      const early = { stage: await stage(page), phase: (await view(page)).phase };
+      release();
+      await lit();
+      await sleep(400);
+      const tones = await page.evaluate(() => window.tones);
+      check('模型还在加载就跳过：载好后没有演出声', early.stage === 'loading' && early.phase === 'settled' && (await view(page)).phase === 'settled' && tones === 0, { ...early, tones });
+      await page.keyboard.press('Enter');
+      await phase(page, null);
+      await show(page, ['card_34'], { achievements: owned('card_34'), volume: 0.5 });
+      await lit();
+      await sleep(200);
+      check('对照：不跳过时有演出声', await page.evaluate(() => window.tones) > 0);
+    });
   },
   /** The collection in the real app: numbers, badges, the 全册 entry, the 3D album. */
   async album(env) {
@@ -579,6 +606,46 @@ const parts = {
         await openCollection(page);
         const progress = await page.locator('.album-progress').innerText();
         check('关结果页、换歌，卡都在收集册里', before.length > 0 && after.length === before.length && parseInt(progress, 10) === before.length, { before: before.length, progress });
+      }),
+      run('结果页上开收集册', async (page) => {
+        // Keeps the page's keydown listeners, to put them behind the album's own later on.
+        await page.addInitScript(() => {
+          const add = window.addEventListener, remove = window.removeEventListener;
+          const live = new Set();
+          window.addEventListener = function (type, fn, opts) { if (type === 'keydown' && !opts) live.add(fn); return add.call(window, type, fn, opts); };
+          window.removeEventListener = function (type, fn, opts) { if (type === 'keydown' && !opts) live.delete(fn); return remove.call(window, type, fn, opts); };
+          window.pageKeys = () => [...live];
+          window.moveLast = (fns) => { for (const fn of fns) { remove.call(window, 'keydown', fn); add.call(window, 'keydown', fn); } };
+        });
+        await page.evaluate(() => localStorage.setItem('laptoppiano_records_v1', JSON.stringify({ schema_version: 1, global: {}, songs: {}, achievements: { card_36: { unlocked_at: 1760000000 } } })));
+        await page.reload();
+        await page.locator('header.topbar .tab-btn', { hasText: '等待' }).click();
+        await pick(page, 2);
+        await play(page);
+        await settled(page);
+        await quiet(page);
+        const count = (sel) => page.locator(sel).count();
+        for (const behind of [false, true]) {
+          const order = behind ? '页面监听排在后面' : '页面监听排在前面';
+          await page.evaluate(() => { window.before = window.pageKeys(); document.querySelector('.album-btn').click(); });
+          await page.waitForSelector('.album-grid');
+          await sleep(200);
+          const own = await page.evaluate((b) => { const old = window.before.filter((f) => window.pageKeys().includes(f)); if (b) window.moveLast(old); return window.pageKeys().length - old.length; }, behind);
+          await page.locator('.album-complete button').click();
+          await page.waitForSelector('.album-3d canvas', { timeout: 30000 });
+          await sleep(500);
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('.album-3d', { state: 'detached', timeout: 5000 });
+          check(`琴册按 Esc 只关琴册（${order}）`, await count('.album-grid') === 1 && await count('.result-card') === 1);
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('.album-grid', { state: 'detached', timeout: 5000 });
+          await sleep(200);
+          check(`收集册按 Esc 不会顺带关掉结果页（${order}）`, own > 0 && await count('.result-card') === 1, { own });
+          if (await count('.result-card') === 0) return;
+        }
+        await page.keyboard.press('Escape');
+        await sleep(200);
+        check('再按一次 Esc 才关结果页', await count('.result-card') === 0);
       }),
       run('存不上', async (page) => {
         await page.evaluate(async () => {

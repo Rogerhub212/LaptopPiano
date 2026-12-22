@@ -1659,6 +1659,8 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       // The album handles its own keys (Esc); nothing reaches the piano.
       if (albumOpenRef.current) return;
+      // This Esc just closed the album: it must not close the result page under it as well.
+      if (e.key === 'Escape' && e.defaultPrevented) return;
       if (resultOpenRef.current) {
         // The result page takes the keyboard: Esc closes it, nothing reaches the piano.
         if (e.key === 'Escape') {
@@ -1799,6 +1801,7 @@ export const App: React.FC = () => {
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    closeResult,
     handleManualPedal,
     releaseAllUserKeys,
     restartSong,
