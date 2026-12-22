@@ -12,7 +12,7 @@
 
 ## 素材（只读）
 
-`F:/laptoppiano/LaptopPiano/.worktrees/cards-3d/docs/design/achievement-cards/`：`model34/badge.js`（心曲和共用的 `createBadge` / `attachSpin`）、`model35/spec.js`（千连）、`model36b/spec.js`（星轨）；相机、曝光、帧循环看 `badge35.html`、`badge36b.html`。模型用本仓库 `ui/public/badges/{heart,run,orbit}.bin`（已 meshopt 压缩，要 `setMeshoptDecoder`，解码器用 `three/examples/jsm/libs/meshopt_decoder.module.js`）。
+3D 徽章设计资料 `docs/design/achievement-cards/`（在 `design/cards-3d-36b` 分支）：`model34/badge.js`（心曲和共用的 `createBadge` / `attachSpin`）、`model35/spec.js`（千连）、`model36b/spec.js`（星轨）；相机、曝光、帧循环看 `badge35.html`、`badge36b.html`。模型用本仓库 `ui/public/badges/{heart,run,orbit}.bin`（已 meshopt 压缩，要 `setMeshoptDecoder`，解码器用 `three/examples/jsm/libs/meshopt_decoder.module.js`）。
 
 ## 要做的
 

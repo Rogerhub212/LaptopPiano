@@ -1,7 +1,7 @@
 # 任务 U2：收集册 + 结算翻卡 + 补发
 
 执行：claude-dev（与 U1 同一会话、同一工作区 `.worktrees/task-U`，U1 审过后开始）。审：codex-review。
-契约：`PLAN-next.md` §2.7–§2.8、§3 卡面接入、§5 C1–C5 / E7 / E9 / R4–R6；设计稿 SPEC（只读）：`F:\laptoppiano\LaptopPiano\.worktrees\cards\docs\design\achievement-cards\SPEC.md`。**那个工作区属于别的会话，只读，不切分支、不改、不 commit。**
+契约：`PLAN-next.md` §2.7–§2.8、§3 卡面接入、§5 C1–C5 / E7 / E9 / R4–R6；设计稿 SPEC（只读）：成就卡设计资料 `docs/design/achievement-cards/SPEC.md`（在 `design/achievement-cards` 分支的工作区）。**那个工作区属于别的会话，只读，不切分支、不改、不 commit。**
 
 ## 只许改
 U1 全部文件 + `ui/src/components/ResultCard.tsx` `ui/src/components/cards/*`（新）`ui/public/cards/**`（新）`tools/sync-cards.mjs`（新）

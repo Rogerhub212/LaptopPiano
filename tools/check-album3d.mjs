@@ -124,13 +124,13 @@ const backLines = (drawn) => { const by = new Map(); for (const d of drawn) if (
 const FACES = { zh: ['AlbumLatin 300 normal', 'AlbumSong 200 normal', 'AlbumSong 300 normal'], en: ['AlbumLatin 300 italic', 'AlbumLatin 400 italic'] };
 const face = (font) => `${/Album\w+/.exec(font)?.[0]} ${/\b[1-9]00\b/.exec(font)?.[0] ?? 400} ${/italic/.test(font) ? 'italic' : 'normal'}`;
 const loadedFaces = (page) => page.evaluate(() => [...document.fonts].filter((f) => /^Album/.test(f.family)).map((f) => `${f.family} ${f.weight === 'normal' ? 400 : f.weight} ${f.style}${f.status === 'loaded' ? '' : ' ' + f.status}`).sort());
-/** Compares two pictures (base64) pixel by pixel: biggest and mean difference (0-255), share of pixels off by more than 8. */
+/** Compares two pictures (base64) pixel by pixel: biggest and mean difference (0-255), share of pixels off by more than 8, number of channel values off by more than 40. */
 const compare = (page, a, b) => page.evaluate(async (two) => {
   const [p, q] = await Promise.all(two.map(async (s) => { const im = await createImageBitmap(await (await fetch(`data:image/*;base64,${s}`)).blob()), c = new OffscreenCanvas(im.width, im.height).getContext('2d'); c.drawImage(im, 0, 0); return c.getImageData(0, 0, im.width, im.height); }));
-  if (p.width !== q.width || p.height !== q.height) return { max: 255, mean: 255, off: 1, size: [p.width, p.height, q.width, q.height] };
-  let max = 0, sum = 0, off = 0;
-  for (let i = 0; i < p.data.length; i += 4) { const d = Math.max(Math.abs(p.data[i] - q.data[i]), Math.abs(p.data[i + 1] - q.data[i + 1]), Math.abs(p.data[i + 2] - q.data[i + 2])); max = Math.max(max, d); sum += d; if (d > 8) off += 1; }
-  return { max, mean: +(sum / (p.data.length / 4)).toFixed(4), off: +(off / (p.data.length / 4)).toFixed(6) };
+  if (p.width !== q.width || p.height !== q.height) return { max: 255, mean: 255, off: 1, far: Infinity, size: [p.width, p.height, q.width, q.height] };
+  let max = 0, sum = 0, off = 0, far = 0;
+  for (let i = 0; i < p.data.length; i += 4) { const ch = [0, 1, 2].map((c) => Math.abs(p.data[i + c] - q.data[i + c])), d = Math.max(...ch); max = Math.max(max, d); sum += d; if (d > 8) off += 1; for (const v of ch) if (v > 40) far += 1; }
+  return { max, mean: +(sum / (p.data.length / 4)).toFixed(4), off: +(off / (p.data.length / 4)).toFixed(6), far };
 }, [a, b]);
 const wantNotes = Array.from({ length: 36 }, (_, i) => [['on', 48 + i], ['off', 48 + i]]).flat();
 const bare = (notes) => notes.map(([k, m]) => [k, m]);
@@ -286,7 +286,10 @@ async function signature() {
     if (kind === 'test') await shot(page, 'back-sign-test');
     await page.evaluate(() => lab.dispose());
   }
-  check('signature: test image shows, none and broken look the same', sum.test !== sum.none && sum.broken === sum.none);
+  // Two pictures of one page can be a level apart (see restUnchanged), so these are compared by pixels, not as files.
+  const same = await compare(page, sum.none, sum.broken), shown = await compare(page, sum.none, sum.test);
+  check('signature: none and broken look the same', same.max <= 2, `biggest difference ${same.max}`);
+  check('signature: test image shows', shown.far > 1000 && shown.far !== Infinity, `${shown.far} channel values off by more than 40, biggest ${shown.max}`);
   check('signature: a broken image only warns', said.length === 1 && said[0].includes('signature'), said.join(' | '));
   await page.close();
 }
