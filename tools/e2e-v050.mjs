@@ -52,6 +52,36 @@ const labPlugin = {
   },
 };
 
+/** The real app with a save already in the browser. */
+async function openApp(env, { achievements = {}, songs = {}, global = {}, locale = 'zh', raw, noWebGL = false, ...options } = {}) {
+  const page = await newPage(env, {
+    ...options,
+    init: ({ save, locale, noWebGL }) => {
+      if (!sessionStorage.getItem('seeded')) {
+        sessionStorage.setItem('seeded', '1');
+        if (save !== null) localStorage.setItem('laptoppiano_records_v1', save);
+        localStorage.setItem('laptoppiano_locale', locale);
+      }
+      window.contexts = [];
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        if (noWebGL && /webgl/.test(type)) return null;
+        const c = get.call(this, type, ...rest);
+        if (c && /webgl/.test(type) && !window.contexts.includes(c)) window.contexts.push(c);
+        return c;
+      };
+    },
+    arg: { save: raw === undefined ? JSON.stringify({ schema_version: 1, global, achievements, songs }) : raw, locale, noWebGL },
+  });
+  await page.goto(`${env.base}/`);
+  await page.waitForSelector('.album-btn', { timeout: 60000 });
+  return page;
+}
+const openCollection = async (page) => {
+  await page.locator('.album-btn').click();
+  await page.waitForSelector('.album-grid', { timeout: 15000 });
+};
+
 async function open() {
   const npx = path.join(process.env.LOCALAPPDATA || os.homedir(), 'npm-cache', '_npx');
   const home = process.env.PLAYWRIGHT_MODULE || fs.readdirSync(npx).map((d) => path.join(npx, d, 'node_modules', 'playwright')).find((p) => fs.existsSync(path.join(p, 'package.json')));
@@ -88,7 +118,7 @@ async function newPage({ browser }, { init, arg, ...options } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...options });
   const page = await context.newPage();
   page.errors = [];
-  page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error' && !m.location().url.endsWith('/favicon.ico')) page.errors.push(`${m.text()} ${m.location().url}`); });
   page.on('pageerror', (e) => page.errors.push(String(e)));
   if (init) await page.addInitScript(init, arg);
   return page;
@@ -107,6 +137,8 @@ async function openLab(env, options) {
 }
 const show = (page, ids, extra = {}) => page.evaluate(([i, x]) => window.lab.show(i, x), [ids, extra]);
 const owned = (...ids) => Object.fromEntries(ids.map((id) => [id, { unlocked_at: NOW, cert: CERT }]));
+/** 全册 comes up with the other 36 already in hand: its keys are lit. */
+const everyCard = async (env) => owned(...(await tiers(env)).all);
 
 // ---------- 分段 ----------
 
@@ -118,7 +150,7 @@ const parts = {
     await Promise.all([['zh', bronze, 'bronze'], ['en', silver, 'silver'], ['zh', gold, 'gold'], ['zh', 'card_34', 'heart'], ['en', 'card_35', 'run'], ['zh', 'card_37', 'orbit'], ['zh', 'card_36', 'album']].map(async ([locale, id, name]) => {
       const page = await openLab(env);
       const t0 = Date.now();
-      await show(page, [id], { locale, achievements: owned(id), unsaved: name === 'gold' || name === 'run' });
+      await show(page, [id], { locale, achievements: id === 'card_36' ? await everyCard(env) : owned(id), unsaved: name === 'gold' || name === 'run' });
       await page.waitForFunction(() => window.lab.queue.view && (!document.querySelector('.prism') || document.querySelector('.prism').dataset.stage !== 'loading'), null, { timeout: 30000, polling: 30 });
       const loaded = Date.now() - t0;
       const mids = { bronze: [500, 900], silver: [500, 900], gold: [400, 900, 1500] }[name] ?? [900, 2800, 3500, 4000, 4700];
@@ -263,6 +295,129 @@ const parts = {
       }),
     ]);
   },
+  /** The collection in the real app: numbers, badges, the 全册 entry, the 3D album. */
+  async album(env) {
+    const { all } = await tiers(env);
+    const count = (page, sel) => page.locator(sel).count();
+    const has3d = (page, sel) => page.waitForSelector(`${sel} canvas`, { timeout: 30000 });
+    const run = async (name, ids, locale, fn, options) => {
+      const page = await openApp(env, { achievements: Object.fromEntries(ids.map((id) => [id, { unlocked_at: NOW, cert: CERT }])), locale, ...options });
+      await fn(page).catch((e) => check(`${name} 跑完`, false, String(e).slice(0, 500)));
+      check(`${name}：没有报错`, page.errors.length === 0, page.errors.slice(0, 4));
+      await page.context().close();
+    };
+    const grid = (page) => page.evaluate(() => ({
+      labels: [...document.querySelectorAll('.album-grid > *')].map((e) => (e.getAttribute('aria-label') ?? e.querySelector('[aria-label]')?.getAttribute('aria-label') ?? e.textContent)),
+      badges: [...document.querySelectorAll('.album-badge img')].map((i) => [i.getAttribute('src'), i.naturalWidth]),
+      text: document.querySelector('.album').innerText,
+    }));
+    await Promise.all([
+      ...['zh', 'en'].map((locale) => run(`收集册全齐 ${locale}`, all, locale, async (page) => {
+        await openCollection(page);
+        await page.waitForFunction(() => [...document.querySelectorAll('.album-badge img')].length === 3 && [...document.querySelectorAll('.album-badge img')].every((i) => i.naturalWidth > 0), null, { timeout: 15000 });
+        const g = await grid(page);
+        const nos = g.labels.map((l) => Number(/\d+/.exec(l)?.[0]));
+        check(`收集册 ${locale}：36 格，编号 1–36 按顺序`, nos.length === 36 && nos.every((n, i) => n === i + 1), nos.join(','));
+        check(`收集册 ${locale}：没有第 37 号，进度 36 / 36`, !/0?37/.test(g.text) && /36\s*\/\s*36/.test(g.text));
+        check(`收集册 ${locale}：全册日期是真的`, (await page.locator('.album-complete').innerText()).includes('2026.12.22'), await page.locator('.album-complete').innerText());
+        await page.screenshot({ path: path.join(shots, `collection-${locale}.jpg`), type: 'jpeg', quality: 80 });
+        await page.locator('.album-badge').last().scrollIntoViewIfNeeded();
+        await sleep(200);
+        await page.screenshot({ path: path.join(shots, `collection-end-${locale}.jpg`), type: 'jpeg', quality: 80 });
+        for (const [i, kind] of g.badges.map(([src], i) => [i, /(\w+)-still/.exec(src)[1]])) {
+          await page.locator('.album-badge').nth(i).click();
+          await has3d(page, '.album-view-badge');
+          await sleep(900);
+          if (locale === 'zh' || kind === 'orbit') await page.screenshot({ path: path.join(shots, `collection-${kind}-${locale}.jpg`), type: 'jpeg', quality: 80 });
+          await page.mouse.move(640, 380); await page.mouse.down(); await page.mouse.move(760, 390, { steps: 4 }); await page.mouse.up();
+          const still = await count(page, '.album-view');
+          await page.keyboard.press('Escape');
+          await sleep(150);
+          check(`${kind} ${locale}：拖动不关，Esc 只关徽章`, still === 1 && await count(page, '.album-view') === 0 && await count(page, '.album') === 1);
+        }
+      })),
+      run('琴册', all, 'zh', async (page) => {
+        await openCollection(page);
+        await page.evaluate(async () => {
+          const { backend } = await import('/src/api/backend.ts');
+          window.notes = [];
+          backend.noteOn = (...a) => window.notes.push(['on', ...a]);
+          backend.noteOff = (...a) => window.notes.push(['off', ...a]);
+        });
+        const take = () => page.evaluate(() => window.notes.splice(0));
+        await page.locator('.album-complete button').click();
+        await has3d(page, '.album-3d');
+        await sleep(600);
+        await page.screenshot({ path: path.join(shots, 'collection-album-closed.jpg'), type: 'jpeg', quality: 80 });
+        await page.locator('.alb-btn').click();
+        await sleep(3600);
+        await take();
+        await page.keyboard.down('z');
+        await sleep(300);
+        await page.screenshot({ path: path.join(shots, 'collection-album-open.jpg'), type: 'jpeg', quality: 80 });
+        await page.keyboard.up('z');
+        const pressed = await take();
+        check('琴册：按 Z 只响一次，用右手音色', pressed.length === 2 && pressed[0][0] === 'on' && pressed[0][1] === 48 && pressed[0][3] === false && pressed[1][0] === 'off', pressed);
+        await page.keyboard.down('x');
+        await sleep(80);
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await sleep(80);
+        const blurred = await take();
+        await page.keyboard.up('x');
+        check('琴册：窗口失焦就松键', blurred.length === 2 && blurred[1][0] === 'off', blurred);
+        const steps = [];
+        for (let i = 0; i < 4 && await count(page, '.album-3d'); i++) {
+          await page.keyboard.press('Escape');
+          await sleep(1800);
+          steps.push([await count(page, '.album-3d'), await count(page, '.album')]);
+        }
+        check('琴册：Esc 先合上，再回收集册，不连带关收集册', JSON.stringify(steps) === '[[1,1],[0,1]]', steps);
+        await page.keyboard.press('Escape');
+        await sleep(150);
+        check('收集册：再按 Esc 关掉', await count(page, '.album') === 0);
+      }),
+      run('没集齐', all.filter((id) => !['card_36', 'card_37', 'card_35'].includes(id)), 'zh', async (page) => {
+        await openCollection(page);
+        await sleep(300);
+        const text = await page.locator('.album-complete').innerText();
+        check('没有全册：只写条件，没有打开按钮', await count(page, '.album-complete button') === 0 && /36/.test(text), text);
+        check('没拿到的徽章不露图', await count(page, '.album-badge') === 1);
+        await page.screenshot({ path: path.join(shots, 'collection-locked.jpg'), type: 'jpeg', quality: 80 });
+      }),
+      run('没有 WebGL', all, 'zh', async (page) => {
+        await openCollection(page);
+        await page.locator('.album-badge').first().click();
+        await page.waitForSelector('.album-view-badge .ach-card-host', { timeout: 20000 });
+        check('没有 WebGL：徽章显示平面卡', true);
+        await page.keyboard.press('Escape');
+        await page.locator('.album-complete button').click();
+        await page.waitForSelector('.album-3d .ach-card-host', { timeout: 20000 });
+        await page.keyboard.press('Escape');
+        await sleep(200);
+        check('没有 WebGL：琴册显示平面卡，Esc 能退', await count(page, '.album-3d') === 0 && await count(page, '.album') === 1);
+        page.errors = page.errors.filter((e) => !/WebGL/i.test(e));
+      }, { noWebGL: true }),
+      run('反复开关', all, 'zh', async (page) => {
+        await openCollection(page);
+        const heap = () => page.evaluate(() => { gc(); gc(); return performance.memory.usedJSHeapSize / 1e6; });
+        let early = 0;
+        for (let i = 0; i < 10; i++) {
+          await page.locator('.album-badge').nth(i % 3).click();
+          await has3d(page, '.album-view-badge');
+          await page.keyboard.press('Escape');
+          await page.locator('.album-complete button').click();
+          await has3d(page, '.album-3d');
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('.album-3d'), null, { timeout: 5000 });
+          if (i === 3) early = await heap();
+        }
+        await sleep(500);
+        const late = await heap();
+        const live = await page.evaluate(() => window.contexts.filter((c) => !c.isContextLost()).length);
+        check('徽章、琴册各开关 10 次：没有残留画布，内存不涨', live === 0 && late - early < 8, { live, early: early.toFixed(1), late: late.toFixed(1) });
+      }),
+    ]);
+  },
 };
 
 /** One card id of each flat tier, from the real definitions. */
@@ -272,13 +427,14 @@ async function tiers(env) {
   const page = await openLab(env);
   tierIds = await page.evaluate(async () => {
     const { CARD_DEFS } = await import('/src/utils/cards.ts');
-    return Object.fromEntries(['bronze', 'silver', 'gold'].map((t) => [t, CARD_DEFS.find((d) => d.tier === t).id]));
+    return { ...Object.fromEntries(['bronze', 'silver', 'gold'].map((t) => [t, CARD_DEFS.find((d) => d.tier === t).id])), all: CARD_DEFS.map((d) => d.id) };
   });
   await page.context().close();
   return tierIds;
 }
 
 const wanted = process.argv.slice(2);
+for (const name of wanted) if (!parts[name]) check(`有 ${name} 这一段`, false);
 const started = Date.now();
 const env = await open();
 try {

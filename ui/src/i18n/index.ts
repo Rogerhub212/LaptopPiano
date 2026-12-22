@@ -136,6 +136,9 @@ export interface CardStrings {
   cardAria: (no: number, name: string) => string;
   viewHint: string;
   viewHintReduced: string;
+  badgeHint: string;
+  /** Opens the 3D album once 全册 is earned. */
+  openComplete: string;
   close: string;
   /** Corner pop-up label above the card's name. */
   tierCard: { bronze: string; silver: string; gold: string; prism: string };
@@ -724,6 +727,8 @@ export const STRINGS: Record<Locale, Strings> = {
       cardAria: (no, name) => `第 ${no} 张：${name}`,
       viewHint: '拖动转卡 · 单击翻面 · Esc 关闭',
       viewHintReduced: 'Esc 关闭',
+      badgeHint: '拖动转徽章 · Esc 关闭',
+      openComplete: '打开琴册',
       close: '关闭',
       tierCard: { bronze: '铜卡', silver: '银卡', gold: '金卡', prism: '幻彩卡' },
       collectHint: '点一下收下',
@@ -1104,6 +1109,8 @@ export const STRINGS: Record<Locale, Strings> = {
       cardAria: (no, name) => `No. ${no}: ${name}`,
       viewHint: 'Drag to turn · Click to flip · Esc to close',
       viewHintReduced: 'Esc to close',
+      badgeHint: 'Drag to turn · Esc to close',
+      openComplete: 'Open the album',
       close: 'Close',
       tierCard: { bronze: 'Bronze card', silver: 'Silver card', gold: 'Gold card', prism: 'Prism card' },
       collectHint: 'Click to collect',

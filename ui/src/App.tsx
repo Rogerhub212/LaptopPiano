@@ -172,6 +172,10 @@ function formatKeyLabel(k: string): string {
   return k.length === 1 ? k.toUpperCase() : k.slice(0, 3).toUpperCase();
 }
 
+// Keys of the 3D album sound like the right hand: the current piano sound.
+const playAlbumKey = (midi: number, velocity: number) => backend.noteOn(midi, velocity, false, 0, 0, false);
+const releaseAlbumKey = (midi: number) => backend.noteOff(midi, false, 0, false);
+
 function cardNames(ids: string[], locale: Locale): string {
   return ids
     .map((id) => cardDef(id)?.name[locale])
@@ -2947,6 +2951,8 @@ export const App: React.FC = () => {
           achievements={achievements}
           songs={Object.fromEntries(recordsRef.current)}
           onClose={() => setAlbumOpen(false)}
+          noteOn={playAlbumKey}
+          noteOff={releaseAlbumKey}
         />
       )}
 

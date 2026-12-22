@@ -24,11 +24,7 @@ const log = { notes: [], outside: [], closed: 0, lost: 0 };
 for (const t of ['keydown', 'keyup']) window.addEventListener(t, (e) => log.outside.push(`${t} ${e.key}`));
 
 function fixture(locale, { locked = [], dates = true } = {}) {
-  let defs = CARD_DEFS.filter((d) => d.displayNo).sort((a, b) => a.displayNo - b.displayNo);
-  if (!defs.length) { // definitions from before v0.5.0
-    defs = CARD_DEFS.slice(0, 36).map((d, i) => ({ ...d, displayNo: i + 1 }));
-    defs[35] = { ...defs[35], name: { zh: '星轨', en: 'STAR TRAILS' }, how: { zh: '收集 30 颗星', en: 'Collect 30 stars' }, motif: 'orbit' };
-  }
+  const defs = CARD_DEFS.filter((d) => d.displayNo).sort((a, b) => a.displayNo - b.displayNo);
   return defs.map((d, i) => {
     const owned = !locked.includes(d.displayNo);
     return { displayNo: d.displayNo, name: d.name[locale], how: d.how[locale], tier: d.tier, motif: d.motif, owned, date: owned && dates ? `2001.02.${String(i % 28 + 1).padStart(2, '0')}` : undefined };
