@@ -13,6 +13,7 @@ const CSS = `.alb{position:relative;overflow:hidden;background:radial-gradient(e
 .alb-info{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);display:flex;align-items:center;gap:16px;width:max-content;max-width:calc(100% - 340px);pointer-events:none;opacity:0;transition:opacity .35s;text-shadow:0 1px 6px #000}
 .alb-info.on{opacity:1}.alb-info svg{flex:none;width:44px;height:44px;color:var(--c);fill:var(--c);stroke:var(--c);stroke-linecap:round;stroke-linejoin:round}
 .alb-info b{display:block;font-weight:300;font-size:24px;letter-spacing:5px;color:#f2eee6}.alb-info span{display:block;font:13px/1.7 "JetBrains Mono",Consolas,"Microsoft YaHei",monospace;color:var(--c);letter-spacing:1px}
+@media(max-width:1100px),(max-height:700px){.alb-info{box-sizing:border-box;padding:6px 14px;bottom:16px;border-radius:8px;background:rgba(6,6,7,.8)}}
 .alb-btn,.alb-flip{position:absolute;right:24px;bottom:28px;padding:9px 20px;border:1px solid rgba(226,176,78,.45);border-radius:6px;background:rgba(12,12,14,.7);color:#e6c472;font:14px/1.4 inherit;font-family:inherit;letter-spacing:2px;cursor:pointer}.alb-flip{bottom:80px}
 .alb-btn:hover,.alb-flip:hover{background:rgba(60,46,18,.6)}.alb-btn:focus-visible,.alb-flip:focus-visible{outline:2px solid #e6c472;outline-offset:3px}`;
 
