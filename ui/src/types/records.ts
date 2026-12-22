@@ -132,14 +132,23 @@ export interface RecordsFile {
 
 // ---------- v0.4.0 next: cards + global counters (PLAN-next §2.5–2.6) ----------
 
-/** Keyed `card_01` … `card_36`. Never removed once written. */
+/** Values of the run that unlocked a card, as they were then. Never filled in later. */
+export interface AchievementCert {
+  song_title?: string;
+  score?: number;
+  stars?: number;
+}
+
+/** Keyed by CardDef.id. Never removed once written. */
 export interface AchievementEntry {
   /** Unix seconds. */
   unlocked_at: number;
   song_id?: string;
   tier?: string;
-  /** Granted by the startup backfill instead of a run (no flip animation). */
+  /** Granted by the startup backfill instead of a run (toast, no pop-up). */
   backfilled?: boolean;
+  /** Only on cards granted by a finished run since v0.5.0. */
+  cert?: AchievementCert;
 }
 
 /**
