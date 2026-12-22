@@ -544,6 +544,8 @@ describe('evaluateCards per card', () => {
     assert.equal(has(ctx(flawless), 37), true);
     assert.equal(has(ctx([...many(9, { first_zero_miss_at: 1 }), song({ first_zero_miss_at: null })]), 37), false);
     assert.equal(has(ctx([...many(9, { first_zero_miss_at: 1 }), song({ first_zero_miss_at: 1, segment_fingerprint: SHORT })]), 37), false);
+    // Ten plays of one song are still one song.
+    assert.equal(has(ctx([song({ first_zero_miss_at: 1, play_count: 10 })]), 37), false);
   });
 });
 
@@ -558,7 +560,19 @@ function owned(nos: number[]): Record<string, AchievementEntry> {
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
 describe('36 全册', () => {
-  it('unlocks when 1–35 are all owned', () => {
+  it('stays locked with 1–35 but no 星轨', () => {
+    assert.equal(has(ctx([], { achievements: owned(range(1, 35)) }), 36), false);
+  });
+
+  it('10th flawless song grants 星轨 and 全册 together; an old 全册 is not granted again', () => {
+    const songs = many(10, { first_zero_miss_at: 1 });
+    const fresh = ctx(songs, { achievements: owned(range(1, 35)) });
+    assert.deepEqual(newlyUnlocked(fresh, new Set(Object.keys(fresh.meta.achievements))), ['card_37', 'card_36']);
+    const old = ctx(songs, { achievements: owned(range(1, 36)) });
+    assert.deepEqual(newlyUnlocked(old, new Set(Object.keys(old.meta.achievements))), ['card_37']);
+  });
+
+  it('unlocks when 1–35 and 星轨 are all owned', () => {
     const achievements = owned(range(1, 35));
     achievements.card_37 = { unlocked_at: 1 };
     assert.equal(has(ctx([], { achievements }), 36), true);

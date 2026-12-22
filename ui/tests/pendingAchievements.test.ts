@@ -45,3 +45,17 @@ test('pending achievements accepts tuple iterables and keeps entries independent
     cert: { song_title: 'Song' },
   });
 });
+
+test('a failed save is written by the next save, once, with its time and cert', () => {
+  const pending = createPendingAchievements();
+  pending.add({ card_01: { unlocked_at: 1, cert: { score: 90 } } }); // this save failed
+  pending.add({ card_01: { unlocked_at: 5 }, card_02: { unlocked_at: 5 } }); // granted again later
+  const saved = pending.mergeInto(meta());
+  assert.deepEqual(saved.achievements, {
+    card_01: { unlocked_at: 1, cert: { score: 90 } },
+    card_02: { unlocked_at: 5 },
+  });
+  pending.settle(saved);
+  assert.equal(pending.size, 0);
+  assert.deepEqual(pending.mergeInto(saved), saved);
+});
