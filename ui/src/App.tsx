@@ -14,6 +14,8 @@ import { ResultCard, type ResultView } from './components/ResultCard';
 import { CardAlbum } from './components/cards/CardAlbum';
 import { NewCards } from './components/cards/NewCards';
 import { cardDef, grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
+import { createPendingAchievements } from './components/cards/pendingAchievements';
+import { useUnlockQueue } from './components/cards/useUnlockQueue';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
 import { TopBar, type AppMode, type RecPhase } from './components/TopBar';
@@ -56,7 +58,14 @@ import type {
   TranscribePreset,
   TranscribeProgress,
 } from './types/music';
-import type { AchievementEntry, RunScope, SegmentPlan, SongRecord } from './types/records';
+import type {
+  AchievementCert,
+  AchievementEntry,
+  RecordsMeta,
+  RunScope,
+  SegmentPlan,
+  SongRecord,
+} from './types/records';
 import { MAX_TAKE_MS } from './types/freestyle';
 import {
   loadFreestyleSettings,
@@ -286,6 +295,15 @@ export const App: React.FC = () => {
   /** New cards of the result currently shown; `seq` ties them to that result. */
   const [resultCards, setResultCards] = useState<{ seq: number; ids: string[] }>({ seq: 0, ids: [] });
   const resultSeqRef = useRef(0);
+  /** Granted cards whose save failed: they go out with every later meta save until one works. */
+  const pendingCardsRef = useRef(createPendingAchievements());
+  const { queue: unlockQueue } = useUnlockQueue();
+  /** Every way out of the result page: its cards are owned already, only their show stops. */
+  const closeResult = useCallback(() => {
+    resultSeqRef.current += 1;
+    setResult(null);
+    unlockQueue.cancel('result');
+  }, [unlockQueue]);
   const [albumOpen, setAlbumOpen] = useState(false);
   const albumOpenRef = useRef(false);
   albumOpenRef.current = albumOpen;
@@ -314,6 +332,10 @@ export const App: React.FC = () => {
   const [fsMetroEpoch, setFsMetroEpoch] = useState(0);
   const [recPhase, setRecPhase] = useState<RecPhase>('idle');
   const recPhaseRef = useRef<RecPhase>('idle');
+  // An unlock card never opens over playing, a recording or the album.
+  useEffect(() => {
+    unlockQueue.setBusy(playing || recPhase !== 'idle' || albumOpen, performance.now());
+  }, [albumOpen, playing, recPhase, unlockQueue]);
   const [recElapsedMs, setRecElapsedMs] = useState(0);
   const [countInBeat, setCountInBeat] = useState<number | null>(null);
   const recorderRef = useRef<TakeRecorder | null>(null);
@@ -431,15 +453,22 @@ export const App: React.FC = () => {
     return job;
   }, []);
 
+  /** The only way records meta is written: cards an earlier save lost ride along. */
+  const saveMeta = useCallback(async (meta: RecordsMeta): Promise<RecordsMeta> => {
+    const saved = await backend.saveRecordsMeta(pendingCardsRef.current.mergeInto(meta));
+    pendingCardsRef.current.settle(saved);
+    return saved;
+  }, []);
+
   const updateMetaGlobal = useCallback(
     (change: (global: Record<string, number>) => void) =>
       runMetaJob(async () => {
         const meta = await backend.getRecordsMeta();
         const global = { ...meta.global };
         change(global);
-        await backend.saveRecordsMeta({ ...meta, global });
+        await saveMeta({ ...meta, global });
       }),
-    [runMetaJob],
+    [runMetaJob, saveMeta],
   );
 
   /** Says once that cards are off because the records file can't be used (E7). */
@@ -451,7 +480,8 @@ export const App: React.FC = () => {
 
   /**
    * Judges the cards against the records in memory and writes every new one into records meta
-   * (after any queued counter update). Returns the new ids, album order; [] when records are unusable.
+   * (after any queued counter update). Returns the new ids, album order, and whether they are still
+   * waiting for a save that works; no ids when records are unusable.
    */
   const grantNewCards = useCallback(
     (opts: {
@@ -459,8 +489,9 @@ export const App: React.FC = () => {
       songId?: string;
       backfilled?: boolean;
       library?: SongSummary[];
-    }): Promise<string[]> => {
-      if (recordsBrokenRef.current) return Promise.resolve([]);
+      cert?: AchievementCert;
+    }): Promise<{ ids: string[]; unsaved: boolean }> => {
+      if (recordsBrokenRef.current) return Promise.resolve({ ids: [], unsaved: false });
       return runMetaJob(async () => {
         let meta;
         try {
@@ -468,7 +499,7 @@ export const App: React.FC = () => {
         } catch {
           recordsBrokenRef.current = true;
           noteCardsUnavailable();
-          return [];
+          return { ids: [], unsaved: false };
         }
         const { meta: next, ids } = grantCards({
           meta,
@@ -478,15 +509,19 @@ export const App: React.FC = () => {
           alsoOwned: Object.keys(achievementsRef.current),
           now: Math.floor(Date.now() / 1000),
           songId: opts.songId,
+          cert: opts.cert,
           backfilled: opts.backfilled,
         });
         const globalChanged = Object.keys(next.global).some((k) => next.global[k] !== meta.global[k]);
         let saved = next;
-        if (ids.length > 0 || globalChanged) {
+        let unsaved = false;
+        if (ids.length > 0 || globalChanged || pendingCardsRef.current.size > 0) {
           try {
-            saved = await backend.saveRecordsMeta(next);
+            saved = await saveMeta(next);
           } catch {
-            // Kept in memory for this session so none shows twice; written next time a save works.
+            // Owned for this session either way; written along with the next save that works.
+            unsaved = ids.length > 0;
+            pendingCardsRef.current.add(ids.map((id) => [id, next.achievements[id]] as const));
             if (!recordsToastShownRef.current) {
               recordsToastShownRef.current = true;
               showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
@@ -499,10 +534,10 @@ export const App: React.FC = () => {
           ...achievementsRef.current,
         };
         setAchievements(achievementsRef.current);
-        return ids;
+        return { ids, unsaved };
       });
     },
-    [noteCardsUnavailable, runMetaJob, showToast],
+    [noteCardsUnavailable, runMetaJob, saveMeta, showToast],
   );
 
   /** Adds the play time counted since the last flush to `play_ms`. */
@@ -840,7 +875,8 @@ export const App: React.FC = () => {
 
     eng.notes = runtimeNotes;
     dropRun(null);
-    setResult(null);
+    closeResult();
+    unlockQueue.cancel(); // cards still waiting are owned already; only their show is dropped
     segmentPlanRef.current = cutSegments({
       note_times_ms: loaded.timeline.notes
         .filter((n) => n.role === 'melody' && !n.is_drum)
@@ -1085,7 +1121,9 @@ export const App: React.FC = () => {
     void (async () => {
       await recordsLoadRef.current;
       const list = await listLoad;
-      const ids = await grantNewCards({ backfilled: true, library: list }).catch(() => []);
+      const { ids } = await grantNewCards({ backfilled: true, library: list }).catch(() => ({
+        ids: [] as string[],
+      }));
       if (ids.length > 0) showToast(STRINGS[localeRef.current].cards.backfilled(ids.length));
     })();
     return () => {
@@ -1347,6 +1385,7 @@ export const App: React.FC = () => {
       clearAfterglow(`p${pitch}`);
 
       if (appModeRef.current === 'freestyle') {
+        unlockQueue.touch(performance.now());
         freestylePress(pitch);
         return;
       }
@@ -1613,7 +1652,7 @@ export const App: React.FC = () => {
         // The result page takes the keyboard: Esc closes it, nothing reaches the piano.
         if (e.key === 'Escape') {
           e.preventDefault();
-          setResult(null);
+          closeResult();
         }
         return;
       }
@@ -2195,6 +2234,7 @@ export const App: React.FC = () => {
       // Keep it in memory either way, so the next run compares against this one (R2).
       recordsRef.current.set(report.song_id, record);
       const seq = ++resultSeqRef.current;
+      const shownAt = performance.now();
       setResultCards({ seq, ids: [] });
       setResult({
         title: report.title,
@@ -2212,17 +2252,29 @@ export const App: React.FC = () => {
           showToast(STRINGS[localeRef.current].toastRecordsSaveFailed, true);
         }
       }
-      // This run's new cards, flipped in under the A card (C1); never one already owned (R5).
+      // This run's new cards; never one already owned (R5). They are saved (or queued for the
+      // next save) before anything is shown, so leaving early only skips the show.
       const facts = runFactsOf(report, plan, outcome, new Date());
-      const ids = await grantNewCards({ run: facts, songId: report.song_id }).catch(() => []);
-      if (ids.length > 0 && resultSeqRef.current === seq) setResultCards({ seq, ids });
+      const { ids, unsaved } = await grantNewCards({
+        run: facts,
+        songId: report.song_id,
+        cert: { song_title: report.title, score: outcome.score, stars: outcome.stars },
+      }).catch(() => ({ ids: [] as string[], unsaved: false }));
+      if (ids.length === 0 || resultSeqRef.current !== seq) return;
+      setResultCards({ seq, ids });
+      unlockQueue.enqueue(ids, {
+        source: 'result',
+        now: performance.now(),
+        since: shownAt,
+        unsaved,
+      });
     })();
   };
 
   /** Starts a run at score time `startMs`, with the usual preroll lead-in before it. */
   const startRunAt = (startMs: number, spec: RunSpec) => {
     const eng = engineRef.current;
-    setResult(null);
+    closeResult();
     const target = Math.max(0, startMs / 1000);
     const spanning = seekPlayback(eng, target, getResetEffects(), false);
     // The lead-in plays no part of the run: notes before the start are out of it.
@@ -2283,13 +2335,13 @@ export const App: React.FC = () => {
       handlePracticeSegment(seg);
       return;
     }
-    setResult(null);
+    closeResult();
     restartSong(true);
   };
 
   const handleResultFullTempo = () => {
     setSpeedNow(1);
-    setResult(null);
+    closeResult();
     restartSong(true);
   };
 
@@ -2500,8 +2552,12 @@ export const App: React.FC = () => {
       updateMetaGlobal((g) => {
         g.works_saved = (Number(g.works_saved) || 0) + 1;
       }).catch(() => {});
-      // C3: judged right after the counter update; one line in the same toast, no flip.
-      const cardIds = await grantNewCards({ library: list }).catch(() => []);
+      // C3: judged right after the counter update; shown once the player is not playing.
+      const { ids: cardIds, unsaved } = await grantNewCards({ library: list }).catch(() => ({
+        ids: [] as string[],
+        unsaved: false,
+      }));
+      unlockQueue.enqueue(cardIds, { source: 'work', now: performance.now(), unsaved });
       const names = cardIds
         .map((id) => cardDef(id)?.name[localeRef.current])
         .filter(Boolean)
@@ -2565,7 +2621,7 @@ export const App: React.FC = () => {
       setPlaying(false);
     }
     dropRun(null);
-    setResult(null);
+    closeResult();
     eng.manualPedalDown = false;
     setPedal(false);
     keyElementsRef.current.forEach((el) => el.classList.remove('target'));
@@ -2870,7 +2926,7 @@ export const App: React.FC = () => {
           onPracticeSegment={handlePracticeSegment}
           onFullTempo={handleResultFullTempo}
           onPracticeFromCell={handlePracticeFromCell}
-          onClose={() => setResult(null)}
+          onClose={closeResult}
           below={
             resultCards.seq === resultSeqRef.current && resultCards.ids.length > 0 ? (
               <NewCards

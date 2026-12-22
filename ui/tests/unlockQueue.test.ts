@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { cardDef } from '../src/components/cards/cardFlow.ts';
+import {
+  createUnlockQueue,
+  KEY_GUARD_MS,
+  TIER_TIMING,
+  UNLOCK_DELAY_MS,
+} from '../src/components/cards/unlockQueue.ts';
+import { CARD_DEFS } from '../src/utils/cards.ts';
+
+const ofTier = (tier: string) => CARD_DEFS.filter((d) => d.tier === tier).map((d) => d.id);
+const [bronzeA, bronzeB] = ofTier('bronze');
+const [silver] = ofTier('silver');
+const [gold, goldB] = ofTier('gold');
+const T0 = 10_000;
+
+function opened(ids: string[], reduced = false) {
+  const q = createUnlockQueue({ reduced: () => reduced });
+  q.enqueue(ids, { source: 'result', now: T0 });
+  q.tick(T0 + UNLOCK_DELAY_MS);
+  return { q, at: T0 + UNLOCK_DELAY_MS };
+}
+
+test('cards open 1.2 s after the result page, counted from when it appeared', () => {
+  const q = createUnlockQueue();
+  q.enqueue([gold], { source: 'result', now: T0 + 500, since: T0 });
+  assert.equal(q.wakeAt, T0 + UNLOCK_DELAY_MS);
+  q.tick(T0 + UNLOCK_DELAY_MS - 1);
+  assert.equal(q.view, null);
+  q.tick(T0 + UNLOCK_DELAY_MS);
+  assert.equal(q.view?.id, gold);
+  assert.equal(q.view?.phase, 'show');
+});
+
+test('one at a time by tier then album order, duplicates once', () => {
+  const ids = ['card_36', 'card_37', gold, bronzeB, silver, 'card_35', bronzeA, bronzeA, 'nope'];
+  const { q } = opened(ids);
+  const seen: string[] = [];
+  let now = T0 + UNLOCK_DELAY_MS;
+  while (q.view) {
+    seen.push(q.view.id);
+    assert.equal(q.view.waiting, 7 - seen.length);
+    now += KEY_GUARD_MS;
+    assert.equal(q.press(now, { key: true }), 'settled');
+    assert.equal(q.press(now, { key: true }), 'leaving');
+    now = q.wakeAt!;
+    q.tick(now);
+  }
+  assert.deepEqual(seen, [bronzeA, bronzeB, silver, gold, 'card_35', 'card_37', 'card_36']);
+});
+
+test('keys are ignored for 350 ms and while repeating; clicks are not', () => {
+  const { q, at } = opened([gold, goldB]);
+  assert.equal(q.press(at + KEY_GUARD_MS - 1, { key: true }), 'ignored');
+  assert.equal(q.press(at + 1000, { key: true, repeat: true }), 'ignored');
+  assert.equal(q.view?.phase, 'show');
+  assert.equal(q.press(at + 10, { key: false }), 'settled');
+  assert.equal(q.press(at + 20, { key: false }), 'leaving');
+  assert.equal(q.press(at + 30, { key: false }), 'ignored');
+  const next = q.wakeAt!;
+  assert.equal(next, at + 20 + TIER_TIMING.gold.leave);
+  q.tick(next);
+  assert.equal(q.view?.id, goldB);
+  assert.equal(q.press(next + 100, { key: true }), 'ignored', 'each card has its own guard');
+});
+
+test('gold settles by itself and then waits; corner cards leave by themselves', () => {
+  const g = opened([gold]);
+  g.q.tick(g.at + TIER_TIMING.gold.settle);
+  assert.equal(g.q.view?.phase, 'settled');
+  assert.equal(g.q.wakeAt, null);
+
+  const b = opened([bronzeA]);
+  b.q.tick(b.at + TIER_TIMING.bronze.settle);
+  assert.equal(b.q.view?.phase, 'settled');
+  b.q.tick(b.at + TIER_TIMING.bronze.autoLeave!);
+  assert.equal(b.q.view?.phase, 'leaving');
+  b.q.tick(b.q.wakeAt!);
+  assert.equal(b.q.view, null);
+});
+
+test('a prism show starts when its scene is ready, and can be left while loading', () => {
+  const { q, at } = opened(['card_37']);
+  assert.equal(q.wakeAt, null);
+  q.started(q.view!.key + 1, at + 700);
+  assert.equal(q.wakeAt, null, 'a stale scene does not start it');
+  q.started(q.view!.key, at + 800);
+  q.started(q.view!.key, at + 900);
+  assert.equal(q.wakeAt, at + 800 + TIER_TIMING.prism.settle);
+
+  const stuck = opened(['card_37']);
+  assert.equal(stuck.q.press(stuck.at + 400, { key: true }), 'settled');
+  assert.equal(stuck.q.press(stuck.at + 500, { key: true }), 'leaving');
+  stuck.q.tick(stuck.q.wakeAt!);
+  assert.equal(stuck.q.view, null);
+});
+
+test('reduced motion: every tier is settled from the first frame', () => {
+  for (const id of [bronzeA, silver, gold, 'card_37', 'card_36']) {
+    const { q, at } = opened([id], true);
+    assert.equal(q.view?.phase, 'settled', id);
+    assert.equal(q.press(at + KEY_GUARD_MS, { key: true }), 'leaving', id);
+  }
+});
+
+test('nothing opens while playing; playing drops the card on screen, not the ones waiting', () => {
+  const q = createUnlockQueue();
+  q.setBusy(true, T0);
+  q.enqueue([gold, goldB], { source: 'work', now: T0 });
+  q.tick(T0 + 60_000);
+  assert.equal(q.view, null);
+  assert.equal(q.wakeAt, null);
+  q.setBusy(false, T0 + 60_000);
+  assert.equal(q.wakeAt, T0 + 60_000 + UNLOCK_DELAY_MS);
+  q.tick(q.wakeAt!);
+  assert.equal(q.view?.id, gold);
+  q.setBusy(true, T0 + 70_000);
+  assert.equal(q.view, null);
+  q.setBusy(false, T0 + 80_000);
+  q.tick(q.wakeAt!);
+  assert.equal(q.view?.id, goldB);
+});
+
+test('freestyle playing pushes the opening back', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA], { source: 'work', now: T0 });
+  q.touch(T0 + 1000);
+  assert.equal(q.wakeAt, T0 + 1000 + UNLOCK_DELAY_MS);
+});
+
+test('closing the result drops its cards only; switching songs drops all', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA], { source: 'result', now: T0 });
+  q.enqueue([gold], { source: 'work', now: T0 });
+  q.tick(T0 + UNLOCK_DELAY_MS);
+  assert.equal(q.view?.id, bronzeA);
+  q.cancel('result');
+  assert.equal(q.view, null);
+  q.tick(q.wakeAt!);
+  assert.equal(q.view?.id, gold);
+  q.cancel();
+  assert.equal(q.view, null);
+  assert.equal(q.wakeAt, null);
+});
+
+test('the view says when a card is not on disk yet', () => {
+  const q = createUnlockQueue();
+  q.enqueue([gold], { source: 'result', now: T0, unsaved: true });
+  q.tick(T0 + UNLOCK_DELAY_MS);
+  assert.equal(q.view?.unsaved, true);
+  assert.equal(q.view?.tier, cardDef(gold)?.tier);
+});
