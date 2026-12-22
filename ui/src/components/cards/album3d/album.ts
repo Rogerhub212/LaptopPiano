@@ -1,10 +1,10 @@
-// The album you can turn, open and play, ported from the final design (album3d/album.js @ eb4f5c9).
+// The album you can turn, open and play, ported from the final design (album3d/album.js @ 15aa967).
 // Loaded on demand by index.ts; sound goes out through noteOn / noteOff only.
 import * as THREE from 'three';
 import { albumCards, engrave, isAlbumKey, keyIndex, LOW } from './data';
 import { loadEmblems } from './emblems';
 import type { MountAlbumOptions, MountedAlbum } from './index';
-import { buildAlbum, dropBars, TIERS, type AlbumModel } from './model';
+import { buildAlbum, dropBars, loadBackFonts, TIERS, type AlbumModel } from './model';
 
 const RAD = Math.PI / 180, OPEN_SEC = 1.45, FLIP_SEC = 1.9, LID_DEG = 98, SLOP = 6; // SLOP: px a finger may move before it counts as a drag
 const mix = (a: number, b: number, t: number) => a + (b - a) * t, ease = (t: number) => t * t * t * (t * (t * 6 - 15) + 10), clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -34,7 +34,8 @@ export interface AlbumHandle extends MountedAlbum {
 /** `alive` turning false while loading (closed, or another scene took over) drops everything and rejects. */
 export async function createAlbum(root: HTMLElement, opts: Options, alive: () => boolean): Promise<AlbumHandle> {
   const check = () => { if (!alive()) throw new Error('album closed while loading'); };
-  const S = opts.strings, calm = opts.reduced, cards = albumCards(opts.cards, await loadEmblems(opts.locale)); check();
+  const S = opts.strings, calm = opts.reduced, [emblems] = await Promise.all([loadEmblems(opts.locale), loadBackFonts(opts.locale)]); check();
+  const cards = albumCards(opts.cards, emblems);
   const off = new AbortController(), L = { signal: off.signal };
   const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'default' });
   r.toneMapping = THREE.ACESFilmicToneMapping; r.setPixelRatio(Math.min(devicePixelRatio, 1.5));

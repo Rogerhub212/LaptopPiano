@@ -16,6 +16,7 @@ import { createRoot } from 'react-dom/client';
 import { ALBUM_STRINGS, mountAlbum } from '/src/components/cards/album3d/index.ts';
 import { Album3D } from '/src/components/cards/album3d/Album3D.tsx';
 import { acquireScene } from '/src/components/cards/sceneLease.ts';
+import { ALBUM_SIGNATURE } from '/src/components/cards/certView.ts';
 import { CARD_DEFS } from '/src/utils/cards.ts';
 
 const root = document.getElementById('root');
@@ -32,7 +33,7 @@ function fixture(locale, { locked = [], dates = true } = {}) {
 }
 function options({ locale = 'zh', locked, dates = true, reduced = true, sign, certDate = '2001.03.04' } = {}) {
   return {
-    cards: fixture(locale, { locked, dates }), cert: { date: dates ? certDate : undefined }, locale, strings: ALBUM_STRINGS[locale], reduced, sign,
+    cards: fixture(locale, { locked, dates }), cert: { date: dates ? certDate : undefined }, locale, strings: ALBUM_STRINGS[locale], reduced, sign: sign === true ? ALBUM_SIGNATURE : sign, // true: the app's own
     noteOn: (m, v) => log.notes.push(['on', m, v]), noteOff: (m) => log.notes.push(['off', m]), onLost: () => { log.lost += 1; },
   };
 }
@@ -52,6 +53,17 @@ const lab = window.lab = {
     const c = document.createElement('canvas'); c.width = 600; c.height = 240; const x = c.getContext('2d');
     x.lineWidth = 14; x.lineCap = 'round'; x.beginPath(); x.moveTo(60, 180); x.bezierCurveTo(180, -60, 220, 300, 320, 110); x.lineTo(380, 180); x.lineTo(440, 60); x.lineTo(540, 170); x.stroke();
     return c.toDataURL();
+  },
+  /** The real pop-up showing 全册, every card in hand. */
+  async popup(locale) {
+    const [{ UnlockPopup }, { useUnlockQueue }] = await Promise.all([import('/src/components/cards/unlock/UnlockPopup.tsx'), import('/src/components/cards/useUnlockQueue.ts'), import('/src/styles/studio.css')]);
+    const achievements = Object.fromEntries(CARD_DEFS.map((d) => [d.id, { unlocked_at: 981158400 }])), el = document.createElement('div');
+    root.append(el); app = createRoot(el);
+    app.render(React.createElement(function Popup() {
+      const { queue, view } = useUnlockQueue(); lab.queue = queue;
+      React.useEffect(() => queue.enqueue([CARD_DEFS.find((d) => !d.displayNo).id], { source: 'result', now: performance.now() }), []);
+      return React.createElement(UnlockPopup, { locale, achievements, songs: {}, volume: 0, queue, view });
+    }));
   },
   async cover(o) {
     const THREE = await import('three'), { createAlbumCover } = await import('/src/components/cards/album3d/cover.ts');
