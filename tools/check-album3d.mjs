@@ -202,7 +202,8 @@ async function restUnchanged(locale) {
 
 /** Fonts or signature missing, damaged or stuck: only a warning, the album opens and turns. */
 async function broken(name, glob, answer, warnings) {
-  const said = [], page = await bench(said, { prepare: (p) => p.route(glob, answer) }), locale = 'zh', t = Date.now();
+  const said = [], page = await bench(said, { prepare: (p) => p.route(glob, answer) }), locale = 'zh', t = Date.now(), dropped = [];
+  page.on('requestfailed', (r) => dropped.push(r.url()));
   await page.evaluate((o) => lab.mount(o), { locale, sign: true });
   const ms = Date.now() - t, drawn = await page.evaluate(() => window.drawn);
   const moved = await page.evaluate(() => { const a = lab.album; a.open(); const o = a.isOpen; a.flip(true); const b = a.isBack; a.flip(false); a.close(); return [o, b, a.isBack, a.isOpen]; });
@@ -211,6 +212,7 @@ async function broken(name, glob, answer, warnings) {
   const isFont = /woff2/.test(glob), warned = said.filter((s) => s.startsWith(isFont ? 'album font skipped' : 'album signature skipped')), other = said.filter((s) => !warned.includes(s) && !/^(Failed to load resource|Failed to decode downloaded font|OTS parsing error)/.test(s)); // the browser's own notes
   check(`${name}: album opens and turns, text is there`, eq(moved, [true, true, false, false]) && eq(backLines(drawn), THANKS[locale]) && ms < 7000, `up after ${ms} ms`);
   check(`${name}: the rest is still used`, isFont ? sign && !fonts.length : !sign && eq(fonts, FACES[locale]));
+  if (name === 'fonts-stuck') check(`${name}: the stuck requests are cancelled`, dropped.filter((u) => /woff2/.test(u)).length === FACES[locale].length, dropped.length);
   check(`${name}: only warnings`, warned.length === warnings && !other.length, [warned.length, ...other].join(' | '));
   await page.evaluate(() => lab.dispose()); await page.close();
 }

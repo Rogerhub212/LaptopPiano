@@ -82,9 +82,11 @@ const fontJobs = new Map<string, Promise<void>>(); // each font loads once; a fa
 const loadFont = ([name, weight, style, url]: BackFont): Promise<void> => {
   let job = fontJobs.get(url);
   if (!job) {
-    let timer = 0;
-    job = Promise.race([new FontFace(name, `url("${url}")`, { weight, style }).load(), new Promise<never>((_, no) => { timer = window.setTimeout(() => no(new Error('not loaded within 4 s')), 4000); })])
-      .then(f => { document.fonts.add(f); }).catch(e => { fontJobs.delete(url); console.warn('album font skipped, using a system font:', e); }).finally(() => clearTimeout(timer));
+    // fetched here and not by FontFace, so that a stuck request is really cancelled after 4 s
+    job = fetch(url, { signal: AbortSignal.timeout(4000) })
+      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+      .then(data => new FontFace(name, data, { weight, style }).load())
+      .then(f => { document.fonts.add(f); }).catch(e => { fontJobs.delete(url); console.warn('album font skipped, using a system font:', e); });
     fontJobs.set(url, job);
   }
   return job;
