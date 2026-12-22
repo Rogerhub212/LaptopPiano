@@ -10,10 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Achievement cards now arrive in a pop-up of their own once the result page is up, never while you are playing. Bronze and silver slide in at the corner, gold takes the centre of the screen, and prism has a full-screen show you can skip.
+- Achievement cards now arrive in a pop-up of their own after a run or a saved take, never while you are playing. Bronze and silver slide in at the corner; gold and prism take over the screen with a show you can skip.
 - The three prism achievements (Heart Song, Thousand Run, Star Orbit) are 3D badges you can turn with the mouse, with a certificate on the back.
 - New achievement No. 036, Star Orbit: flawless full-speed runs on 10 different songs.
-- Collecting all 36 now gives you a 3D piano album. Open it from the collection: each card is a key, and the keys play.
+- Collecting all 36 now gives you a 3D piano album. Open it from Card Album: each card is a key, and the keys play.
 
 ### Changed
 

@@ -41,7 +41,7 @@ Most laptop piano apps feel like typing tests: flat sounds that cut off the inst
 - **Full-Band MIDI & Solo Piano Accompaniment** — Ships with a curated 25-instrument General MIDI + drum kit SoundFont (`assets/band.sf2`). Play the melody on a concert grand while strings, guitars, bass, and drums follow the original MIDI — or toggle **Solo Piano** in one click.
 - **Concert Hall Audio & Sustain Pedal** — Low-latency `cpal` + RustySynth engine with a custom stereo Schroeder hall reverb, warm soft-knee limiter, adjustable natural release tail, and real MIDI **CC 64 Sustain Pedal** (`Spacebar`) with visual left-edge `PED` guidance.
 - **100% Offline AI Audio-to-MIDI Transcription** — Drag and drop any `.mp3`, `.wav`, `.flac`, `.ogg`, or `.m4a` file. Powered locally by Spotify's **Basic Pitch** ONNX model (`tract-onnx`) with confidence filtering, harmonic overtone suppression, and automatic BPM estimation.
-- **36 Achievements & a Playable 3D Album** — Earn bronze, silver and gold cards and three prism badges you can turn in 3D. Collect all 36 to open a 3D piano album whose keys play.
+- **36 Achievements & a Playable 3D Album** — Earn bronze, silver and gold cards, plus three prism badges you can turn in 3D. Collect all 36 to open a piano album with keys you can play.
 - **Bilingual Studio UI** — Native **English** & **简体中文** interface switchable with one click.
 
 ---
