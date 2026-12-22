@@ -15,7 +15,7 @@
 1. 弹窗：移植 `F:/laptoppiano/LaptopPiano/.worktrees/cards/docs/design/achievement-cards/unlock.html` 的四档动画与音效，时长和参数不改；行为按 `PLAN-v050.md` §5。幻彩用 `createBadgeObject`，全册用 `createAlbumCover`（没有就用平面卡面）。音量跟随软件音量，静音时不出声。3D 起不来时用 `CardView` 走同一套收下流程。
 2. 队列和时序做成不依赖 DOM 的纯状态机，配单测：排序、350 ms 防误触、跳过、收下、切歌 / 关结算取消。
 3. `App.tsx`：发卡时传 `cert`（这一局的曲名、分数、星数）；接 `pendingAchievements`，所有 meta 保存（含 `play_ms`）都经过它；结算 / 作品卡进弹窗，启动补发仍是 toast。
-4. 收集册：格子按 `order`；三枚徽章用 `/badges/<kind>-still.webp` 静态图，点开是 `Badge3D`；全册单独一个入口，未得时显示条件，已得时打开 `Album3D`。编号一律用 `displayNo`。`cardRuntime` 按 `artNo` / `artImage` 出图，并把 cards.js 写死的编号、英文名换成定义里的，全册不显示编号。
+4. 收集册：格子按 `order`；三枚徽章用 `/badges/<kind>-still.webp` 静态图，点开是 `Badge3D`；全册单独一个入口，未得时显示条件，已得时打开 `Album3D`（签名图地址是一处常量，现在为 `undefined`）。编号一律用 `displayNo`。`cardRuntime` 按 `artNo` / `artImage` 出图，并把 cards.js 写死的编号、英文名换成定义里的，全册不显示编号。
 5. 删掉 `PRISM_SEQ`、固定的演奏者；`CertView` 由一个函数统一生成，缺项不传。
 6. 收下后结算页留一行文字；去掉翻卡行 `NewCards` 及没用的样式和文案。
 7. three 单独分包；`tools/check-bundle.mjs` 查启动包不含 three。
