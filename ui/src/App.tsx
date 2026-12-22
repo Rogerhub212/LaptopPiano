@@ -12,9 +12,9 @@ import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
 import { ResultCard, type ResultView } from './components/ResultCard';
 import { CardAlbum } from './components/cards/CardAlbum';
-import { NewCards } from './components/cards/NewCards';
 import { cardDef, grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
 import { createPendingAchievements } from './components/cards/pendingAchievements';
+import { UnlockPopup } from './components/cards/unlock/UnlockPopup';
 import { useUnlockQueue } from './components/cards/useUnlockQueue';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
@@ -172,6 +172,13 @@ function formatKeyLabel(k: string): string {
   return k.length === 1 ? k.toUpperCase() : k.slice(0, 3).toUpperCase();
 }
 
+function cardNames(ids: string[], locale: Locale): string {
+  return ids
+    .map((id) => cardDef(id)?.name[locale])
+    .filter(Boolean)
+    .join(locale === 'zh' ? '、' : ', ');
+}
+
 function extOf(path: string): string {
   const idx = path.lastIndexOf('.');
   return idx >= 0 ? path.slice(idx).toLowerCase() : '';
@@ -297,7 +304,7 @@ export const App: React.FC = () => {
   const resultSeqRef = useRef(0);
   /** Granted cards whose save failed: they go out with every later meta save until one works. */
   const pendingCardsRef = useRef(createPendingAchievements());
-  const { queue: unlockQueue } = useUnlockQueue();
+  const { queue: unlockQueue, view: unlockView } = useUnlockQueue();
   /** Every way out of the result page: its cards are owned already, only their show stops. */
   const closeResult = useCallback(() => {
     resultSeqRef.current += 1;
@@ -2558,12 +2565,7 @@ export const App: React.FC = () => {
         unsaved: false,
       }));
       unlockQueue.enqueue(cardIds, { source: 'work', now: performance.now(), unsaved });
-      const names = cardIds
-        .map((id) => cardDef(id)?.name[localeRef.current])
-        .filter(Boolean)
-        .join(localeRef.current === 'zh' ? '、' : ', ');
-      const savedMsg = tf.savedAs(saved.title);
-      const msg = names ? `${savedMsg} · ${STRINGS[localeRef.current].cards.gotCard(names)}` : savedMsg;
+      const msg = tf.savedAs(saved.title);
       showToast(
         auto ? `${tf.autoStopped} · ${msg}` : msg,
         false,
@@ -2928,13 +2930,12 @@ export const App: React.FC = () => {
           onPracticeFromCell={handlePracticeFromCell}
           onClose={closeResult}
           below={
-            resultCards.seq === resultSeqRef.current && resultCards.ids.length > 0 ? (
-              <NewCards
-                locale={locale}
-                ids={resultCards.ids}
-                achievements={achievements}
-                songs={Object.fromEntries(recordsRef.current)}
-              />
+            resultCards.seq === resultSeqRef.current &&
+            resultCards.ids.length > 0 &&
+            !unlockQueue.has('result') ? (
+              <p className="result-gotcards">
+                {t.cards.runGot(cardNames(resultCards.ids, locale))}
+              </p>
             ) : null
           }
         />
@@ -2948,6 +2949,15 @@ export const App: React.FC = () => {
           onClose={() => setAlbumOpen(false)}
         />
       )}
+
+      <UnlockPopup
+        locale={locale}
+        queue={unlockQueue}
+        view={unlockView}
+        achievements={achievements}
+        songs={Object.fromEntries(recordsRef.current)}
+        volume={audioSettings.master_volume}
+      />
 
       {toast && (
         <div

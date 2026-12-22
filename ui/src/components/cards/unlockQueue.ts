@@ -173,6 +173,19 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
       changed();
     },
 
+    /** The scene can't be shown (no WebGL, load failed, taken over): straight to its still card. */
+    settle(key: number, now: number): void {
+      if (!active || active.key !== key || active.phase !== 'show') return;
+      active.startedAt ??= now;
+      active.phase = 'settled';
+      changed();
+    },
+
+    /** Cards from this source are on screen or still to come. */
+    has(source: UnlockSource): boolean {
+      return active?.item.source === source || waiting.some((item) => item.source === source);
+    },
+
     tick(now: number): void {
       const due = dueAt();
       if (due === null || now < due) return;

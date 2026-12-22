@@ -96,6 +96,22 @@ test('a prism show starts when its scene is ready, and can be left while loading
   assert.equal(stuck.q.view, null);
 });
 
+test('a scene that fails goes to its settled card and is collected the usual way', () => {
+  const { q, at } = opened(['card_36', gold]);
+  q.press(at + 400, { key: true });
+  q.press(at + 400, { key: true });
+  q.tick(q.wakeAt!);
+  assert.equal(q.view?.id, 'card_36');
+  q.settle(q.view!.key - 1, at + 3000);
+  assert.equal(q.view?.phase, 'show');
+  q.settle(q.view!.key, at + 3000);
+  assert.equal(q.view?.phase, 'settled');
+  assert.equal(q.has('result'), true);
+  assert.equal(q.press(at + 3100, { key: true }), 'leaving');
+  q.tick(q.wakeAt!);
+  assert.equal(q.has('result'), false);
+});
+
 test('reduced motion: every tier is settled from the first frame', () => {
   for (const id of [bronzeA, silver, gold, 'card_37', 'card_36']) {
     const { q, at } = opened([id], true);

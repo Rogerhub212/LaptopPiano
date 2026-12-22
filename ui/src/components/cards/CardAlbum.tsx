@@ -4,8 +4,9 @@ import { STRINGS, type Locale } from '../../i18n';
 import type { CardDef } from '../../types/cards';
 import type { AchievementEntry, SongRecord } from '../../types/records';
 import { CARD_DEFS } from '../../utils/cards';
+import { certView, pad3 } from './certView';
 import { TIERS, albumStats, progressLabel } from './cardFlow';
-import { loadCardRuntime, prefersReducedMotion, type CardRuntime, type PrismRecord } from './cardRuntime';
+import { loadCardRuntime, prefersReducedMotion, type CardRuntime } from './cardRuntime';
 import { CardView } from './CardView';
 
 interface CardAlbumProps {
@@ -17,37 +18,6 @@ interface CardAlbumProps {
 
 const CELL_W = 132;
 const LARGE_W = 340;
-/** The design's demo melody for the prism back (the run's notes are not kept). */
-const PRISM_SEQ = [60, 64, 67, 72, 71, 67, 64, 62, 65, 69, 72, 74, 72, 69, 65, 64];
-
-function pad3(n: number): string {
-  return String(n).padStart(3, '0');
-}
-
-function fmtDate(unixSeconds: number): string {
-  if (!unixSeconds) return '';
-  const d = new Date(unixSeconds * 1000);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}  ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** Prism back = the player's unlock record. */
-export function prismRecord(
-  locale: Locale,
-  entry: AchievementEntry | undefined,
-  songs: Record<string, SongRecord>,
-): PrismRecord {
-  const c = STRINGS[locale].cards;
-  const song = entry?.song_id ? songs[entry.song_id] : undefined;
-  return {
-    player: c.player,
-    date: fmtDate(entry?.unlocked_at ?? 0),
-    song: song?.title_snapshot || c.noSong,
-    score: song ? `${'★'.repeat(song.best_stars)}${'☆'.repeat(Math.max(0, 3 - song.best_stars))}  ·  ${song.best_score}` : '',
-    seq: PRISM_SEQ,
-  };
-}
-
 /** Hook: loads the card runtime once; `failed` when cards.js could not load. */
 export function useCardRuntime(locale: Locale): { runtime: CardRuntime | null; failed: boolean } {
   const [runtime, setRuntime] = useState<CardRuntime | null>(null);
@@ -124,10 +94,10 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
                   key={def.id}
                   className={`slot album-slot${entry ? ' owned-loading' : ''}`}
                   style={{ '--w': `${CELL_W}px` } as React.CSSProperties}
-                  aria-label={entry ? c.cardAria(def.no, def.name[locale]) : c.slotAria(def.no, def.how[locale])}
+                  aria-label={entry ? c.cardAria(def.order, def.name[locale]) : c.slotAria(def.order, def.how[locale])}
                   role="img"
                 >
-                  <b>No.{pad3(def.no)}</b>
+                  <b>No.{pad3(def.order)}</b>
                   <span>{entry ? def.name[locale] : def.how[locale]}</span>
                 </div>
               );
@@ -139,8 +109,8 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
                 def={def}
                 locale={locale}
                 width={CELL_W}
-                rec={def.tier === 'prism' ? prismRecord(locale, entry, songs) : undefined}
-                label={c.cardAria(def.no, def.name[locale])}
+                cert={certView(def, entry, songs, locale)}
+                label={c.cardAria(def.order, def.name[locale])}
                 mode={{ kind: 'cell', onOpen: () => setOpen(def) }}
               />
             );
@@ -162,8 +132,8 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
               def={open}
               locale={locale}
               width={LARGE_W}
-              rec={open.tier === 'prism' ? prismRecord(locale, achievements[open.id], songs) : undefined}
-              label={c.cardAria(open.no, open.name[locale])}
+              cert={certView(open, achievements[open.id], songs, locale)}
+              label={c.cardAria(open.order, open.name[locale])}
               mode={{ kind: 'large', reduced }}
             />
             <p className="album-view-hint">{reduced ? c.viewHintReduced : c.viewHint}</p>
