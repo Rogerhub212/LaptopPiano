@@ -8,7 +8,7 @@ export interface SongSummary {
   id: string;
   title: string;
   subtitle: string;
-  source_type: 'builtin' | 'midi' | 'transcribed';
+  source_type: 'builtin' | 'midi' | 'transcribed' | 'work';
   bpm: number;
   beats_per_bar: number;
   progress_pct: number;
@@ -49,6 +49,7 @@ export interface TimelineNote {
   program?: number;
   is_drum?: boolean;
   harmony_pitches?: number[];
+  /** Flow key: 0..=5 (A S D | J K L) for flow6, 0..=7 for flow8; lane 0 is leftmost. */
   flow_lane?: number;
 }
 
@@ -86,6 +87,8 @@ export interface RuntimeNote extends TimelineNote {
   isHold: boolean;
   hit: boolean;
   autoPlayed: boolean;
+  /** Follow mode: slid past its window unplayed and was counted as missed once. */
+  missed?: boolean;
   holdState?: 'idle' | 'holding' | 'completed' | 'short';
   holdProgress?: number;
 }
@@ -139,4 +142,8 @@ export interface BeamEffect {
   w: number;
   color: string;
   life: number;
+  /** `hit` (default): thin edge light on a correct press. `afterglow`: pedal-sustained release. */
+  kind?: 'hit' | 'afterglow';
+  /** Afterglow owner (`p<pitch>` / `l<lane>`), so pressing the key again clears it. */
+  key?: string;
 }

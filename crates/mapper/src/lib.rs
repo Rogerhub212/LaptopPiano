@@ -4,6 +4,7 @@
 //!   and Melody vs. Accompaniment separation (used by LaptopPiano 2.x Tauri Studio).
 //! - Legacy step-only [`Mapped`] (kept for backward compatibility).
 
+mod flow6;
 pub mod keys;
 pub mod midi;
 pub mod notation;
@@ -154,6 +155,8 @@ pub enum KeyLayout {
     /// 8-key home-row Flow mode (A S D F | J K L ;): unbound from fixed pitches,
     /// follows melodic contour with typing muscle memory while playing 100% original 88-key sound!
     Flow8,
+    /// 6-key home-row Flow mode (A S D | J K L).
+    Flow6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,12 +292,14 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
     };
 
     let semitone_shift = match options.layout {
-        KeyLayout::Chromatic36 | KeyLayout::Flow8 => 0,
+        KeyLayout::Chromatic36 | KeyLayout::Flow8 | KeyLayout::Flow6 => 0,
         KeyLayout::White21 => best_shift_weighted(&melody_pitches),
     };
     let octave_shift = if all_pitches_only.is_empty()
-        || (matches!(options.layout, KeyLayout::Chromatic36 | KeyLayout::Flow8)
-            && options.keep_original_key
+        || (matches!(
+            options.layout,
+            KeyLayout::Chromatic36 | KeyLayout::Flow8 | KeyLayout::Flow6
+        ) && options.keep_original_key
             && all_pitches_only.iter().all(|&p| (LOWEST..=HIGHEST).contains(&p)))
     {
         0
@@ -400,7 +405,10 @@ pub fn map_timeline(score: &Score, options: &TimelineOptions) -> TimelineMapped 
         out_notes.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms).then_with(|| a.pitch.cmp(&b.pitch)));
     }
     populate_smart_harmony(&mut out_notes, scale_tonic, scale_is_minor, score);
-    assign_flow_lanes(&mut out_notes);
+    match options.layout {
+        KeyLayout::Flow6 => flow6::assign_flow6_lanes(&mut out_notes),
+        _ => assign_flow_lanes(&mut out_notes),
+    }
     for (idx, n) in out_notes.iter_mut().enumerate() {
         n.id = idx;
     }

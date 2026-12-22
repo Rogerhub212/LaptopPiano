@@ -37,19 +37,135 @@ export interface FlowKeyDef {
   lane: number;
   key: string;
   label: string;
-  hand: 'left' | 'right';
 }
 
-export const FLOW_KEYS: FlowKeyDef[] = [
-  { lane: 0, key: 'a', label: 'A', hand: 'left' },
-  { lane: 1, key: 's', label: 'S', hand: 'left' },
-  { lane: 2, key: 'd', label: 'D', hand: 'left' },
-  { lane: 3, key: 'f', label: 'F', hand: 'left' },
-  { lane: 4, key: 'j', label: 'J', hand: 'right' },
-  { lane: 5, key: 'k', label: 'K', hand: 'right' },
-  { lane: 6, key: 'l', label: 'L', hand: 'right' },
-  { lane: 7, key: ';', label: ';', hand: 'right' },
-];
+/** How many home-row keys Flow mode uses: 6 (A S D | J K L, default) or 8 (A S D F | J K L ;). */
+export type FlowKeyCount = 6 | 8;
+
+export const DEFAULT_FLOW_KEY_COUNT: FlowKeyCount = 6;
+/** Saved choice of 6 or 8 keys, stored as '6' | '8'. */
+export const FLOW_COUNT_STORAGE = 'laptoppiano_flow_count';
+/** Custom 6-key bindings (JSON string array). */
+export const FLOW_KEYS6_STORAGE = 'laptoppiano_flow_keys6';
+/** Custom 8-key bindings; the pre-6-key storage key, read and written in its old format. */
+export const FLOW_KEYS8_STORAGE = 'laptoppiano_flow_keys';
+
+export const DEFAULT_FLOW_KEYS6 = ['a', 's', 'd', 'j', 'k', 'l'];
+/**
+ * The 6-key default before 2026-12-21. A saved array equal to it is the old default, not a
+ * choice, so it loads as the current default; any other saved binding is kept as is.
+ */
+export const LEGACY_DEFAULT_FLOW_KEYS6 = ['s', 'd', 'f', 'j', 'k', 'l'];
+export const DEFAULT_FLOW_KEYS8 = ['a', 's', 'd', 'f', 'j', 'k', 'l', ';'];
+
+export function defaultFlowKeys(count: FlowKeyCount): string[] {
+  return [...(count === 6 ? DEFAULT_FLOW_KEYS6 : DEFAULT_FLOW_KEYS8)];
+}
+
+export function flowKeysStorageKey(count: FlowKeyCount): string {
+  return count === 6 ? FLOW_KEYS6_STORAGE : FLOW_KEYS8_STORAGE;
+}
+
+/** Lane definitions with default labels, lane 0 leftmost. */
+export function flowKeyDefs(count: FlowKeyCount): FlowKeyDef[] {
+  return defaultFlowKeys(count).map((key, lane) => ({
+    lane,
+    key,
+    label: key === ';' ? ';' : key.toUpperCase(),
+  }));
+}
+
+/**
+ * Sidebar key hint, e.g. `A S D · J K L`: the two halves of the deck, split where the deck has
+ * its gap. Says nothing about which hand plays what.
+ */
+export function flowKeyGuide(labels: readonly string[]): string {
+  const half = Math.ceil(labels.length / 2);
+  const left = labels.slice(0, half).join(' ');
+  const right = labels.slice(half).join(' ');
+  return right ? `${left} · ${right}` : left;
+}
+
+/** The 8-key table; kept for callers that predate 6-key mode. */
+export const FLOW_KEYS: FlowKeyDef[] = flowKeyDefs(8);
+
+/** Saved key count; anything but '8' (missing, garbage) means the 6-key default. */
+export function parseFlowKeyCount(raw: string | null | undefined): FlowKeyCount {
+  return raw === '8' ? 8 : DEFAULT_FLOW_KEY_COUNT;
+}
+
+/** Saved bindings for a key count; a missing or malformed value falls back to the defaults. */
+export function parseFlowKeys(raw: string | null | undefined, count: FlowKeyCount): string[] {
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === count &&
+        parsed.every((k) => typeof k === 'string' && k.length > 0)
+      ) {
+        const keys = parsed.map((k: string) => k.toLowerCase());
+        if (count === 6 && keys.every((k, i) => k === LEGACY_DEFAULT_FLOW_KEYS6[i])) {
+          return defaultFlowKeys(6);
+        }
+        return keys;
+      }
+    } catch {
+      // malformed JSON: use defaults
+    }
+  }
+  return defaultFlowKeys(count);
+}
+
+type StorageReader = Pick<Storage, 'getItem'>;
+
+function defaultStorage(): StorageReader | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeGet(storage: StorageReader | null, key: string): string | null {
+  try {
+    return storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadFlowKeyCount(storage: StorageReader | null = defaultStorage()): FlowKeyCount {
+  return parseFlowKeyCount(safeGet(storage, FLOW_COUNT_STORAGE));
+}
+
+export function loadFlowKeys(
+  count: FlowKeyCount,
+  storage: StorageReader | null = defaultStorage(),
+): string[] {
+  return parseFlowKeys(safeGet(storage, flowKeysStorageKey(count)), count);
+}
+
+/**
+ * Key count songs are currently mapped with. The app sets it from the saved setting before the
+ * first load; `backendLayoutMode` and the browser-preview songs read it. Until then it is 8, the
+ * mapping callers got before 6-key mode existed.
+ */
+let activeFlowKeyCount: FlowKeyCount = 8;
+
+export function getActiveFlowKeyCount(): FlowKeyCount {
+  return activeFlowKeyCount;
+}
+
+export function setActiveFlowKeyCount(count: FlowKeyCount): void {
+  activeFlowKeyCount = count;
+}
+
+/** A note's Flow lane inside 0..count-1; missing or non-numeric lanes go to the first key right of the gap. */
+export function clampFlowLane(lane: number | null | undefined, count: FlowKeyCount): number {
+  if (typeof lane !== 'number' || !Number.isFinite(lane)) return count / 2;
+  return Math.max(0, Math.min(count - 1, Math.round(lane)));
+}
 
 export const KEY_TO_FLOW_LANE = new Map<string, number>(
   FLOW_KEYS.map((k) => [k.key, k.lane]),
@@ -63,10 +179,18 @@ export function pitchToName(pitch: number): string {
 
 const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11, 12];
 const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10, 12];
-/** Musical fallback pitch when freely tapping Flow keys between notes. */
-export function flowFreePitch(lane: number, tonic = 0, isMinor = false): number {
+/**
+ * Musical fallback pitch when freely tapping Flow keys between notes: lane i plays scale degree i,
+ * so 6 keys use the first 6 degrees and 8 keys run up to the octave.
+ */
+export function flowFreePitch(
+  lane: number,
+  tonic = 0,
+  isMinor = false,
+  count: FlowKeyCount = 8,
+): number {
   const scale = isMinor ? MINOR_INTERVALS : MAJOR_INTERVALS;
-  const idx = Math.max(0, Math.min(7, lane));
+  const idx = Math.max(0, Math.min(count - 1, lane));
   return 60 + (tonic % 12) + scale[idx];
 }
 
@@ -279,8 +403,14 @@ export function keyLabelForPitch(pitch: number, layout: LayoutMode): string | un
     : ALL_KEYS_BY_PITCH.get(pitch)?.label;
 }
 
-/** Mapping mode the backend understands; Chord Cluster only renames the keys of chromatic36. */
-export function backendLayoutMode(layout: LayoutMode): 'flow8' | 'white21' | 'chromatic36' {
-  if (layout === 'flow') return 'flow8';
+/**
+ * Mapping mode the backend understands; Chord Cluster only renames the keys of chromatic36.
+ * Flow maps to flow6 or flow8 by key count (default: the active count set by the app).
+ */
+export function backendLayoutMode(
+  layout: LayoutMode,
+  flowKeyCount: FlowKeyCount = activeFlowKeyCount,
+): 'flow6' | 'flow8' | 'white21' | 'chromatic36' {
+  if (layout === 'flow') return flowKeyCount === 6 ? 'flow6' : 'flow8';
   return layout === '21' ? 'white21' : 'chromatic36';
 }

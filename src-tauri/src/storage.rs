@@ -319,6 +319,21 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
+/// Render a built-in song (id `builtin:<title>`, see `LibraryStore::list_songs`) to MIDI bytes.
+/// Read-only: built-ins live in code as notation, not as files on disk.
+pub fn builtin_midi_bytes(title: &str) -> Result<Vec<u8>, String> {
+    use laptoppiano_mapper::{notation, songs, write_midi_with_tempo};
+
+    let song = songs::SONGS
+        .iter()
+        .find(|s| s.title == title)
+        .ok_or_else(|| format!("找不到内置曲目：{title}"))?;
+    let score = notation::parse_song(song.notes, song.accompaniment, song.bpm, song.beats_per_bar)
+        .map_err(|e| format!("解析内置曲目失败：{e}"))?;
+    let ticks_per_beat = u16::try_from(score.ticks_per_beat).unwrap_or(480);
+    Ok(write_midi_with_tempo(&score.notes, ticks_per_beat, song.bpm))
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

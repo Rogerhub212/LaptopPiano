@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- 6-key Flow layout is the new default: songs play on `A S D | J K L`, with a switch back to 8 keys. Your 8-key and 6-key key bindings are kept separately.
+- A result page after each run: stars, segments, your best score and one suggestion for what to practise next. "Only practise segment N" starts that segment directly.
+- Song records are saved locally and only ever move up. A damaged records file is backed up and the app keeps working.
+- Playing feels more alive: keys light up on a hit, misses stay quiet, long combos pulse, and the pedal shows when it is held.
+- Freestyle mode: play freely on the 36-key layout (switchable to 21), with split hands, transpose, octave shift, touch levels, a metronome and a note trail.
+- Recording in Freestyle: a count-in, up to 30 minutes per take, and takes with fewer than 3 notes are dropped. Saved takes appear under My Takes, where you can play them back, practise them, rename, export as `.mid` or delete them.
+- A 36-card achievement album (14 bronze, 11 silver, 8 gold, 3 prism), in numbered order with empty slots shown. A new card flips over on the result page. Cards you already earned with past records are granted once when you open the new version.
+
+### Changed
+
+- At narrow window sizes, secondary top bar buttons show only their icon, so the top bar stays inside the window.
+
 ## [0.3.1] - 2026-12-20
 
 ### Fixed

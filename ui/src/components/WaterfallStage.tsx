@@ -16,6 +16,13 @@ interface WaterfallStageProps {
   onSeek: (ratio: number) => void;
 }
 
+/** 50, 100, 150…: the combo gets one gentle pulse at each of these. */
+const COMBO_MILESTONE = 50;
+
+function isComboMilestone(combo: number): boolean {
+  return combo > 0 && combo % COMBO_MILESTONE === 0;
+}
+
 export const WaterfallStage: React.FC<WaterfallStageProps> = ({
   locale,
   wrapRef,
@@ -45,7 +52,13 @@ export const WaterfallStage: React.FC<WaterfallStageProps> = ({
           </div>
           <div className="hud-right">
             <div className={`metric combo${combo >= 2 ? ' visible' : ''}`}>
-              <span className="num">{combo}</span>
+              {/* A new key remounts the number, which replays the one-off milestone pulse. */}
+              <span
+                key={isComboMilestone(combo) ? `m${combo}` : 'n'}
+                className={`num${isComboMilestone(combo) ? ' milestone' : ''}`}
+              >
+                {combo}
+              </span>
               <span className="unit">{t.comboUnit}</span>
             </div>
             <div className="metric">

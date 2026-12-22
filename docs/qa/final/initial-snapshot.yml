@@ -1,0 +1,90 @@
+- generic [ref=e3] [box=0,0,1280,720]:
+  - banner [ref=e4] [box=0,0,1280,52]:
+    - button "曲库" [ref=e5] [cursor=pointer] [box=18,12,36,28]
+    - generic [ref=e7] [box=66,17,109,18]: LaptopPiano
+    - generic [ref=e15] [box=200,12,230,28]:
+      - button "等待模式" [ref=e16] [cursor=pointer] [box=200,12,74,28]
+      - button "跟随节奏" [ref=e17] [cursor=pointer] [box=278,12,74,28]
+      - button "原曲试听" [ref=e18] [cursor=pointer] [box=356,12,74,28]
+    - button "顺手 8 键" [ref=e19] [cursor=pointer] [box=535,11,71,30]
+    - button "合音：柔和" [ref=e21] [cursor=pointer] [box=618,11,82,30]
+    - button "自动伴奏" [ref=e23] [cursor=pointer] [box=712,11,90,30]
+    - button "原曲乐队" [ref=e26] [cursor=pointer] [box=814,11,70,30]
+    - button "节拍器" [ref=e28] [cursor=pointer] [box=896,11,78,30]
+    - button "键位与音效" [ref=e34] [cursor=pointer] [box=986,11,102,30]
+    - button "EN" [ref=e40] [cursor=pointer] [box=1100,14,35,24]
+    - button "重新开始 (F5)" [ref=e42] [cursor=pointer] [box=1160,12,36,28]
+    - button "开始" [ref=e46] [cursor=pointer] [box=1208,11,54,30]
+  - generic [ref=e47] [box=0,52,1280,668]:
+    - complementary [ref=e48] [box=0,52,262,668]:
+      - generic [ref=e49] [box=0,52,261,92]:
+        - generic [ref=e50] [box=12,66,237,31]:
+          - button "导入 MIDI" [ref=e51] [cursor=pointer] [box=12,66,115,31]
+          - button "音频扒谱" [ref=e57] [cursor=pointer] [box=134,66,115,31]
+        - generic "音频扒谱预设" [ref=e60] [box=12,105,237,28]:
+          - button "钢琴独奏" [ref=e61] [cursor=pointer] [box=15,108,74,22]
+          - button "人声清唱" [ref=e62] [cursor=pointer] [box=93,108,74,22]
+          - button "完整歌曲" [ref=e63] [cursor=pointer] [box=172,108,74,22]
+      - generic [ref=e64] [box=0,144,261,442]:
+        - generic [ref=e65] [box=0,144,261,36]: Repertoire · 精选曲目
+        - generic [ref=e66] [box=0,180,261,160]:
+          - button "卡农 · Canon in C 72 BPM 4/4" [ref=e67] [cursor=pointer] [box=10,180,241,52]:
+            - generic [ref=e68] [box=22,189,217,16]: 卡农 · Canon in C
+            - generic [ref=e70] [box=22,208,217,15]
+          - button "致爱丽丝 · Für Elise 92 BPM 3/4" [ref=e73] [cursor=pointer] [box=10,234,241,52]:
+            - generic [ref=e74] [box=22,243,217,16]: 致爱丽丝 · Für Elise
+            - generic [ref=e76] [box=22,262,217,15]
+          - button "小星星 · Twinkle Variations 96 BPM 4/4" [ref=e79] [cursor=pointer] [box=10,288,241,52]:
+            - generic [ref=e80] [box=22,297,217,16]: 小星星 · Twinkle Variations
+            - generic [ref=e82] [box=22,316,217,15]
+        - generic [ref=e85] [box=0,340,261,36]: Imported · 我的曲库
+        - generic [ref=e86] [box=0,376,261,47]: 拖入 MIDI 或音频文件至窗口即可快速导入并自动编配键位
+      - generic [ref=e87] [box=0,586,261,134]:
+        - generic [ref=e88] [box=16,601,229,19]: 顺手 8 键说明
+        - generic [ref=e89] [box=16,624,229,19]: 左手：A S D F
+        - generic [ref=e91] [box=16,643,229,19]: 右手：J K L ;
+        - generic [ref=e93] [box=16,669,229,37]: 按住 Space 踩延音踏板8 键轻松律动，100% 还原原曲音高
+    - main [ref=e94] [box=262,52,1018,668]:
+      - generic [ref=e95] [box=262,52,1018,440]:
+        - generic [box=262,52,1018,86]:
+          - generic [box=288,70,246,40]:
+            - heading "卡农 · Canon in C" [level=1] [box=288,70,246,21]
+            - paragraph [box=288,95,246,15]: C Major · 72 BPM · 抒情慢板，适合体验延音踏板
+          - generic [box=1126,70,128,27]:
+            - generic [box=1126,76,55,20]
+            - generic [box=1204,70,50,27]
+      - generic [ref=e97] [box=262,492,1018,24]:
+        - generic [ref=e98] [box=284,497,20,15]: 0:00
+        - slider [ref=e99] [cursor=pointer] [box=316,504,910,2]: "0"
+        - generic [ref=e100] [box=1238,497,20,15]: 0:18
+      - generic [ref=e103] [box=381,527,780,147]:
+        - generic [ref=e104] [box=381,527,378,147]:
+          - generic [ref=e105] [cursor=pointer] [box=381,527,89,147]:
+            - generic [ref=e107] [box=419,622,12,19]: A
+            - generic [ref=e108] [box=415,646,21,14]: 左手
+          - generic [ref=e109] [cursor=pointer] [box=478,527,89,147]:
+            - generic [ref=e111] [box=517,622,10,19]: S
+            - generic [ref=e112] [box=511,646,21,14]: 左手
+          - generic [ref=e113] [cursor=pointer] [box=574,527,89,147]:
+            - generic [ref=e115] [box=612,622,13,19]: D
+            - generic [ref=e116] [box=608,646,21,14]: 左手
+          - generic [ref=e117] [cursor=pointer] [box=671,527,89,147]:
+            - generic [ref=e119] [box=710,622,9,19]: F
+            - generic [ref=e120] [box=704,646,21,14]: 左手
+        - generic [ref=e122] [box=783,527,378,147]:
+          - generic [ref=e123] [cursor=pointer] [box=783,527,89,147]:
+            - generic [ref=e125] [box=823,622,8,19]: J
+            - generic [ref=e126] [box=817,646,21,14]: 右手
+          - generic [ref=e127] [cursor=pointer] [box=880,527,89,147]:
+            - generic [ref=e129] [box=918,622,11,19]: K
+            - generic [ref=e130] [box=913,646,21,14]: 右手
+          - generic [ref=e131] [cursor=pointer] [box=976,527,89,147]:
+            - generic [ref=e133] [box=1016,622,9,19]: L
+            - generic [ref=e134] [box=1010,646,21,14]: 右手
+          - generic [ref=e135] [cursor=pointer] [box=1073,527,89,147]:
+            - generic [ref=e137] [box=1114,622,5,19]: ;
+            - generic [ref=e138] [box=1106,646,21,14]: 右手
+      - generic [ref=e139] [box=262,684,1018,36]:
+        - generic [ref=e140] [box=284,695,234,15]: 左缘金色条 = 踩住空格延音 · 断口 = 轻抬换踏板
+        - button "SPACE 延音踏板（按住踩下）" [ref=e141] [cursor=pointer] [box=634,690,216,25]
+        - generic [ref=e144] [box=967,695,291,15]: 顺手律动 8 键 (ASDF · JKL;) · Web Audio 预览引擎 · 大厅混响

@@ -162,6 +162,7 @@ export function applySeekNoteStates(
   for (const n of notes) {
     n.holdState = 'idle';
     n.holdProgress = 0;
+    n.missed = false;
 
     if (n.time >= targetTime) {
       n.hit = false;
@@ -277,6 +278,7 @@ export function restartPlayback<TTimer = number>(
     n.autoPlayed = false;
     n.holdState = 'idle';
     n.holdProgress = 0;
+    n.missed = false;
   }
   for (const p of state.pedalEvents) {
     p.fired = false;

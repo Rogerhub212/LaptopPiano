@@ -1,5 +1,5 @@
 import React from 'react';
-import { CLUSTER_KEYS, type OctaveZone } from '../constants/keyboard';
+import { CLUSTER_KEYS, flowKeyGuide, type OctaveZone } from '../constants/keyboard';
 import { STRINGS, localizeSong, type Locale } from '../i18n';
 import type {
   LayoutMode,
@@ -12,6 +12,7 @@ import type {
 import { handleSongDeleteKeyUp, handleSongItemKeyDown } from '../utils/songListKeys';
 import type { PianoTierView } from '../utils/pianoTiers';
 import { ImportMidiIcon, TrashIcon, WaveformIcon } from './Icons';
+import { WorksList, type WorksActions } from './FreestyleDrawer';
 import { PianoTierPicker } from './PianoTierPicker';
 
 const clusterZoneKeys = (zone: OctaveZone) =>
@@ -28,6 +29,8 @@ const CLUSTER_GUIDE = [
 interface SidebarProps {
   locale: Locale;
   layout: LayoutMode;
+  /** Current Flow key labels (6 or 8), shown in the Flow guide. */
+  flowKeyLabels: string[];
   collapsed: boolean;
   songs: SongSummary[];
   activeSongId: string | null;
@@ -43,6 +46,10 @@ interface SidebarProps {
   onDownloadPianoTier: (id: PianoDownloadId) => void;
   onCancelPianoDownload: () => void;
   onRetryPianoTiers: () => Promise<void>;
+  /** 我的作品 (source_type 'work') actions. */
+  worksActions: WorksActions;
+  renameRequestId: string | null;
+  onRenameRequestHandled: () => void;
 }
 
 const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
@@ -50,6 +57,7 @@ const PRESET_IDS: TranscribePreset[] = ['piano', 'vocal', 'full'];
 export const Sidebar: React.FC<SidebarProps> = ({
   locale,
   layout,
+  flowKeyLabels,
   collapsed,
   songs,
   activeSongId,
@@ -65,10 +73,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDownloadPianoTier,
   onCancelPianoDownload,
   onRetryPianoTiers,
+  worksActions,
+  renameRequestId,
+  onRenameRequestHandled,
 }) => {
   const t = STRINGS[locale];
   const builtinSongs = songs.filter((s) => s.source_type === 'builtin');
-  const importedSongs = songs.filter((s) => s.source_type !== 'builtin');
+  const works = songs.filter((s) => s.source_type === 'work');
+  const importedSongs = songs.filter((s) => s.source_type !== 'builtin' && s.source_type !== 'work');
 
   return (
     <aside className={`sidebar${collapsed ? ' collapsed' : ''}`}>
@@ -156,6 +168,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
+        <div className="side-title">{t.freestyle.worksHeading}</div>
+        <WorksList
+          locale={locale}
+          works={works}
+          activeSongId={activeSongId}
+          renameRequestId={renameRequestId}
+          onRenameRequestHandled={onRenameRequestHandled}
+          {...worksActions}
+        />
+
         <div className="side-title">{t.importedHeading}</div>
         {importedSongs.length === 0 ? (
           <div className="side-empty">{t.emptyDropHint}</div>
@@ -212,14 +234,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="side-guide">
           <div className="side-guide-head">{t.guideFlowHead}</div>
           <div>
-            <span className="zone-dot" style={{ background: 'var(--low)' }} />
-            {t.guideFlowLeft}
-            <b>A S D F</b>
-          </div>
-          <div>
             <span className="zone-dot" style={{ background: 'var(--mid)' }} />
-            {t.guideFlowRight}
-            <b>J K L ;</b>
+            {t.guideFlowKeys}
+            <b>{flowKeyGuide(flowKeyLabels)}</b>
           </div>
           <div style={{ marginTop: 7, color: 'var(--text-faint)' }}>
             {t.guideFlowHintLine1Prefix}

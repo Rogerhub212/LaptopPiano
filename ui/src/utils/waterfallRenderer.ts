@@ -1,14 +1,16 @@
 import {
   ALL_KEYS_BY_PITCH,
-  FLOW_KEYS,
   PREROLL_SEC,
   WHITE_KEYS,
+  clampFlowLane,
   effectivePitch,
+  flowKeyDefs,
   keyLabelForPitch,
   pitchToName,
   smartDisplayKeys,
   zoneColor,
-} from '../constants/keyboard';
+  type FlowKeyCount,
+} from '../constants/keyboard.ts';
 import type { BeamEffect, HarmonyMode, LayoutMode, RuntimeNote } from '../types/music';
 
 export interface LaneGeometry {
@@ -25,26 +27,35 @@ const ZONE_ACCENTS: Record<'low' | 'mid' | 'high', string> = {
   high: '#d28a7c',
 };
 
-/** Geometry for 8-key Flow mode (`A S D F | J K L ;`), centered cleanly with a subtle hand split. */
-export function flowLaneXAndW(lane: number, width: number): LaneGeometry {
-  const safeLane = Math.max(0, Math.min(7, lane));
+/**
+ * Geometry for Flow mode, `A S D | J K L` (6 keys) or `A S D F | J K L ;` (8 keys): one lane per
+ * key, centered, with a gap in the middle like the real keyboard. Every lane has the same colour
+ * (no left / right hand colouring). Matches the PianoDeck flow keys.
+ */
+export function flowLaneXAndW(lane: number, width: number, count: FlowKeyCount = 8): LaneGeometry {
+  const half = count / 2;
+  const safeLane = clampFlowLane(lane, count);
   const maxDeckW = Math.min(width - 44, 780);
   const startX = (width - maxDeckW) * 0.5;
   const centerGap = 24;
   const keyGap = 8;
-  const keyW = (maxDeckW - centerGap - keyGap * 6) / 8;
-  const x =
-    safeLane < 4
-      ? startX + safeLane * (keyW + keyGap)
-      : startX + 4 * keyW + 3 * keyGap + centerGap + (safeLane - 4) * (keyW + keyGap);
-  const zone: 'low' | 'mid' | 'high' = safeLane < 4 ? 'low' : 'mid';
+  const keyW = (maxDeckW - centerGap - keyGap * (count - 2)) / count;
+  const left = safeLane < half;
+  const x = left
+    ? startX + safeLane * (keyW + keyGap)
+    : startX + half * keyW + (half - 1) * keyGap + centerGap + (safeLane - half) * (keyW + keyGap);
   return {
     x,
     w: keyW,
-    color: safeLane < 4 ? '#6d9dc5' : '#d6a957',
-    zone,
+    color: '#d6a957',
+    zone: 'mid',
     isBlack: false,
   };
+}
+
+/** Key count implied by the Flow labels handed to the renderer (6 labels = 6-key mode). */
+export function flowCountForLabels(labels: readonly string[]): FlowKeyCount {
+  return labels.length === 6 ? 6 : 8;
 }
 
 export function laneXAndW(pitch: number, width: number): LaneGeometry {
@@ -130,6 +141,26 @@ export interface DrawWaterfallParams {
 
 const PHRASE_GAP_SEC = 2.2;
 
+/** Correct-press light on the key edge: fades out linearly over this long. */
+export const HIT_LIGHT_SEC = 0.2;
+const HIT_LIGHT_ALPHA = 0.85;
+const HIT_HALO_HEIGHT = 10;
+/** Pedal afterglow: slow fade while the pedal holds, gone ~0.4 s after it lifts. */
+export const AFTERGLOW_HOLD_SEC = 4.5;
+export const AFTERGLOW_LIFT_SEC = 0.4;
+const AFTERGLOW_ALPHA = 0.11;
+const AFTERGLOW_HEIGHT = 56;
+
+/** Ages one effect by `dt`; false once it has faded out and should be dropped. */
+export function advanceBeam(b: BeamEffect, dt: number, pedalDown: boolean): boolean {
+  if (b.kind === 'afterglow') {
+    b.life -= dt / (pedalDown ? AFTERGLOW_HOLD_SEC : AFTERGLOW_LIFT_SEC);
+  } else {
+    b.life -= dt / HIT_LIGHT_SEC;
+  }
+  return b.life > 0;
+}
+
 export function drawWaterfall(params: DrawWaterfallParams): void {
   const {
     ctx,
@@ -155,6 +186,8 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   } = params;
 
   if (w <= 0 || h <= 0) return;
+  const flowCount = flowCountForLabels(flowKeyLabels);
+  const flowDefs = flowKeyDefs(flowCount);
 
   // 1. Pure obsidian velvet stage — zero background clutter
   ctx.clearRect(0, 0, w, h);
@@ -163,7 +196,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   const pxPerSec = (hitY - 14) / lookahead;
   const pad = 22;
 
-  // Subtle center hand-divider hairline in 8-key Flow mode
+  // Subtle center hand-divider hairline in Flow mode
   if (layout === 'flow') {
     const cx = Math.round(w * 0.5) + 0.5;
     const divGrad = ctx.createLinearGradient(0, 48, 0, hitY);
@@ -213,21 +246,21 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
   ctx.textBaseline = 'bottom';
   ctx.fillText('PED', 4, hitY - 4);
 
-  // 3. Soft warm-champagne upward shimmer on key strike
+  // 3. Pedal afterglow, under the tiles (hit lights are drawn over them in step 5)
   for (let i = beams.length - 1; i >= 0; i--) {
     const b = beams[i];
-    b.life -= dt * 2.1;
-    if (b.life <= 0) {
+    if (!advanceBeam(b, dt, pedalDown)) {
       beams.splice(i, 1);
       continue;
     }
-    const ease = b.life * b.life;
-    const beamH = 128;
-    const g = ctx.createLinearGradient(0, hitY, 0, hitY - beamH);
-    g.addColorStop(0, `rgba(232, 206, 152, ${(0.24 * ease).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(232, 206, 152, 0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(b.x, hitY - beamH, b.w, beamH);
+    if (b.kind === 'afterglow') {
+      const glowH = AFTERGLOW_HEIGHT;
+      const g = ctx.createLinearGradient(0, hitY, 0, hitY - glowH);
+      g.addColorStop(0, `rgba(232, 206, 152, ${(AFTERGLOW_ALPHA * b.life).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(232, 206, 152, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(b.x + 2, hitY - glowH, Math.max(2, b.w - 4), glowH);
+    }
   }
 
   // 4. Sculpted Ivory & Ebony Tiles
@@ -263,8 +296,8 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
       continue;
     }
 
-    const flowIdx = n.flow_lane ?? 3;
-    const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w) : laneXAndW(p, w);
+    const flowIdx = clampFlowLane(n.flow_lane, flowCount);
+    const lane = layout === 'flow' ? flowLaneXAndW(flowIdx, w, flowCount) : laneXAndW(p, w);
     const yBottom = hitY - (n.time - time) * pxPerSec;
     const yTop = hitY - (endT - time) * pxPerSec;
     const rawH = yBottom - yTop - 6;
@@ -369,7 +402,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
         const cy = headY + headH * 0.5 + 0.5;
         ctx.fillStyle = '#181a22';
         if (layout === 'flow') {
-          const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+          const keyLbl = flowKeyLabels[flowIdx] ?? flowDefs[flowIdx]?.label ?? '?';
           ctx.font = '700 14px "Inter", -apple-system, sans-serif';
           ctx.fillText(keyLbl, cx, cy);
         } else {
@@ -448,7 +481,7 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     let promoted = prevPromotedErgo;
     if (layout === 'flow') {
       const cx = lane.x + lane.w * 0.5;
-      const keyLbl = flowKeyLabels[flowIdx] ?? FLOW_KEYS[flowIdx]?.label ?? 'A';
+      const keyLbl = flowKeyLabels[flowIdx] ?? flowDefs[flowIdx]?.label ?? '?';
       if (barH >= 38) {
         ctx.fillStyle = 'rgba(24, 26, 34, 0.42)';
         ctx.font = '500 9.5px "Inter", -apple-system, sans-serif';
@@ -496,14 +529,28 @@ export function drawWaterfall(params: DrawWaterfallParams): void {
     }
   }
 
-  // 5. Soft top obsidian fade-in
+  // 5. Correct-press light on the key edge, over the tiles so a waiting note can't hide it.
+  //    Fixed brightness: only its 0.2 s fade changes it, never the combo.
+  for (const b of beams) {
+    if (b.kind === 'afterglow') continue;
+    const a = HIT_LIGHT_ALPHA * b.life;
+    const halo = ctx.createLinearGradient(0, hitY, 0, hitY - HIT_HALO_HEIGHT);
+    halo.addColorStop(0, `rgba(244, 226, 186, ${(a * 0.28).toFixed(3)})`);
+    halo.addColorStop(1, 'rgba(244, 226, 186, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(b.x, hitY - HIT_HALO_HEIGHT, b.w, HIT_HALO_HEIGHT);
+    ctx.fillStyle = `rgba(248, 234, 202, ${a.toFixed(3)})`;
+    ctx.fillRect(b.x + 1, hitY - 2, Math.max(2, b.w - 2), 2);
+  }
+
+  // 6. Soft top obsidian fade-in
   const topFade = ctx.createLinearGradient(0, 0, 0, 72);
   topFade.addColorStop(0, 'rgba(8, 9, 12, 0.94)');
   topFade.addColorStop(1, 'rgba(8, 9, 12, 0)');
   ctx.fillStyle = topFade;
   ctx.fillRect(0, 0, w, 72);
 
-  // 6. Whisper-subtle champagne hairline right above the felt strip
+  // 7. Whisper-subtle champagne hairline right above the felt strip
   const lineGrad = ctx.createLinearGradient(pad, 0, w - pad, 0);
   lineGrad.addColorStop(0, 'rgba(214,169,87,0)');
   lineGrad.addColorStop(0.5, 'rgba(214,169,87,0.42)');

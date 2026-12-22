@@ -1,0 +1,140 @@
+/* 成就卡 v3：金属黑卡风。比例 5:7，宽度 --w。卡面内容在 SVG（500×700），光效是叠在上面的几层 */
+.card{--w:210px;width:var(--w);aspect-ratio:5/7;position:relative;perspective:1200px;cursor:grab;touch-action:none;
+  --rx:0deg;--ry:0deg;--mx:30%;--my:15%;--lx:-.2;--ly:-.35;--ft:1s;user-select:none;-webkit-user-select:none}
+.card.dragging{cursor:grabbing}
+.card .inner{position:absolute;inset:0;transform-style:preserve-3d;transform:rotateX(var(--rx)) rotateY(var(--ry));transition:transform .7s cubic-bezier(.2,.7,.2,1)}
+.card.lit .inner{transition:transform .18s ease-out}
+.flipper{position:absolute;inset:0;transform-style:preserve-3d;transition:transform var(--ft) var(--fe,cubic-bezier(.16,.8,.24,1))}
+.card.dragging .flipper{transition:none}
+.face,.back{position:absolute;inset:0;border-radius:calc(var(--w)*.05);overflow:hidden;backface-visibility:hidden;-webkit-backface-visibility:hidden;
+  background:linear-gradient(160deg,var(--m1),var(--m2) 50%,var(--m3));
+  box-shadow:0 calc(var(--w)*.1) calc(var(--w)*.2) calc(var(--w)*-.09) rgba(0,0,0,.8),0 2px 5px rgba(0,0,0,.45)}
+.back{transform:rotateY(180deg)}
+.art{position:absolute;inset:0;width:100%;height:100%}
+/* 字：细无衬线，大字距；用上暗下亮的阴影做"激光雕刻"感 */
+.art text{font-family:"Inter","Helvetica Neue","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;fill:var(--ink);
+  filter:drop-shadow(0 -.6px 0 rgba(0,0,0,.85)) drop-shadow(0 .6px 0 rgba(255,255,255,.10))}
+.wm{font-size:13px;letter-spacing:4.5px;font-weight:500;opacity:.72}
+.nm{font-size:36px;letter-spacing:9px;font-weight:300}
+.en{font-size:11px;letter-spacing:5px;font-weight:500;opacity:.45}
+.hw{font-size:13.5px;letter-spacing:1.5px;font-weight:300;opacity:.55}
+.no{font-family:"JetBrains Mono","SF Mono",Consolas,monospace!important;font-size:15px;letter-spacing:3px;opacity:.7}
+.emb{opacity:1}
+/* ---- 光效 ---- */
+/* 1 拉丝金属纹（极细横向噪点），整张卡都有，很淡 */
+.brush{position:absolute;inset:0;pointer-events:none;mix-blend-mode:overlay;opacity:.35;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.003 .9' numOctaves='2' seed='3'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.4 -.2'/%3E%3C/filter%3E%3Crect width='400' height='400' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size:400px 400px}
+/* 2 漫反射：一大片柔和的亮面，随角度在金属上滑动 —— 这是"金属感"的主体 */
+.sheen{position:absolute;inset:0;pointer-events:none;mix-blend-mode:screen;opacity:.9;
+  background:linear-gradient(110deg,transparent 0%,rgba(255,255,255,.025) 30%,rgba(255,255,255,.085) 47%,rgba(255,255,255,.11) 50%,rgba(255,255,255,.085) 53%,rgba(255,255,255,.025) 70%,transparent 100%);
+  background-size:260% 100%;background-position:calc(50% + var(--lx)*-170%) 0}
+/* 3 镜面光带：窄、亮、边缘软，只在鼠标照到时明显 */
+.glare{position:absolute;left:-60%;top:-60%;width:220%;height:220%;pointer-events:none;mix-blend-mode:screen;opacity:.12;transition:opacity .6s;
+  background:linear-gradient(90deg,transparent 46%,rgba(255,255,255,.10) 48.8%,rgba(255,255,255,.26) 49.7%,rgba(255,255,255,.10) 50.6%,transparent 53%);
+  transform:rotate(22deg) translateX(calc(var(--lx)*-60%))}
+.card.lit .glare{opacity:.55}
+/* 4 边缘倒角：光从哪边来，哪条边亮 */
+.edge{position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  box-shadow:inset calc(var(--lx)*-3px) calc(var(--ly)*-3px) 0 -.5px rgba(255,255,255,.22),inset 0 0 0 .5px rgba(255,255,255,.08),
+    inset calc(var(--lx)*3px) calc(var(--ly)*3px) 1px -.5px rgba(0,0,0,.6)}
+/* 5 幻彩：珠光折射，只在光带附近出现 */
+.holo{position:absolute;inset:0;pointer-events:none;opacity:0}
+.tier-prism .holo{opacity:.45;mix-blend-mode:screen;transition:opacity .6s;
+  background:radial-gradient(circle at var(--mx) var(--my),rgba(255,255,255,.18),transparent 45%),
+    linear-gradient(115deg,#ff8fb800 0%,#ff8fb855 30%,#ffd98a60 40%,#8fffc860 50%,#8fc8ff60 60%,#c69bff55 70%,#c69bff00 100%);
+  background-size:100% 100%,300% 100%;background-repeat:no-repeat;background-position:0 0,clamp(0%,calc(50% + (var(--lx) + var(--ly)*.5)*-110%),100%) 0}
+.card.lit.tier-prism .holo{opacity:.7}
+/* 解锁时一道柔光扫过 */
+.sweep{position:absolute;inset:-20%;pointer-events:none;opacity:0;mix-blend-mode:screen;
+  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.22) 50%,transparent 58%);transform:translateX(-70%)}
+.card.swept .sweep{animation:sweep 1.3s cubic-bezier(.4,0,.2,1) forwards}
+@keyframes sweep{0%{opacity:0;transform:translateX(-70%)}20%{opacity:1}100%{opacity:0;transform:translateX(70%)}}
+/* ---- 四档：卡体金属 + 雕刻色。卡体都偏深，档位靠金属色区分，不靠花纹 ---- */
+.tier-bronze{--m1:#2a211c;--m2:#1a1512;--m3:#100d0b}
+.tier-silver{--m1:#2c2e33;--m2:#1b1c20;--m3:#0f1013}
+.tier-gold{--m1:#1d1a15;--m2:#121110;--m3:#0a0a09}
+.tier-prism{--m1:#1e1d24;--m2:#121117;--m3:#09090d}
+/* ---- 收集册空格 ---- */
+.slot{--w:120px;width:var(--w);aspect-ratio:5/7;border-radius:calc(var(--w)*.05);position:relative;
+  background:linear-gradient(180deg,#08080a,#0d0d10);box-shadow:inset 0 2px 6px rgba(0,0,0,.85),inset 0 -1px 0 rgba(255,255,255,.05),0 1px 0 rgba(255,255,255,.04);
+  display:grid;place-items:center;font:500 11px/1 ui-monospace,Consolas,monospace;letter-spacing:.14em;color:rgba(255,255,255,.2);text-shadow:0 -1px 0 rgba(0,0,0,.9)}
+[data-theme=light] .slot{background:linear-gradient(180deg,#e4e0d8,#ebe7df);box-shadow:inset 0 2px 5px rgba(0,0,0,.18),inset 0 -1px 0 rgba(255,255,255,.6);color:rgba(0,0,0,.32);text-shadow:0 1px 0 rgba(255,255,255,.6)}
+[data-theme=light] .face,[data-theme=light] .back{box-shadow:0 calc(var(--w)*.08) calc(var(--w)*.16) calc(var(--w)*-.08) rgba(40,30,20,.55),0 2px 4px rgba(0,0,0,.15)}
+@media (prefers-reduced-motion:reduce){
+  .card .inner,.flipper{transition:none!important}
+  .card.swept .sweep{animation:none}
+  .card.fading .face{animation:fadein .4s ease-out}
+}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+
+/* v4 古典雕刻图案：图片当遮罩，线条用档位金属色，光点随鼠标在线条上闪 */
+.engr{position:absolute;left:10%;top:23%;width:80%;height:47%;pointer-events:none;
+  -webkit-mask:var(--img) center/contain no-repeat;mask:var(--img) center/contain no-repeat}
+.engr i,.engr b{position:absolute;inset:0}
+.engr i{background:linear-gradient(160deg,var(--a) 0%,var(--b) 55%,var(--ink) 100%);opacity:.55}
+.engr b{background:radial-gradient(circle at var(--mx,50%) var(--my,30%),rgba(255,255,255,.95) 0,var(--a) 14%,transparent 42%);
+  mix-blend-mode:screen;opacity:.35;transition:opacity .3s}
+.card.lit .engr b{opacity:.9}
+.tier-prism .engr i{background:linear-gradient(115deg,#9fd6ff,#d9b8ff 30%,#ffd6a8 60%,#a8ffd9);opacity:.45}
+
+/* 卡片厚度：约为宽度的 0.6%，侧边是带档位色的拉丝金属 */
+.card{--th:calc(var(--w)*.003)}
+.face{transform:translateZ(var(--th))}
+.back{transform:rotateY(180deg) translateZ(var(--th))}
+.sl{position:absolute;inset:0;border-radius:calc(var(--w)*.05);transform:translateZ(calc(var(--th)*var(--k)*.98));
+  background:linear-gradient(90deg,var(--b),var(--a) 50%,var(--b));filter:brightness(.9)}
+
+/* v5 幻彩：彩色透光彩窗 + 镭射箔 + 彩虹描边 + 视差 */
+.tier-prism{--m1:#0d0c12;--m2:#08080c;--m3:#040406}
+.tier-prism .brush{display:none}
+.glass{position:absolute;left:5%;top:17%;width:90%;height:56%;pointer-events:none;
+  transform:translate(calc(var(--lx)*-14px),calc(var(--ly)*-14px));transition:transform .2s ease-out}
+.glass i,.glass s,.glass b{position:absolute;inset:0}
+/* 身后的光芒，慢慢转 */
+.glass i{inset:-25%;background:repeating-conic-gradient(from 0deg,rgba(255,225,170,.16) 0 2.5deg,transparent 2.5deg 10deg);
+  -webkit-mask:radial-gradient(closest-side,#000 15%,transparent 80%);mask:radial-gradient(closest-side,#000 15%,transparent 80%);
+  mix-blend-mode:screen;animation:rays 80s linear infinite}
+@keyframes rays{to{transform:rotate(360deg)}}
+/* 彩窗本体：screen 让黑底消失，只留透光的玻璃 */
+.glass s{background:var(--img) center/contain no-repeat;mix-blend-mode:screen;filter:saturate(1.1) brightness(.8)}
+/* 透光：鼠标处像阳光穿过玻璃，颜色溢出发光 */
+.glass b{background:var(--img) center/contain no-repeat;mix-blend-mode:screen;filter:brightness(1.5) saturate(1.5) blur(10px);opacity:.35;
+  -webkit-mask:radial-gradient(circle at var(--mx) var(--my),#000 0,transparent 45%);mask:radial-gradient(circle at var(--mx) var(--my),#000 0,transparent 45%);transition:opacity .4s}
+.card.lit .glass b{opacity:.95}
+/* 镭射箔：细密的彩虹衍射带，随倾斜流动 */
+.tier-prism .holo{opacity:.5;mix-blend-mode:color-dodge;
+  background:repeating-linear-gradient(115deg,#ff8aa8 0,#ffd27a 2.5%,#9bffb0 5%,#7ad8ff 7.5%,#c79bff 10%,#ff8aa8 12.5%);
+  background-size:400% 400%;background-repeat:repeat;
+  background-position:calc(50% + var(--lx)*180%) calc(50% + var(--ly)*120%);
+  -webkit-mask:linear-gradient(115deg,transparent 20%,#000 45%,#000 55%,transparent 80%) calc(50% + var(--lx)*-160%) 0/300% 100% no-repeat;
+          mask:linear-gradient(115deg,transparent 20%,#000 45%,#000 55%,transparent 80%) calc(50% + var(--lx)*-160%) 0/300% 100% no-repeat;
+  filter:saturate(1.2)}
+.card.lit.tier-prism .holo{opacity:.42}
+/* 彩虹描边 */
+.tier-prism .edge{padding:1.5px;background:conic-gradient(from calc(var(--lx)*360deg),#ff8aa8,#ffd27a,#9bffb0,#7ad8ff,#c79bff,#ff8aa8);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.75}
+.tier-prism .nm{fill:#f3e6ff}
+@media (prefers-reduced-motion:reduce){.glass i{animation:none}}
+/* v5.1 镭射箔改细、改淡；彩窗方框边缘淡出 */
+.tier-prism .holo{background-size:18% 18%;opacity:.22;mix-blend-mode:color-dodge}
+.card.lit.tier-prism .holo{opacity:.3}
+.glass s,.glass b{-webkit-mask-image:radial-gradient(closest-side,#000 88%,transparent 100%);mask-image:radial-gradient(closest-side,#000 88%,transparent 100%)}
+.card.lit .glass b{-webkit-mask-image:radial-gradient(circle at var(--mx) var(--my),#000 0,transparent 45%);mask-image:radial-gradient(circle at var(--mx) var(--my),#000 0,transparent 45%)}
+.tier-prism .holo{opacity:0;background-size:35% 35%}
+.card.lit.tier-prism .holo{opacity:.28}
+/* v6 幻彩：去条纹；正面大图 + 稀有度；背面证书 */
+.tier-prism .holo{display:none}
+.tier-prism .glass{left:2%;top:6%;width:96%;height:80%}
+.pr-mark{font:600 15px/1 Georgia,serif;letter-spacing:2px;fill:url(#none);fill:#f4e7c8;opacity:.9}
+.pr-no{font:500 12px/1 ui-monospace,monospace;letter-spacing:3px;fill:#cdbfe6;opacity:.7}
+.pr-nm{font:600 44px/1 "Songti SC","STSong",serif;letter-spacing:10px;fill:#f6ecd4}
+.pr-en{font:500 12px/1 Georgia,serif;letter-spacing:6px;fill:#cdbfe6;opacity:.75}
+.pr-how{font:400 15px/1 sans-serif;fill:#e8e0f2;opacity:.8}
+.pr-lab{font:400 13px/1 sans-serif;letter-spacing:2px;fill:#cdbfe6;opacity:.7}
+.pr-song{font:500 20px/1 "Songti SC",serif;letter-spacing:3px;fill:#f6ecd4}
+.pr-player{font:600 30px/1 Georgia,"Songti SC",serif;letter-spacing:4px;fill:#f4d58a}
+.pr-rule{stroke:#f4e7c8;stroke-opacity:.3}
+.pr-note{fill:#f4d58a;opacity:.85}
+/* 背面也带彩窗的光：底部淡淡的彩色晕 */
+.tier-prism .back{background:radial-gradient(120% 60% at 50% 110%,rgba(120,80,200,.35),transparent 60%),radial-gradient(80% 40% at 50% -10%,rgba(244,200,120,.18),transparent 60%),linear-gradient(#0d0c12,#050507)}

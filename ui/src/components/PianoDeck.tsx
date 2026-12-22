@@ -1,5 +1,11 @@
 import React, { useEffect } from 'react';
-import { BLACK_KEYS, FLOW_KEYS, WHITE_KEYS, keyLabelForPitch } from '../constants/keyboard';
+import {
+  BLACK_KEYS,
+  WHITE_KEYS,
+  flowKeyDefs,
+  keyLabelForPitch,
+  type FlowKeyCount,
+} from '../constants/keyboard';
 import { STRINGS, type Locale } from '../i18n';
 import type { LayoutMode } from '../types/music';
 
@@ -8,6 +14,8 @@ interface PianoDeckProps {
   layout: LayoutMode;
   ergoOverlap: boolean;
   flowKeyLabels: string[];
+  flowKeyCount: FlowKeyCount;
+  onFlowKeyCountChange: (count: FlowKeyCount) => void;
   usedBlackPitches: Set<number>;
   keyElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
   flowElementsRef: React.MutableRefObject<Map<number, HTMLDivElement>>;
@@ -17,6 +25,8 @@ interface PianoDeckProps {
   onPressFlowLane: (lane: number) => void;
   onReleaseFlowLane: (lane: number) => void;
   isFlowLanePressed: (lane: number) => boolean;
+  /** 随心弹: every black key is live in 36-key layout (no song decides which ones are used). */
+  freestyle?: boolean;
 }
 
 export const PianoDeck: React.FC<PianoDeckProps> = ({
@@ -24,6 +34,8 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   layout,
   ergoOverlap,
   flowKeyLabels,
+  flowKeyCount,
+  onFlowKeyCountChange,
   usedBlackPitches,
   keyElementsRef,
   flowElementsRef,
@@ -33,6 +45,7 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   onPressFlowLane,
   onReleaseFlowLane,
   isFlowLanePressed,
+  freestyle = false,
 }) => {
   const t = STRINGS[locale];
 
@@ -56,60 +69,62 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
   };
 
   if (layout === 'flow') {
-    const leftKeys = FLOW_KEYS.slice(0, 4);
-    const rightKeys = FLOW_KEYS.slice(4, 8);
+    const defs = flowKeyDefs(flowKeyCount);
+    const half = flowKeyCount / 2;
+    // Two groups only to mirror the gap on the real keyboard; no hand labels or hand colours.
+    const renderGroup = (side: 'left' | 'right') => (
+      <div className="flow-group">
+        {defs
+          .filter((fk) => (side === 'left' ? fk.lane < half : fk.lane >= half))
+          .map((fk) => (
+            <div
+              key={fk.lane}
+              ref={registerFlow(fk.lane)}
+              className="wkey flow-key zone-mid"
+              data-lane={fk.lane}
+              onMouseDown={() => onPressFlowLane(fk.lane)}
+              onMouseUp={() => onReleaseFlowLane(fk.lane)}
+              onMouseLeave={() => {
+                if (isFlowLanePressed(fk.lane)) onReleaseFlowLane(fk.lane);
+              }}
+            >
+              <div className="zone-dot-key" />
+              <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
+            </div>
+          ))}
+      </div>
+    );
     return (
-      <div className="piano-deck">
+      <div className={`piano-deck flow-count-${flowKeyCount}`}>
+        <div className="flow-count-switch" role="group" aria-label={t.flowCountSwitchTitle}>
+          {([6, 8] as const).map((count) => (
+            <button
+              key={count}
+              type="button"
+              className={`flow-count-btn${flowKeyCount === count ? ' active' : ''}`}
+              aria-pressed={flowKeyCount === count}
+              title={count === 6 ? t.flowCount6Title : t.flowCount8Title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (count !== flowKeyCount) onFlowKeyCountChange(count);
+              }}
+            >
+              {count === 6 ? t.flowCount6Short : t.flowCount8Short}
+            </button>
+          ))}
+        </div>
         <div className="felt-strip flow-felt" />
         <div className="flow-deck">
-          <div className="flow-hand">
-            {leftKeys.map((fk) => (
-              <div
-                key={fk.lane}
-                ref={registerFlow(fk.lane)}
-                className="wkey flow-key zone-low"
-                data-lane={fk.lane}
-                onMouseDown={() => onPressFlowLane(fk.lane)}
-                onMouseUp={() => onReleaseFlowLane(fk.lane)}
-                onMouseLeave={() => {
-                  if (isFlowLanePressed(fk.lane)) onReleaseFlowLane(fk.lane);
-                }}
-              >
-                <div className="zone-dot-key" />
-                <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
-                <div className="flow-hand-tag">{t.leftHand}</div>
-              </div>
-            ))}
-          </div>
-
+          {renderGroup('left')}
           <div className="flow-split-gap" />
-
-          <div className="flow-hand">
-            {rightKeys.map((fk) => (
-              <div
-                key={fk.lane}
-                ref={registerFlow(fk.lane)}
-                className="wkey flow-key zone-mid"
-                data-lane={fk.lane}
-                onMouseDown={() => onPressFlowLane(fk.lane)}
-                onMouseUp={() => onReleaseFlowLane(fk.lane)}
-                onMouseLeave={() => {
-                  if (isFlowLanePressed(fk.lane)) onReleaseFlowLane(fk.lane);
-                }}
-              >
-                <div className="zone-dot-key" />
-                <div className="flow-cap">{flowKeyLabels[fk.lane] ?? fk.label}</div>
-                <div className="flow-hand-tag">{t.rightHand}</div>
-              </div>
-            ))}
-          </div>
+          {renderGroup('right')}
         </div>
       </div>
     );
   }
 
   return (
-    <div className={`piano-deck${layout === 'cluster' ? ' cluster' : ''}`}>
+    <div className={`piano-deck${layout === 'cluster' ? ' cluster' : ''}${freestyle ? ' freestyle' : ''}`}>
       <div className="felt-strip" />
       <div className="keyboard">
         {WHITE_KEYS.map((wk) => (
@@ -135,7 +150,8 @@ export const PianoDeck: React.FC<PianoDeckProps> = ({
 
         {BLACK_KEYS.map((bk) => {
           const dimmed =
-            layout === '21' || (layout !== 'cluster' && !usedBlackPitches.has(bk.pitch));
+            layout === '21' ||
+            (!freestyle && layout !== 'cluster' && !usedBlackPitches.has(bk.pitch));
           const leftPct = ((bk.whiteIndex + 0.67) / WHITE_KEYS.length) * 100;
           const widthPct = (0.62 / WHITE_KEYS.length) * 100;
 

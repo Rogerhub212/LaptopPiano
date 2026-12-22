@@ -1,4 +1,6 @@
+import { getActiveFlowKeyCount } from '../constants/keyboard.ts';
 import type { PianoTierId } from '../types/music';
+import type { Milestone, Suggestion } from '../types/records';
 
 export type Locale = 'zh' | 'en';
 
@@ -25,6 +27,125 @@ export function saveLocale(locale: Locale): void {
   } catch {
     // Ignore storage access errors
   }
+}
+
+/** Result page (v0.4.0, docs/copy-v0.4.0.md). Part numbers are 1-based for display. */
+export interface ResultStrings {
+  playAgain: string;
+  practicePart: (n: number) => string;
+  fullTempoAgain: string;
+  details: string;
+  hide: string;
+  close: string;
+  slowBadge: string;
+  partsLit: (lit: number, total: number) => string;
+  partTag: (n: number) => string;
+  partLabel: (n: number, lit: boolean) => string;
+  bestUp: (a: number, b: number) => string;
+  best: (b: number) => string;
+  partBestUp: (a: number, b: number) => string;
+  partBest: (b: number) => string;
+  starsAria: (n: number) => string;
+  milestone: (m: Milestone) => string;
+  /** Rotated by play_count % 3 when there is no milestone. */
+  fallback: [string, string, string];
+  /** Segment run ended; variant rotates by attempts % 2. */
+  partLitLine: (n: number, variant: number) => string;
+  partNotLitLine: (n: number, variant: number) => string;
+  starsLabel: string;
+  bestLabel: string;
+  longestRunLabel: string;
+  timelineHint: string;
+  timelineCell: (time: string) => string;
+  tones: { stable: string; improved: string; unsteady: string };
+  suggestion: (s: Suggestion, variant: number) => string;
+}
+
+/** 随心弹 (Freestyle), drawer, recording and 我的作品 (PLAN-next §8.1). */
+export interface FreestyleStrings {
+  appPractice: string;
+  appFreestyle: string;
+  appSwitchTitle: string;
+  traceHint: string;
+  traceHintKeys: (layout: '21' | '36') => string;
+  record: string;
+  recordTitle: string;
+  stop: string;
+  stopTitle: string;
+  countIn: (beat: number) => string;
+  recordingAria: (clock: string) => string;
+  settings: string;
+  works: string;
+  close: string;
+  savedAs: (title: string) => string;
+  rename: string;
+  practiceIt: string;
+  noTake: string;
+  saveFailed: (msg: string) => string;
+  autoStopped: string;
+  common: string;
+  advanced: string;
+  tone: string;
+  reverb: string;
+  transpose: string;
+  semitones: (n: number) => string;
+  metronome: string;
+  bpm: string;
+  keyLayout: string;
+  layout21: string;
+  layout36: string;
+  split: string;
+  splitDesc: string;
+  leftVoice: string;
+  programs: Record<number, string>;
+  splitPoint: string;
+  octave: string;
+  touch: string;
+  touchOptions: { soft: string; balanced: string; bright: string; breath: string };
+  touchBreathDesc: string;
+  pedal: string;
+  pedalHold: string;
+  pedalToggle: string;
+  countInLabel: string;
+  countInOff: string;
+  countInBar: string;
+  webPianoOnly: string;
+  worksHeading: string;
+  worksEmpty: string;
+  replay: string;
+  exportMidi: string;
+  delete: string;
+  confirmDelete: string;
+  save: string;
+  cancel: string;
+  renameInvalid: string;
+  renamed: (title: string) => string;
+  renameFailed: (msg: string) => string;
+  exported: (where: string) => string;
+  exportFailed: (msg: string) => string;
+  workSub: (bpm: number) => string;
+}
+
+export interface CardStrings {
+  albumTitle: string;
+  albumOpen: string;
+  albumHint: string;
+  progressAria: (got: number, total: number) => string;
+  tiers: { bronze: string; silver: string; gold: string; prism: string };
+  slotAria: (no: number, how: string) => string;
+  cardAria: (no: number, name: string) => string;
+  viewHint: string;
+  viewHintReduced: string;
+  close: string;
+  newCards: (n: number) => string;
+  backfilled: (n: number) => string;
+  gotCard: (names: string) => string;
+  recordsUnavailable: string;
+  loadFailed: string;
+  player: string;
+  noSong: string;
+  /** Fixed lines printed on the design's card backs, keyed by their zh text. */
+  backText: Record<string, string>;
 }
 
 export interface Strings {
@@ -105,6 +226,12 @@ export interface Strings {
   showAccompBarsTitle: string;
   showAccompBarsDesc: string;
   customKeys: string;
+  /** 6 / 8 key switch on the Flow deck. */
+  flowCountSwitchTitle: string;
+  flowCount6Short: string;
+  flowCount8Short: string;
+  flowCount6Title: string;
+  flowCount8Title: string;
   pressAnyKey: string;
   resetKeys: string;
   melodyTrack: string;
@@ -129,8 +256,7 @@ export interface Strings {
   emptyDropHint: string;
   deleteSongTitle: string;
   guideFlowHead: string;
-  guideFlowLeft: string;
-  guideFlowRight: string;
+  guideFlowKeys: string;
   guideFlowHintLine1Prefix: string;
   guideFlowHintLine1Suffix: string;
   guideFlowHintLine2: string;
@@ -183,8 +309,6 @@ export interface Strings {
   toastTierCancelFailed: (msg: string) => string;
 
   // PianoDeck
-  leftHand: string;
-  rightHand: string;
 
   // PedalFooter
   pedalDefault: string;
@@ -205,8 +329,6 @@ export interface Strings {
   loadingLibrary: string;
   comboUnit: string;
   bpmUnit: string;
-  judgeTry: (keyLabel: string) => string;
-  judgePress: (keyLabel: string) => string;
   judgeHoldShort: string;
   judgeHoldPerfect: string;
   holdTag: string;
@@ -229,7 +351,15 @@ export interface Strings {
   toastAudioDesktopOnly: string;
   toastFilePickerFailed: (msg: string) => string;
   toastAudioPickerFailed: (msg: string) => string;
+  toastRecordsSaveFailed: string;
+  toastRecordsReset: string;
+  result: ResultStrings;
+  freestyle: FreestyleStrings;
+  cards: CardStrings;
 }
+
+/** Flow wording follows the 6 / 8 key setting; read at render time through getters below. */
+const six = (): boolean => getActiveFlowKeyCount() === 6;
 
 export const STRINGS: Record<Locale, Strings> = {
   zh: {
@@ -239,9 +369,13 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: '跟随节奏',
       demo: '原曲试听',
     },
-    layoutCycleTitle: '点击切换：顺手律动 8 键 (ASDF·JKL;) / 21 键入门 / 36 键原声 / 和弦簇',
+    get layoutCycleTitle() {
+      return `点击切换：${six() ? '顺手 6 键 (ASD·JKL)' : '顺手 8 键 (ASDF·JKL;)'} / 21 键入门 / 36 键原声 / 和弦簇`;
+    },
     layouts: {
-      flow: '顺手 8 键',
+      get flow() {
+        return six() ? '顺手 6 键' : '顺手 8 键';
+      },
       '21': '21 键入门',
       '36': '36 键原声',
       cluster: '和弦簇',
@@ -277,13 +411,17 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: '键位布局',
     layoutLong: {
-      flow: '8 键演奏',
+      get flow() {
+        return six() ? '顺手 6 键' : '顺手 8 键（含小指）';
+      },
       '21': '21 键白键',
       '36': '36 键全音',
       cluster: '和弦簇',
     },
     layoutOptions: {
-      flow: '8 键演奏（单排顺手）',
+      get flow() {
+        return six() ? '顺手 6 键（A S D · J K L）' : '顺手 8 键（含小指，A S D F · J K L ;）';
+      },
       '21': '21 键白键（Q–U / A–J / Z–M）',
       '36': '36 键全音（含黑键）',
       cluster: '和弦簇（和弦挤在一小片键上）',
@@ -308,6 +446,11 @@ export const STRINGS: Record<Locale, Strings> = {
     showAccompBarsTitle: '显示伴奏音条',
     showAccompBarsDesc: '在瀑布流中展示伴奏音符',
     customKeys: '自定义键位',
+    flowCountSwitchTitle: '顺手键数',
+    flowCount6Short: '6 键',
+    flowCount8Short: '8 键',
+    flowCount6Title: '顺手 6 键：A S D | J K L',
+    flowCount8Title: '顺手 8 键（含小指）：A S D F | J K L ;',
     pressAnyKey: '请按任意键…',
     resetKeys: '恢复默认',
     melodyTrack: '主旋律音轨',
@@ -331,12 +474,15 @@ export const STRINGS: Record<Locale, Strings> = {
     importedHeading: 'Imported · 我的曲库',
     emptyDropHint: '拖入 MIDI 或音频文件至窗口即可快速导入并自动编配键位',
     deleteSongTitle: '删除曲目',
-    guideFlowHead: '顺手 8 键说明',
-    guideFlowLeft: '左手：',
-    guideFlowRight: '右手：',
+    get guideFlowHead() {
+      return six() ? '顺手 6 键说明' : '顺手 8 键说明';
+    },
+    guideFlowKeys: '键位：',
     guideFlowHintLine1Prefix: '按住 ',
     guideFlowHintLine1Suffix: ' 踩延音踏板',
-    guideFlowHintLine2: '8 键轻松律动，100% 还原原曲音高',
+    get guideFlowHintLine2() {
+      return six() ? '6 键更轻松，100% 还原原曲音高' : '8 键含小指，100% 还原原曲音高';
+    },
     guidePianoHead: '顺手键位说明',
     guideHighPrefix: '高音：',
     guideHighAltPrefix: '（1\u0307 2\u0307 亦可按 ',
@@ -386,8 +532,6 @@ export const STRINGS: Record<Locale, Strings> = {
     toastTierDownloadFailed: (msg) => `没能开始下载：${msg}`,
     toastTierCancelFailed: (msg) => `没能停止下载：${msg}`,
 
-    leftHand: '左手',
-    rightHand: '右手',
 
     pedalDefault: 'SPACE 延音踏板（按住踩下）',
     pedalAutoActive: '自动延音踏板 · 延音中',
@@ -397,7 +541,9 @@ export const STRINGS: Record<Locale, Strings> = {
     pedalSustaining: '延音中 · 小节末轻抬换踏板',
     footerLeftHint: '左缘金色条 = 踩住空格延音 · 断口 = 轻抬换踏板',
     footerLayout: {
-      flow: '顺手律动 8 键 (ASDF · JKL;)',
+      get flow() {
+        return six() ? '顺手 6 键 (ASD · JKL)' : '顺手 8 键 · 含小指 (ASDF · JKL;)';
+      },
       '21': '21 键入门模式',
       '36': '36 键原声模式',
       cluster: '和弦簇模式',
@@ -406,8 +552,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: '正在加载曲库...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `应按 ${keyLabel}`,
-    judgePress: (keyLabel) => `请按 ${keyLabel}`,
     judgeHoldShort: '松早了 · 需长按',
     judgeHoldPerfect: '长按完美',
     holdTag: '长按',
@@ -430,6 +574,162 @@ export const STRINGS: Record<Locale, Strings> = {
     toastAudioDesktopOnly: '音频 AI 扒谱需要在桌面客户端（Tauri）中运行',
     toastFilePickerFailed: (msg) => `打开文件选择器失败：${msg}`,
     toastAudioPickerFailed: (msg) => `打开音频选择器失败：${msg}`,
+    toastRecordsSaveFailed: '这次记录暂时没存上，不影响继续练，下次弹完会再试。',
+    toastRecordsReset: '旧的练习记录文件读不出来了，已自动帮你备份好，现在从新文件继续记。',
+    result: {
+      playAgain: '再弹一次',
+      practicePart: (n) => `只练第 ${n} 段`,
+      fullTempoAgain: '原速再弹',
+      details: '看细节',
+      hide: '收起',
+      close: '关闭',
+      slowBadge: '慢速通过',
+      partsLit: (lit, total) => `${total} 段亮了 ${lit} 段`,
+      partTag: (n) => `第 ${n} 段`,
+      partLabel: (n, lit) => `第 ${n} 段${lit ? '，已点亮' : ''}，点一下单练`,
+      bestUp: (a, b) => `最高 ${a} → ${b}`,
+      best: (b) => `最高 ${b}`,
+      partBestUp: (a, b) => `本段最高 ${a} → ${b}`,
+      partBest: (b) => `本段最高 ${b}`,
+      starsAria: (n) => `${n} 颗星`,
+      milestone: (m) => {
+        switch (m.kind) {
+          case 'first_three_stars':
+            return '第一次拿到三星，这首弹得很稳了。';
+          case 'all_segments_lit':
+            return '整首每一段都点亮了。';
+          case 'first_star':
+            return '这首拿到第一颗星了。';
+          case 'segment_first_lit':
+            return `第 ${m.segment + 1} 段第一次点亮了。`;
+          case 'best_score_up':
+            return `新高了，${m.from} → ${m.to}。`;
+          case 'combo_100':
+            return '第一次顺顺当当连上 100 个音。';
+          case 'first_play':
+            return '第一次把这首完整弹下来了。';
+        }
+      },
+      fallback: [
+        '又完整走了一遍，手感会慢慢熟起来的。',
+        '安静弹完一遍，本身就是练习。',
+        '这一遍落下来了，歇会儿或者再来都行。',
+      ],
+      partLitLine: (n, v) =>
+        v % 2 === 0 ? `第 ${n} 段亮了，这段已经顺手了。` : '这段点亮了，可以接回整首试试。',
+      partNotLitLine: (n, v) =>
+        v % 2 === 0 ? `第 ${n} 段再顺两遍，会越来越稳。` : '指法在慢慢熟，不急，放慢一点也能练。',
+      starsLabel: '星级',
+      bestLabel: '最高分',
+      longestRunLabel: '最长连击',
+      timelineHint: '点任意位置从那里开始练',
+      timelineCell: (time) => `从 ${time} 开始练`,
+      tones: { stable: '弹得稳', improved: '这次进步', unsteady: '还没稳' },
+      suggestion: (sg, v) => {
+        switch (sg.kind) {
+          case 'slow_down':
+            return v % 2 === 0
+              ? `把速度调到 ${sg.speed_pct}%，单独顺顺第 ${sg.segment + 1} 段。`
+              : `第 ${sg.segment + 1} 段有点赶，${sg.speed_pct}% 速度慢练两遍会轻松些。`;
+          case 'practice_segment':
+            return v % 2 === 0
+              ? `可以先单独练练第 ${sg.segment + 1} 段。`
+              : `第 ${sg.segment + 1} 段再拆出来过两遍，整首会顺很多。`;
+          case 'try_full_speed':
+            return v % 2 === 0 ? '每一段都亮了，可以试试原速弹一遍。' : '慢速已经很稳了，原速应该能接住。';
+          case 'keep_going':
+            return v % 2 === 0
+              ? '整体已经很稳了，按自己的节奏弹就好。'
+              : '这首已经很熟了，想多弹几遍或换一首都好。';
+        }
+      },
+    },
+    freestyle: {
+      appPractice: '练习',
+      appFreestyle: '随心弹',
+      appSwitchTitle: '练习跟谱，或者随心弹',
+      traceHint: '随便弹，这里会留下音迹',
+      traceHintKeys: (layout) =>
+        layout === '36'
+          ? 'Z–M 低音 · A–J 中音 · Q–U 高音 · Shift 升半音 · Space 踏板'
+          : 'Z–M 低音 · A–J 中音 · Q–U 高音 · Space 踏板',
+      record: '录音',
+      recordTitle: '开始录音（停止后自动存进「我的作品」）',
+      stop: '停止',
+      stopTitle: '停止并保存',
+      countIn: (beat) => `预备 ${beat}`,
+      recordingAria: (clock) => `录音中 ${clock}`,
+      settings: '设置',
+      works: '我的作品',
+      close: '收起',
+      savedAs: (title) => `已存为 ${title}`,
+      rename: '改名',
+      practiceIt: '拿来练',
+      noTake: '没有录到音',
+      saveFailed: (msg) => `作品没存上：${msg}`,
+      autoStopped: '已录满 30 分钟，自动停止',
+      common: '常用',
+      advanced: '进阶',
+      tone: '音色',
+      reverb: '混响',
+      transpose: '移调',
+      semitones: (n) => (n === 0 ? '原调' : `${n > 0 ? '+' : ''}${n} 半音`),
+      metronome: '节拍器',
+      bpm: '速度',
+      keyLayout: '键位',
+      layout21: '21 键',
+      layout36: '36 键',
+      split: '左右手不同音色',
+      splitDesc: '切分点以下用左手音色',
+      leftVoice: '左手音色',
+      programs: { 4: '电钢', 48: '弦乐', 32: '原声贝斯', 19: '风琴' },
+      splitPoint: '切分点',
+      octave: '八度',
+      touch: '力度风格',
+      touchOptions: { soft: '柔和', balanced: '均衡', bright: '明亮', breath: '自动呼吸' },
+      touchBreathDesc: '同时按的键越多越轻，高音和快速连奏略轻',
+      pedal: '踏板（Space）',
+      pedalHold: '按住',
+      pedalToggle: '切换',
+      countInLabel: '录音前倒数',
+      countInOff: '关',
+      countInBar: '1 小节',
+      webPianoOnly: '网页预览只有钢琴声',
+      worksHeading: '我的作品',
+      worksEmpty: '还没有作品。点 ● 录一段，停下就自动存在这里。',
+      replay: '回放',
+      exportMidi: '导出 MIDI',
+      delete: '删除',
+      confirmDelete: '再点一次删除',
+      save: '保存',
+      cancel: '取消',
+      renameInvalid: '名字要 1–40 个字',
+      renamed: (title) => `已改名为 ${title}`,
+      renameFailed: (msg) => `改名失败：${msg}`,
+      exported: (where) => `已导出：${where}`,
+      exportFailed: (msg) => `导出失败：${msg}`,
+      workSub: (bpm) => `${Math.round(bpm)} BPM · 作品`,
+    },
+    cards: {
+      albumTitle: '收集册',
+      albumOpen: '收集册',
+      albumHint: '按编号排。点一张已得的卡放大看。',
+      progressAria: (got, total) => `已得 ${got} / ${total} 张`,
+      tiers: { bronze: '铜', silver: '银', gold: '金', prism: '幻彩' },
+      slotAria: (no, how) => `第 ${no} 张，未得：${how}`,
+      cardAria: (no, name) => `第 ${no} 张：${name}`,
+      viewHint: '拖动转卡 · 单击翻面 · Esc 关闭',
+      viewHintReduced: 'Esc 关闭',
+      close: '关闭',
+      newCards: (n) => (n > 1 ? `这一局得到 ${n} 张成就卡` : '这一局得到一张成就卡'),
+      backfilled: (n) => `补发了 ${n} 张成就卡`,
+      gotCard: (names) => `得到成就卡：${names}`,
+      recordsUnavailable: '练习记录读不了，这次成就卡先不记，弹琴和作品不受影响。',
+      loadFailed: '卡面没加载出来，稍后再打开试试。',
+      player: '演奏者',
+      noSong: '—',
+      backText: {},
+    },
   },
 
   en: {
@@ -439,9 +739,13 @@ export const STRINGS: Record<Locale, Strings> = {
       follow: 'Follow',
       demo: 'Preview',
     },
-    layoutCycleTitle: 'Cycle layout: Flow 8-Key (ASDF·JKL;) / 21-Key / 36-Key / Chord Cluster',
+    get layoutCycleTitle() {
+      return `Cycle layout: ${six() ? 'Flow 6-Key (ASD·JKL)' : 'Flow 8-Key (ASDF·JKL;)'} / 21-Key / 36-Key / Chord Cluster`;
+    },
     layouts: {
-      flow: 'Flow 8-Key',
+      get flow() {
+        return six() ? 'Flow 6-Key' : 'Flow 8-Key';
+      },
       '21': '21-Key',
       '36': '36-Key',
       cluster: 'Chord Cluster',
@@ -477,13 +781,17 @@ export const STRINGS: Record<Locale, Strings> = {
     },
     keyboardLayout: 'Keyboard Layout',
     layoutLong: {
-      flow: '8-Key Flow',
+      get flow() {
+        return six() ? 'Flow 6-Key' : 'Flow 8-Key (with pinkies)';
+      },
       '21': '21-Key',
       '36': '36-Key',
       cluster: 'Chord Cluster',
     },
     layoutOptions: {
-      flow: '8-Key Flow (Home Row)',
+      get flow() {
+        return six() ? 'Flow 6-Key (A S D · J K L)' : 'Flow 8-Key, with pinkies (A S D F · J K L ;)';
+      },
       '21': '21-Key White Keys',
       '36': '36-Key Chromatic',
       cluster: 'Chord Cluster (chords in one spot)',
@@ -508,6 +816,11 @@ export const STRINGS: Record<Locale, Strings> = {
     showAccompBarsTitle: 'Show Accompaniment',
     showAccompBarsDesc: 'Display backing notes in waterfall',
     customKeys: 'Key Bindings',
+    flowCountSwitchTitle: 'Flow keys',
+    flowCount6Short: '6 keys',
+    flowCount8Short: '8 keys',
+    flowCount6Title: 'Flow 6-Key: A S D | J K L',
+    flowCount8Title: 'Flow 8-Key, with pinkies: A S D F | J K L ;',
     pressAnyKey: 'Press a key…',
     resetKeys: 'Reset',
     melodyTrack: 'Melody Track',
@@ -531,12 +844,17 @@ export const STRINGS: Record<Locale, Strings> = {
     importedHeading: 'My Library',
     emptyDropHint: 'Drop MIDI or audio files here to import and auto-arrange',
     deleteSongTitle: 'Delete song',
-    guideFlowHead: 'Flow 8-Key Guide',
-    guideFlowLeft: 'Left: ',
-    guideFlowRight: 'Right: ',
+    get guideFlowHead() {
+      return six() ? 'Flow 6-Key Guide' : 'Flow 8-Key Guide';
+    },
+    guideFlowKeys: 'Keys: ',
     guideFlowHintLine1Prefix: 'Hold ',
     guideFlowHintLine1Suffix: ' for sustain pedal',
-    guideFlowHintLine2: 'Effortless 8-key flow with 100% original pitch',
+    get guideFlowHintLine2() {
+      return six()
+        ? '6 easy keys, 100% original pitch'
+        : '8 keys with pinkies, 100% original pitch';
+    },
     guidePianoHead: 'Keyboard Guide',
     guideHighPrefix: 'High: ',
     guideHighAltPrefix: ' (C5/D5 also on ',
@@ -587,8 +905,6 @@ export const STRINGS: Record<Locale, Strings> = {
     toastTierDownloadFailed: (msg) => `Could not start the download: ${msg}`,
     toastTierCancelFailed: (msg) => `Could not stop the download: ${msg}`,
 
-    leftHand: 'Left',
-    rightHand: 'Right',
 
     pedalDefault: 'Hold SPACE for Sustain Pedal',
     pedalAutoActive: 'Auto Sustain · Active',
@@ -598,7 +914,9 @@ export const STRINGS: Record<Locale, Strings> = {
     pedalSustaining: 'Sustaining · Lift at Bar End',
     footerLeftHint: 'Left gold ribbon = Hold Space · Gap = Lift to re-pedal',
     footerLayout: {
-      flow: 'Flow 8-Key (ASDF · JKL;)',
+      get flow() {
+        return six() ? 'Flow 6-Key (ASD · JKL)' : 'Flow 8-Key · with pinkies (ASDF · JKL;)';
+      },
       '21': '21-Key Mode',
       '36': '36-Key Chromatic',
       cluster: 'Chord Cluster',
@@ -607,8 +925,6 @@ export const STRINGS: Record<Locale, Strings> = {
     loadingLibrary: 'Loading library...',
     comboUnit: 'Combo',
     bpmUnit: 'BPM',
-    judgeTry: (keyLabel) => `Try ${keyLabel}`,
-    judgePress: (keyLabel) => `Press ${keyLabel}`,
     judgeHoldShort: 'HELD TOO SHORT',
     judgeHoldPerfect: 'HOLD PERFECT',
     holdTag: 'HOLD',
@@ -631,6 +947,172 @@ export const STRINGS: Record<Locale, Strings> = {
     toastAudioDesktopOnly: 'AI audio transcription requires the desktop app (Tauri)',
     toastFilePickerFailed: (msg) => `Failed to open file picker: ${msg}`,
     toastAudioPickerFailed: (msg) => `Failed to open audio picker: ${msg}`,
+    toastRecordsSaveFailed: "Couldn't save this run just now. You can keep playing—we'll try saving next time.",
+    toastRecordsReset: "Your old practice log couldn't be read, so we backed it up and started a fresh one.",
+    result: {
+      playAgain: 'Play again',
+      practicePart: (n) => `Practice part ${n}`,
+      fullTempoAgain: 'Try full tempo',
+      details: 'Details',
+      hide: 'Hide',
+      close: 'Close',
+      slowBadge: 'Slow tempo',
+      partsLit: (lit, total) => `${lit} of ${total} ${total === 1 ? 'part' : 'parts'} lit`,
+      partTag: (n) => `Part ${n}`,
+      partLabel: (n, lit) => `Part ${n}${lit ? ', lit' : ''}. Click to practice`,
+      bestUp: (a, b) => `Best ${a} → ${b}`,
+      best: (b) => `Best ${b}`,
+      partBestUp: (a, b) => `Part best ${a} → ${b}`,
+      partBest: (b) => `Part best ${b}`,
+      starsAria: (n) => (n === 1 ? '1 star' : `${n} stars`),
+      milestone: (m) => {
+        switch (m.kind) {
+          case 'first_three_stars':
+            return 'First three-star run. That sounded steady.';
+          case 'all_segments_lit':
+            return 'Every part is lit now.';
+          case 'first_star':
+            return 'First star on this piece.';
+          case 'segment_first_lit':
+            return `Part ${m.segment + 1} lit up for the first time.`;
+          case 'best_score_up':
+            return `New best: ${m.from} → ${m.to}.`;
+          case 'combo_100':
+            return 'First time flowing through 100 notes in a row.';
+          case 'first_play':
+            return 'First full run of this piece.';
+        }
+      },
+      fallback: [
+        'Another full run. Your hands are getting used to it.',
+        'Playing it through calmly is practice in itself.',
+        "That run is done. Take a breath, or play when you're ready.",
+      ],
+      partLitLine: (n, v) =>
+        v % 2 === 0
+          ? `Part ${n} is lit. It's sitting nicely under your fingers.`
+          : 'This part is lit. Try bringing it back into the full piece.',
+      partNotLitLine: (n, v) =>
+        v % 2 === 0
+          ? `A couple more runs on part ${n} will make it feel steadier.`
+          : 'The fingering is settling in. Slowing down helps too.',
+      starsLabel: 'Stars',
+      bestLabel: 'Best',
+      longestRunLabel: 'Longest streak',
+      timelineHint: 'Click anywhere to start practicing from there',
+      timelineCell: (time) => `Practice from ${time}`,
+      tones: { stable: 'Steady', improved: 'Improved', unsteady: 'Getting there' },
+      suggestion: (sg, v) => {
+        switch (sg.kind) {
+          case 'slow_down':
+            return v % 2 === 0
+              ? `Try part ${sg.segment + 1} on its own at ${sg.speed_pct}% speed.`
+              : `Part ${sg.segment + 1} feels a bit rushed—${sg.speed_pct}% speed makes it easier to settle in.`;
+          case 'practice_segment':
+            return v % 2 === 0
+              ? `You could spend a minute on part ${sg.segment + 1} alone.`
+              : `A few solo runs on part ${sg.segment + 1} will smooth out the whole piece.`;
+          case 'try_full_speed':
+            return v % 2 === 0
+              ? 'Every part is lit—try a run at full tempo.'
+              : 'Steady at this pace. Full tempo is within reach.';
+          case 'keep_going':
+            return v % 2 === 0
+              ? 'Already steady throughout. Just play at your own pace.'
+              : "You've got this one down comfortably. Stay with it, or switch pieces whenever you like.";
+        }
+      },
+    },
+    freestyle: {
+      appPractice: 'Practice',
+      appFreestyle: 'Freestyle',
+      appSwitchTitle: 'Practice with a score, or just play',
+      traceHint: 'Play anything — your notes leave a trace here',
+      traceHintKeys: (layout) =>
+        layout === '36'
+          ? 'Z–M low · A–J middle · Q–U high · Shift for sharps · Space pedal'
+          : 'Z–M low · A–J middle · Q–U high · Space pedal',
+      record: 'Record',
+      recordTitle: 'Start recording (saved to My Takes when you stop)',
+      stop: 'Stop',
+      stopTitle: 'Stop and save',
+      countIn: (beat) => `Count-in ${beat}`,
+      recordingAria: (clock) => `Recording ${clock}`,
+      settings: 'Settings',
+      works: 'My Takes',
+      close: 'Close',
+      savedAs: (title) => `Saved as ${title}`,
+      rename: 'Rename',
+      practiceIt: 'Practice it',
+      noTake: 'Nothing was recorded',
+      saveFailed: (msg) => `Could not save the take: ${msg}`,
+      autoStopped: 'Reached 30 minutes — recording stopped',
+      common: 'Common',
+      advanced: 'Advanced',
+      tone: 'Piano',
+      reverb: 'Reverb',
+      transpose: 'Transpose',
+      semitones: (n) => (n === 0 ? 'Original' : `${n > 0 ? '+' : ''}${n} st`),
+      metronome: 'Metronome',
+      bpm: 'Tempo',
+      keyLayout: 'Keys',
+      layout21: '21 keys',
+      layout36: '36 keys',
+      split: 'Split hands',
+      splitDesc: 'Notes below the split use the left-hand voice',
+      leftVoice: 'Left-hand voice',
+      programs: { 4: 'E-Piano', 48: 'Strings', 32: 'Acoustic Bass', 19: 'Organ' },
+      splitPoint: 'Split point',
+      octave: 'Octave',
+      touch: 'Touch',
+      touchOptions: { soft: 'Soft', balanced: 'Balanced', bright: 'Bright', breath: 'Breathing' },
+      touchBreathDesc: 'Lighter with more keys held, up high, and in fast runs',
+      pedal: 'Pedal (Space)',
+      pedalHold: 'Hold',
+      pedalToggle: 'Toggle',
+      countInLabel: 'Count-in',
+      countInOff: 'Off',
+      countInBar: '1 bar',
+      webPianoOnly: 'The browser preview plays piano only',
+      worksHeading: 'My Takes',
+      worksEmpty: 'No takes yet. Press ● to record — it saves here when you stop.',
+      replay: 'Play back',
+      exportMidi: 'Export MIDI',
+      delete: 'Delete',
+      confirmDelete: 'Click again to delete',
+      save: 'Save',
+      cancel: 'Cancel',
+      renameInvalid: 'Names need 1–40 characters',
+      renamed: (title) => `Renamed to ${title}`,
+      renameFailed: (msg) => `Rename failed: ${msg}`,
+      exported: (where) => `Exported: ${where}`,
+      exportFailed: (msg) => `Export failed: ${msg}`,
+      workSub: (bpm) => `${Math.round(bpm)} BPM · Take`,
+    },
+    cards: {
+      albumTitle: 'Card Album',
+      albumOpen: 'Album',
+      albumHint: 'In number order. Click a card you own to look closer.',
+      progressAria: (got, total) => `${got} of ${total} cards`,
+      tiers: { bronze: 'Bronze', silver: 'Silver', gold: 'Gold', prism: 'Prism' },
+      slotAria: (no, how) => `No. ${no}, not yet: ${how}`,
+      cardAria: (no, name) => `No. ${no}: ${name}`,
+      viewHint: 'Drag to turn · Click to flip · Esc to close',
+      viewHintReduced: 'Esc to close',
+      close: 'Close',
+      newCards: (n) => (n > 1 ? `${n} new cards this run` : 'A new card this run'),
+      backfilled: (n) => `${n} achievement card${n > 1 ? 's' : ''} added from your past play`,
+      gotCard: (names) => `New card: ${names}`,
+      recordsUnavailable: "Your practice log can't be read, so cards aren't saved for now. Playing and takes still work.",
+      loadFailed: "The cards didn't load. Try opening the album again later.",
+      player: 'Player',
+      noSong: '—',
+      backText: {
+        '这一刻，你弹的是': 'THIS MOMENT, YOU PLAYED',
+        '授予': 'AWARDED TO',
+        '每张卡都是你弹出来的。': 'Every card here, you played for.',
+      },
+    },
   },
 };
 

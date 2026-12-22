@@ -1,0 +1,29 @@
+{
+  "s1b": {
+    "defaultSix": true,
+    "oldKeysNotShown": true,
+    "eightKeys": false
+  },
+  "s2": {
+    "storedAfter8": "8",
+    "has8": false,
+    "back6": true
+  },
+  "s3": {
+    "noThrow": true,
+    "storageAfterBad": {
+      "keys6": "{bad",
+      "count": "9"
+    }
+  },
+  "s3b": {
+    "old8": "[\"q\",\"w\",\"e\",\"r\",\"u\",\"i\",\"o\",\"p\"]",
+    "six": "[\"a\",\"s\",\"d\",\"j\",\"k\",\"l\"]"
+  },
+  "s6": {
+    "recordBefore": "[{\"id\":\"qa6-record\",\"title\":\"QA Song\",\"segments\":[{\"notes\":[60]}],\"currentSegment\":0}]",
+    "sixVisible": false,
+    "eightVisible": false,
+    "recordAfter": "[{\"id\":\"qa6-record\",\"title\":\"QA Song\",\"segments\":[{\"notes\":[60]}],\"currentSegment\":0}]"
+  }
+}
