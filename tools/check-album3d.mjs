@@ -80,6 +80,10 @@ const serve = async (name, plugins) => {
 };
 const [server, oldServer, browser] = await Promise.all([serve('now', []), serve('before', [before]), launch(loadPlaywright().chromium)]);
 const base = (s) => `http://127.0.0.1:${s.config.server.port}`;
+// The design's pictures were taken on a graphics card; software drawing smooths edges differently and fails the back cover comparison.
+const gpu = await browser.newPage();
+console.log('drawn by', await gpu.evaluate(() => { const gl = document.createElement('canvas').getContext('webgl2'); return gl ? gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) : 'no WebGL'; }));
+await gpu.close();
 
 const problems = [], outside = [];
 const isOutside = (u) => /^(https?|wss?):$/.test(u.protocol) && u.hostname !== '127.0.0.1';

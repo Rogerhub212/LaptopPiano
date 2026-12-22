@@ -732,6 +732,38 @@ mod tests {
         assert_eq!(store.all().get("song-a").unwrap().best_score, before.best_score);
     }
 
+    /// A file the player (or a sync tool) really marked read-only, not a simulated failure.
+    #[cfg(windows)]
+    #[test]
+    fn read_only_file_is_kept_and_the_card_is_saved_later() {
+        let dir = TempDir::new("read-only");
+        let path = dir.path().join(RECORDS_FILE);
+        let store = RecordsStore::at(dir.path());
+        store.save("song-a".to_string(), sample_song()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let set_read_only = |on: bool| {
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        };
+        let card = || {
+            meta_from(serde_json::json!({"achievements": {"card_37": {"unlocked_at": 1}}}))
+        };
+
+        set_read_only(true);
+        let refused = store.save_meta(card());
+        let during = std::fs::read(&path).unwrap();
+        set_read_only(false);
+        assert!(refused.is_err());
+        assert_eq!(during, original);
+        assert!(store.meta().achievements.is_empty());
+
+        store.save_meta(card()).unwrap();
+        let reopened = RecordsStore::at(dir.path());
+        assert!(reopened.meta().achievements.contains_key("card_37"));
+        assert!(reopened.all().contains_key("song-a"));
+    }
+
     fn meta_from(value: Value) -> RecordsMeta {
         serde_json::from_value(value).unwrap()
     }
