@@ -20,3 +20,19 @@
 6. 收下后结算页留一行文字；去掉翻卡行 `NewCards` 及没用的样式和文案。
 7. three 单独分包；`tools/check-bundle.mjs` 查启动包不含 three。
 8. `tools/e2e-v050.mjs`：对开发服务做无头端到端，覆盖 `PLAN-v050.md` §8 的 1、3–10；可拆成几段并行跑，总时长约 1–2 分钟。
+
+## C、D 交接（已合并，按这个接）
+
+- `Badge3D` 填满父元素，父元素要有尺寸；画布透明，深色底由你给。
+- 场景被另一个 3D 画面顶掉，也会触发 `onLost`：要能分清「被顶掉」和「真的坏了」，两种都不能让人卡住。
+- 千连、星轨背面的「累计 1000」「10/10」由 `CertView` 的 `song` / `score` 传入，用真实数据算，算不出就不传。
+- 可选参数：`mountBadge` 的 `signal`、`createBadgeObject` 第 4 参 `loaded`、`attachSpin` 第 5 参 `reduced`。
+- 琴键徽记先经 `loadCardRuntime(locale)` 载入，再读 cards.js 顶层的 `emblem`；这两个名字别改，cards.js 本身不改。
+- `Album3D` 自带「看背面」和返回按钮；Esc 三段里最后一段走 `onClose`，外层不要再处理同一次 Esc。直接用 `mountAlbum` 就得自己接。
+- `createAlbumCover(renderer, {cards, cert, locale, strings, sign?})` 已有，弹窗里的全册用它。
+- 琴册的测试页当时用旧定义凑了星轨，现在换成真的 `CARD_DEFS`，然后重跑 `node tools/check-badge3d.mjs` 和 `node tools/check-album3d.mjs`，两个都要过。
+- 封底的字体和签名图另有人在改（只动 `album3d/` 的封底代码、字体和签名资源），你不要改封底。
+
+## 按顺序交
+
+先做第 2、3 条（状态机、发卡接线、补写）并提交，再做弹窗画面，再做收集册，最后做端到端。每步单独提交，做到一半额度用完也能接着干。
