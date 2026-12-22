@@ -122,8 +122,29 @@ async function playByHints(page, start) {
   throw new Error(`no result page after ${presses} key presses`);
 }
 
-const newCardLabels = (page) =>
-  page.locator('.result-newcards .ach-card-host').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+/** Collects the pop-ups of one result one by one; returns their card ids and names, and the names in the result page's line. */
+async function collectCards(page) {
+  const shown = new Map();
+  await page.waitForSelector('[data-card]', { timeout: 10_000 });
+  const end = Date.now() + 40_000;
+  while (Date.now() < end) {
+    const s = await page.evaluate(() => {
+      const card = document.querySelector('[data-card]');
+      return {
+        id: card?.dataset.card,
+        phase: card?.dataset.phase,
+        name: card?.querySelector('h2, h3')?.textContent,
+        line: document.querySelector('.result-gotcards')?.textContent,
+      };
+    });
+    if (s.line) return { ids: [...shown.keys()], names: [...shown.values()], line: s.line.replace(/^.*?：/, '').split('、') };
+    if (s.id) shown.set(s.id, s.name);
+    // The card may leave by itself in between; the next round sees that.
+    if (s.phase === 'settled') await page.locator('[data-card][data-phase="settled"]').click({ timeout: 500 }).catch(() => {});
+    await page.waitForTimeout(50);
+  }
+  throw new Error(`no line with the new cards on the result page after ${shown.size} pop-ups`);
+}
 
 async function albumCount(page) {
   await page.click('.album-btn');
@@ -137,27 +158,39 @@ const deckLabels = (page) =>
     groups.map((g) => [...g.querySelectorAll('.flow-cap')].map((el) => el.textContent.trim()).join(' ')).join(' | '),
   );
 
-/** Computed motion of the first new card right after its reveal began. */
-async function cardMotion(page, revealedClass) {
-  await page.waitForSelector('.result-newcards .card', { state: 'attached', timeout: 10_000 });
-  const handle = await page.waitForFunction((cls) => {
-    const card = document.querySelector('.result-newcards .card');
-    const flipper = card?.querySelector('.flipper');
-    if (!flipper) return false;
-    const started = cls ? card.classList.contains(cls) : card.style.getPropertyValue('--ft') === '1.2s';
-    if (!started) return false;
-    const face = getComputedStyle(card.querySelector('.face'));
-    const fl = getComputedStyle(flipper);
-    const inner = getComputedStyle(card.querySelector('.inner'));
-    return {
-      face: `${face.animationName} ${face.animationDuration}`,
-      flipper: `${fl.transitionProperty} ${fl.transitionDuration}`,
-      inner: `${inner.transitionProperty} ${inner.transitionDuration}`,
-      transform: flipper.style.transform,
-      running: card.getAnimations({ subtree: true }).map((a) => a.animationName ?? `transition:${a.transitionProperty}`),
-    };
-  }, revealedClass, { timeout: 10_000, polling: 'raf' });
-  return handle.jsonValue();
+/** Samples the first pop-up on every frame from the moment it appears. Call before playing. */
+const watchMotion = (page) => page.evaluate(() => {
+  const frames = [];
+  window.popupFrames = frames;
+  let first = null;
+  const tick = () => {
+    const box = document.querySelector('.unlock-corner');
+    const flipper = box?.querySelector('.flipper');
+    first ??= box?.dataset.card ?? null;
+    if (flipper && box.dataset.card === first && box.dataset.phase !== 'leaving') {
+      frames.push({
+        phase: box.dataset.phase,
+        turn: flipper.style.transform,
+        slide: box.style.transform,
+        running: box.getAnimations({ subtree: true }).map((a) => a.animationName ?? `transition:${a.transitionProperty}`),
+      });
+    }
+    requestAnimationFrame(tick);
+  };
+  tick();
+});
+
+/** What the samples of the first pop-up add up to, once it has stood still for a while. */
+async function popupMotion(page) {
+  await page.waitForFunction(() => window.popupFrames.filter((f) => f.phase === 'settled').length >= 20, null, { timeout: 15_000 });
+  const frames = await page.evaluate(() => window.popupFrames);
+  const distinct = (key) => [...new Set(frames.map((f) => f[key]))];
+  return {
+    firstPhase: frames[0].phase,
+    turns: distinct('turn'),
+    slides: distinct('slide'),
+    running: [...new Set(frames.flatMap((f) => f.running))],
+  };
 }
 
 // ---------- scenarios (each in its own browser context) ----------
@@ -203,9 +236,11 @@ async function e9(page) {
   await drawer.locator('.work-btn', { hasText: '拿来练' }).click();
   await page.waitForSelector('.flow-key');
   await waitMode(page);
+  await watchMotion(page);
   await playByHints(page, () => page.click('.ctrl-btn.play'));
-  const motion = await cardMotion(page, null);
-  step('C5', '对照：正常动效下是 1.2s 翻转', motion.flipper === 'transform 1.2s', motion.flipper);
+  const motion = await popupMotion(page);
+  step('C5', '对照：正常动效下弹窗滑入并翻转', motion.firstPhase === 'show' && motion.turns.length > 5 && motion.slides.length > 5,
+    `翻转 ${motion.turns.length} 个角度，滑入 ${motion.slides.length} 个位置`);
   await waitUntil(async () => (await readRecords(page)).songs[work.id]?.play_count === 1, 4000, 'record of the take');
   await page.click('.result-close');
   const cardsBefore = await albumCount(page);
@@ -248,21 +283,21 @@ async function core(page) {
   step('核心', 'records 已写入', rec.play_count === 1 && rec.best_score > 0,
     `play_count ${rec.play_count}，best_score ${rec.best_score}，星 ${rec.best_stars}`);
 
-  await page.waitForSelector('.result-newcards .ach-card-host', { timeout: 10_000 });
-  const first = await newCardLabels(page);
+  const first = await collectCards(page);
   const ownedFirst = (await readRecords(page)).achievements;
   await playByHints(page, async () => {
     await page.click('.result-btn.primary');
     await page.waitForSelector('.result-card', { state: 'detached' });
   });
-  // 再来一次 (same song twice) is always new here, so the second page must flip something.
-  await page.waitForSelector('.result-newcards .ach-card-host', { timeout: 10_000 });
-  const second = await newCardLabels(page);
-  const repeated = second.filter((l) => first.includes(l));
-  step('R5', '同曲第二遍不再翻出同一张卡', first.length > 0 && second.length > 0 && repeated.length === 0,
-    `第一遍 ${first.length} 张，第二遍 ${second.length} 张，重复 ${repeated.length} 张`);
+  // 再来一次 (same song twice) is always new here, so the second run must pop something up.
+  const second = await collectCards(page);
+  const repeated = [...second.ids.filter((id) => first.ids.includes(id)), ...second.line.filter((n) => first.line.includes(n))];
+  step('R5', '同曲第二遍不再发同一张卡', first.ids.length > 0 && second.ids.length > 0 && repeated.length === 0,
+    `第一遍 ${first.ids.length} 张，第二遍 ${second.ids.length} 张，重复 ${repeated.length} 张`);
+  step('R5', '两遍结果页那行文字都和弹出的卡一致', [first, second].every((r) => r.names.join() === r.line.join()),
+    [first, second].map((r) => r.line.join('、')).join(' / '));
   const after = await readRecords(page);
-  const kept = Object.entries(ownedFirst).every(([id, e]) => after.achievements[id]?.unlocked_at === e.unlocked_at);
+  const kept = Object.keys(ownedFirst).length === first.ids.length && Object.entries(ownedFirst).every(([id, e]) => after.achievements[id]?.unlocked_at === e.unlocked_at);
   step('R5', '第二遍计入纪录，已得卡的解锁时间不变', kept && Object.values(after.songs)[0].play_count === 2);
 }
 
@@ -273,12 +308,12 @@ async function c5(page) {
   await panelButton(page, '我的作品').click();
   await page.locator('.fs-drawer .work-btn', { hasText: '拿来练' }).click();
   await waitMode(page);
+  await watchMotion(page);
   await playByHints(page, () => page.click('.ctrl-btn.play'));
-  const m = await cardMotion(page, 'fading');
-  step('C5', '卡面动画是 0.4s 淡入', m.face === 'fadein 0.4s', m.face);
-  const still = m.flipper.startsWith('none') && m.inner.startsWith('none')
-    && m.transform === 'rotateX(0deg) rotateY(0deg)' && m.running.every((a) => a === 'fadein');
-  step('C5', '没有翻转或倾斜过渡', still, `flipper ${m.flipper}，运行中 ${m.running.join(',') || '无'}`);
+  const m = await popupMotion(page);
+  step('C5', '减弱动效下弹窗一出来就是定格', m.firstPhase === 'settled', m.firstPhase);
+  const still = m.turns.join() === 'rotateX(0deg) rotateY(0deg)' && m.slides.join() === 'none' && m.running.length === 0;
+  step('C5', '没有滑入、翻转或倾斜过渡', still, `角度 ${m.turns.join(',')}，位置 ${m.slides.join(',')}，运行中 ${m.running.join(',') || '无'}`);
 }
 
 async function n1(page) {

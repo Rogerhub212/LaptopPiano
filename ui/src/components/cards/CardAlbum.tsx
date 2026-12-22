@@ -4,49 +4,29 @@ import { STRINGS, type Locale } from '../../i18n';
 import type { CardDef } from '../../types/cards';
 import type { AchievementEntry, SongRecord } from '../../types/records';
 import { CARD_DEFS } from '../../utils/cards';
-import { TIERS, albumStats, progressLabel } from './cardFlow';
-import { loadCardRuntime, prefersReducedMotion, type CardRuntime, type PrismRecord } from './cardRuntime';
+import { Album3D } from './album3d/Album3D';
+import { ALBUM_STRINGS } from './album3d/strings';
+import { Badge3D } from './badge3d/Badge3D';
+import { TIERS, albumStats, cardDef, progressLabel } from './cardFlow';
+import { loadCardRuntime, prefersReducedMotion, type CardRuntime } from './cardRuntime';
 import { CardView } from './CardView';
+import { ALBUM_SIGNATURE, albumCardList, certView, pad3, unlockDate } from './certView';
 
 interface CardAlbumProps {
   locale: Locale;
   achievements: Record<string, AchievementEntry>;
   songs: Record<string, SongRecord>;
   onClose: () => void;
+  /** Keys of the 3D album, played with the current piano sound. */
+  noteOn: (midi: number, velocity: number) => void;
+  noteOff: (midi: number) => void;
 }
 
 const CELL_W = 132;
 const LARGE_W = 340;
-/** The design's demo melody for the prism back (the run's notes are not kept). */
-const PRISM_SEQ = [60, 64, 67, 72, 71, 67, 64, 62, 65, 69, 72, 74, 72, 69, 65, 64];
-
-function pad3(n: number): string {
-  return String(n).padStart(3, '0');
-}
-
-function fmtDate(unixSeconds: number): string {
-  if (!unixSeconds) return '';
-  const d = new Date(unixSeconds * 1000);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}  ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** Prism back = the player's unlock record. */
-export function prismRecord(
-  locale: Locale,
-  entry: AchievementEntry | undefined,
-  songs: Record<string, SongRecord>,
-): PrismRecord {
-  const c = STRINGS[locale].cards;
-  const song = entry?.song_id ? songs[entry.song_id] : undefined;
-  return {
-    player: c.player,
-    date: fmtDate(entry?.unlocked_at ?? 0),
-    song: song?.title_snapshot || c.noSong,
-    score: song ? `${'★'.repeat(song.best_stars)}${'☆'.repeat(Math.max(0, 3 - song.best_stars))}  ·  ${song.best_score}` : '',
-    seq: PRISM_SEQ,
-  };
-}
+/** The 36 numbered cards; 全册 has its own entry above them. */
+const NUMBERED = CARD_DEFS.filter((def) => def.displayNo !== null).sort((a, b) => a.order - b.order);
+const COMPLETE = cardDef('card_36')!;
 
 /** Hook: loads the card runtime once; `failed` when cards.js could not load. */
 export function useCardRuntime(locale: Locale): { runtime: CardRuntime | null; failed: boolean } {
@@ -65,7 +45,14 @@ export function useCardRuntime(locale: Locale): { runtime: CardRuntime | null; f
   return { runtime, failed };
 }
 
-export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, songs, onClose }) => {
+export const CardAlbum: React.FC<CardAlbumProps> = ({
+  locale,
+  achievements,
+  songs,
+  onClose,
+  noteOn,
+  noteOff,
+}) => {
   const c = STRINGS[locale].cards;
   const { runtime, failed } = useCardRuntime(locale);
   const [open, setOpen] = useState<CardDef | null>(null);
@@ -73,19 +60,50 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const openRef = useRef<CardDef | null>(null);
   openRef.current = open;
+  const complete = achievements[COMPLETE.id];
   const stats = useMemo(() => albumStats(Object.keys(achievements)), [achievements]);
 
+  const opener = useRef<Element | null>(null);
+  const show = (def: CardDef) => {
+    opener.current = document.activeElement;
+    setOpen(def);
+  };
+  // Focus goes back to the card that was opened.
   useEffect(() => {
-    closeRef.current?.focus();
+    if (open) return;
+    const back = opener.current;
+    (back instanceof HTMLElement && back.isConnected ? back : closeRef.current)?.focus();
+  }, [open]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
+      // Still the press that closed a layer above.
+      if (e.repeat) return;
       if (openRef.current) setOpen(null);
       else onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const cards = useMemo(() => albumCardList(achievements, locale), [achievements, locale]);
+
+  const flatCard = (def: CardDef) =>
+    runtime ? (
+      <CardView
+        runtime={runtime}
+        def={def}
+        locale={locale}
+        width={LARGE_W}
+        cert={certView(def, achievements[def.id], songs, locale)}
+        label={def.displayNo === null ? def.name[locale] : c.cardAria(def.displayNo, def.name[locale])}
+        mode={{ kind: 'large', reduced }}
+      />
+    ) : (
+      <p className="album-view-hint">{failed ? c.loadFailed : def.name[locale]}</p>
+    );
 
   return (
     <div
@@ -115,19 +133,47 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
           ))}
           <span className="album-hint">{failed ? c.loadFailed : c.albumHint}</span>
         </div>
+        <div className={`album-complete${complete ? ' owned' : ''}`}>
+          <div>
+            <b>{COMPLETE.name[locale]}</b>
+            <span>{complete ? unlockDate(complete) : COMPLETE.how[locale]}</span>
+          </div>
+          {complete && (
+            <button type="button" onClick={() => show(COMPLETE)}>
+              {c.openComplete}
+            </button>
+          )}
+        </div>
         <div className="album-grid">
-          {CARD_DEFS.map((def) => {
+          {NUMBERED.map((def) => {
+            const no = def.displayNo!;
             const entry = achievements[def.id];
+            if (entry && def.badge) {
+              return (
+                <button
+                  key={def.id}
+                  type="button"
+                  className="album-badge"
+                  style={{ width: CELL_W }}
+                  aria-label={c.cardAria(no, def.name[locale])}
+                  onClick={() => show(def)}
+                >
+                  <img src={`/badges/${def.badge}-still.webp`} alt="" draggable={false} />
+                  <b>{def.name[locale]}</b>
+                  <span>{pad3(no)} / {pad3(NUMBERED.length)}</span>
+                </button>
+              );
+            }
             if (!entry || !runtime) {
               return (
                 <div
                   key={def.id}
                   className={`slot album-slot${entry ? ' owned-loading' : ''}`}
                   style={{ '--w': `${CELL_W}px` } as React.CSSProperties}
-                  aria-label={entry ? c.cardAria(def.no, def.name[locale]) : c.slotAria(def.no, def.how[locale])}
+                  aria-label={entry ? c.cardAria(no, def.name[locale]) : c.slotAria(no, def.how[locale])}
                   role="img"
                 >
-                  <b>No.{pad3(def.no)}</b>
+                  <b>No.{pad3(no)}</b>
                   <span>{entry ? def.name[locale] : def.how[locale]}</span>
                 </div>
               );
@@ -139,9 +185,9 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
                 def={def}
                 locale={locale}
                 width={CELL_W}
-                rec={def.tier === 'prism' ? prismRecord(locale, entry, songs) : undefined}
-                label={c.cardAria(def.no, def.name[locale])}
-                mode={{ kind: 'cell', onOpen: () => setOpen(def) }}
+                cert={certView(def, entry, songs, locale)}
+                label={c.cardAria(no, def.name[locale])}
+                mode={{ kind: 'cell', onOpen: () => show(def) }}
               />
             );
           })}
@@ -149,28 +195,60 @@ export const CardAlbum: React.FC<CardAlbumProps> = ({ locale, achievements, song
       </section>
 
       {/* Portal: the album backdrop's backdrop-filter would otherwise pin this "fixed" layer to it. */}
-      {open && runtime && createPortal(
-        <div
-          className="album-view"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(null);
-          }}
-        >
-          <div className="album-view-inner">
-            <CardView
-              runtime={runtime}
-              def={open}
+      {open === COMPLETE &&
+        createPortal(
+          <div className="album-3d">
+            <Album3D
+              cards={cards}
+              cert={{ date: unlockDate(complete) }}
               locale={locale}
-              width={LARGE_W}
-              rec={open.tier === 'prism' ? prismRecord(locale, achievements[open.id], songs) : undefined}
-              label={c.cardAria(open.no, open.name[locale])}
-              mode={{ kind: 'large', reduced }}
+              strings={ALBUM_STRINGS[locale]}
+              reduced={reduced}
+              sign={ALBUM_SIGNATURE}
+              noteOn={noteOn}
+              noteOff={noteOff}
+              onClose={() => setOpen(null)}
+              fallback={flatCard(COMPLETE)}
             />
-            <p className="album-view-hint">{reduced ? c.viewHintReduced : c.viewHint}</p>
-          </div>
-        </div>,
-        document.body,
-      )}
+          </div>,
+          document.body,
+        )}
+      {open &&
+        open !== COMPLETE &&
+        createPortal(
+          <div
+            className="album-view"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setOpen(null);
+            }}
+          >
+            <div className="album-view-inner">
+              {open.badge ? (
+                <div className="album-view-badge">
+                  <Badge3D
+                    kind={open.badge}
+                    cert={certView(open, achievements[open.id], songs, locale)}
+                    reduced={reduced}
+                    label={c.cardAria(open.displayNo!, open.name[locale])}
+                    fallback={flatCard(open)}
+                  />
+                </div>
+              ) : (
+                flatCard(open)
+              )}
+              {open.badge && (
+                <div className="album-view-title">
+                  <h3>{open.name[locale]}</h3>
+                  <p>{open.how[locale]}</p>
+                </div>
+              )}
+              <p className="album-view-hint">
+                {open.badge ? c.badgeHint : reduced ? c.viewHintReduced : c.viewHint}
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

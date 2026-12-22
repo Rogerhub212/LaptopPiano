@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>badge3d lab</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a080c; overflow: hidden; }
+      #host { width: 100vw; height: 100vh; }
+      .fallback { color: #c9b48a; font: 16px sans-serif; }
+    </style>
+  </head>
+  <body>
+    <div id="host"></div>
+    <!-- Dev only, driven by tools/check-badge3d.mjs and tools/render-badge-stills.mjs. Not part of the build.
+         By hand: /dev/badge3d.html?kind=heart|run|orbit -->
+    <script>
+      // three.js announces every renderer here; WebGL contexts are counted at the source.
+      window.__THREE_DEVTOOLS__ = new EventTarget();
+      const renderers = [];
+      window.__THREE_DEVTOOLS__.addEventListener('observe', (e) => {
+        if (e.detail.isWebGLRenderer || e.detail.info?.memory) renderers.push(e.detail);
+      });
+      const contexts = [];
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        const gl = getContext.call(this, type, ...rest);
+        if (gl && type.startsWith('webgl') && !contexts.includes(gl)) contexts.push(gl);
+        return gl;
+      };
+      const problems = [];
+      window.addEventListener('unhandledrejection', (e) => problems.push(`unhandled: ${e.reason?.message ?? e.reason}`));
+      window.addEventListener('error', (e) => problems.push(`error: ${e.message}`));
+    </script>
+    <script type="module">
+      import { createElement, StrictMode } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { flushSync } from 'react-dom';
+      import { Badge3D } from '/src/components/cards/badge3d/Badge3D.tsx';
+      import { mountBadge } from '/src/components/cards/badge3d/index.ts';
+
+      const host = document.getElementById('host');
+      let root = null;
+      const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+      const lab = {
+        /** Real component, in StrictMode like a nervous user. */
+        show(kind, cert, reduced = false) {
+          root ??= createRoot(host);
+          const fallback = createElement('div', { className: 'fallback' }, 'FALLBACK');
+          flushSync(() => root.render(createElement(StrictMode, null, createElement(Badge3D, { kind, cert, reduced, label: cert.name, fallback }))));
+        },
+        hide() {
+          root?.unmount();
+          root = null;
+        },
+        state: () => ({ canvas: host.querySelectorAll('canvas').length, fallback: Boolean(host.querySelector('.fallback')) }),
+        async until(what, ms = 20000) {
+          const end = performance.now() + ms;
+          while (performance.now() < end) {
+            const s = lab.state();
+            if (what === 'canvas' ? s.canvas === 1 && !s.fallback : s.fallback && !s.canvas) return true;
+            await nap(20);
+          }
+          return false;
+        },
+        lose: () => contexts.at(-1).getExtension('WEBGL_lose_context').loseContext(),
+        made: () => contexts.length,
+        live: () => contexts.filter((gl) => !gl.isContextLost()).length,
+        /** Drops our own references so the heap reading is about the app. */
+        settle() {
+          const memory = renderers.map((r) => ({ ...r.info.memory, programs: r.info.programs?.length ?? 0 }));
+          const live = lab.live();
+          renderers.length = contexts.length = 0;
+          return { live, memory };
+        },
+        problems,
+        mountBadge,
+
+        /** Offline pose or still: same object, camera and tone mapping as the app. */
+        async still({ kind, cert, width, height, yaw = 0, pitch = 0, zoom = 1, scale = 1, background = null, type = 'image/png', quality }) {
+          const THREE = await import('three');
+          const { createBadgeObject, BADGE_DISTANCE, BADGE_FOV } = await import('/src/components/cards/badge3d/object.ts');
+          const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+          r.toneMapping = THREE.ACESFilmicToneMapping;
+          r.setSize(width * scale, height * scale, false);
+          const badge = await createBadgeObject(r, kind, cert);
+          const camera = new THREE.PerspectiveCamera(BADGE_FOV, width / height, 0.1, 60);
+          camera.position.z = BADGE_DISTANCE * Math.max(1, (kind === 'run' ? 0.6 : 1) / camera.aspect);
+          camera.zoom = zoom;
+          camera.updateProjectionMatrix();
+          badge.grp.rotation.set((pitch * Math.PI) / 180, (yaw * Math.PI) / 180, 0);
+          badge.keyDir.copy(badge.key.position).normalize();
+          r.render(badge.scene, camera);
+          const out = document.createElement('canvas');
+          out.width = width;
+          out.height = height;
+          const x = out.getContext('2d');
+          if (background) {
+            x.fillStyle = background;
+            x.fillRect(0, 0, width, height);
+          }
+          x.imageSmoothingQuality = 'high';
+          x.drawImage(r.domElement, 0, 0, width, height);
+          badge.dispose();
+          const memory = { ...r.info.memory };
+          r.dispose();
+          r.forceContextLoss();
+          return { url: out.toDataURL(type, quality), memory };
+        },
+      };
+      window.lab = lab;
+      const kind = new URLSearchParams(location.search).get('kind');
+      if (kind) lab.show(kind, { locale: 'en', name: kind });
+      window.labReady = true;
+    </script>
+  </body>
+</html>

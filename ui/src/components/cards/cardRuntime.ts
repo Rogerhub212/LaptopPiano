@@ -5,25 +5,19 @@
  */
 import type { Locale } from '../../i18n';
 import { STRINGS } from '../../i18n';
-import type { CardDef } from '../../types/cards';
+import type { CardDef, CertView } from '../../types/cards';
 import { CARD_DEFS } from '../../utils/cards';
+import { pad3 } from './certView';
 
-/** What the design's renderCard reads. `rec` = prism back (the player's unlock record). */
+/** What the design's renderCard reads. `no` picks the art; the printed number is ours. */
 interface DesignCard {
   no: number;
   tier: CardDef['tier'];
   name: string;
   how: string;
   motif: string;
-  rec?: PrismRecord;
-}
-
-export interface PrismRecord {
-  player: string;
-  date: string;
-  song: string;
-  score: string;
-  seq: number[];
+  /** Prism back. Always passed: without it cards.js prints its own sample values. */
+  rec: { player: string; date: string; song: string; score: string; seq: number[] };
 }
 
 /** Element returned by attachTilt: `_set(rx, ry, animate)` is how flipCard drives it. */
@@ -40,11 +34,9 @@ interface CardsWindow {
 
 export interface CardRuntime {
   /** Builds one card element (not yet in the document). */
-  create: (def: CardDef, locale: Locale, rec?: PrismRecord) => CardElement;
+  create: (def: CardDef, locale: Locale, cert?: CertView) => CardElement;
   /** Hover tilt ±max°, light follows the pointer. With `onClick` there is no drag. */
   attachTilt: (el: CardElement, max: number, onClick?: () => void) => void;
-  /** Back → face over 1.2 s + one soft sweep (reduced motion: 0.4 s fade). */
-  flip: (el: CardElement) => void;
   /** Shrinks text that would overflow the card (call once the element is in the document). */
   fit: (el: HTMLElement) => void;
 }
@@ -78,36 +70,74 @@ function addScript(): Promise<void> {
   });
 }
 
-function designCard(def: CardDef, locale: Locale, rec?: PrismRecord): DesignCard {
-  return { no: def.no, tier: def.tier, name: def.name[locale], how: def.how[locale], motif: def.motif, rec };
+function designCard(def: CardDef, locale: Locale): DesignCard {
+  return {
+    no: def.artNo,
+    tier: def.tier,
+    name: def.name[locale],
+    how: def.how[locale],
+    motif: def.motif,
+    rec: { player: '', date: '', song: '', score: '', seq: [0] },
+  };
 }
 
 function escapeXml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 }
 
+function setText(root: Element, selector: string, text: string): void {
+  root.querySelectorAll(selector).forEach((el) => {
+    if (text) el.textContent = text;
+    else el.remove();
+  });
+}
+
+/** cards.js prints numbers and English names by art number: print the definition's instead. */
+function printFacts(el: HTMLElement, def: CardDef, locale: Locale, cert: CertView | undefined): void {
+  const no = def.displayNo === null ? '' : pad3(def.displayNo);
+  el.dataset.no = no;
+  // English: the big name already is the English name; no second line.
+  const small = locale === 'en' ? '' : def.name.en;
+  setText(el, 'text.en', small);
+  setText(el, 'text.pr-en', small.toUpperCase());
+  setText(el, 'text.no', no && `${no} / 036`);
+  setText(el, '.face text.pr-no', no && `No.${no}`);
+  setText(el, '.back text.pr-no', [cert?.date, no && `No.${no} / 036`].filter(Boolean).join('   ·   '));
+
+  // Prism back: song and score rows with data only; no melody bars, no "awarded to".
+  el.querySelectorAll('.back .pr-note, .back .pr-player').forEach((row) => row.remove());
+  const [played, score, awarded] = el.querySelectorAll('.back text.pr-lab');
+  awarded?.remove();
+  const song = el.querySelector('.back text.pr-song');
+  if (cert?.song && song) {
+    song.textContent = cert.song;
+    song.setAttribute('y', '392');
+  } else {
+    song?.remove();
+    played?.remove();
+  }
+  if (cert?.score && score) {
+    score.textContent = cert.score;
+    score.setAttribute('y', cert.song ? '432' : '352');
+  } else {
+    score?.remove();
+  }
+}
+
 /** Max text widths in the 500×700 card space, by class. */
-const FIT: Record<string, number> = { nm: 412, hw: 300, 'pr-nm': 440, 'pr-how': 440, 'pr-song': 440, 'pr-player': 440 };
+const FIT: Record<string, number> = { nm: 412, hw: 300, 'pr-nm': 440, 'pr-how': 440, 'pr-song': 440 };
 
 function build(w: CardsWindow): CardRuntime {
   const render = w.renderCard!;
   const tilt = w.attachTilt!;
-  const flipCard = w.flipCard!;
   return {
-    create(def, locale, rec) {
-      const card = designCard(def, locale, rec);
+    create(def, locale, cert) {
+      const card = designCard(def, locale);
       // renderCard writes its strings into SVG markup as-is.
       let html = render({
         ...card,
         name: escapeXml(card.name),
         how: escapeXml(card.how),
-        rec: rec && {
-          ...rec,
-          player: escapeXml(rec.player),
-          song: escapeXml(rec.song),
-          score: escapeXml(rec.score),
-          date: escapeXml(rec.date),
-        },
       });
       // Image urls in cards.js are relative to its own folder.
       html = html.replace(/url\((emb\/[^)]+)\)/g, `url(${BASE}$1)`);
@@ -117,15 +147,14 @@ function build(w: CardsWindow): CardRuntime {
       const holder = document.createElement('div');
       holder.innerHTML = html;
       const el = holder.firstElementChild as CardElement;
-      // English: the big name already is the English name; drop the duplicate small line.
-      if (locale === 'en') el.querySelectorAll('.face text.en').forEach((t) => (t.textContent = ''));
+      printFacts(el, def, locale, cert);
+      if (def.artImage) {
+        el.querySelector<HTMLElement>('.glass')?.style.setProperty('--img', `url(${def.artImage})`);
+      }
       return el;
     },
     attachTilt(el, max, onClick) {
       tilt(el, max, onClick ? { onClick: () => onClick() } : {});
-    },
-    flip(el) {
-      flipCard(el);
     },
     fit(el) {
       el.querySelectorAll<SVGTextElement>('svg.art text').forEach((t) => {

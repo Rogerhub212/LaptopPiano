@@ -88,10 +88,10 @@
 ## 5. 回归验证命令
 
 ```powershell
-cd F:\laptoppiano\LaptopPiano
+# 从仓库根目录开始
 cargo test -p laptoppiano-mapper -p laptoppiano-transcribe
-cd F:\laptoppiano\LaptopPiano\src-tauri
+cd src-tauri
 cargo test
-cd F:\laptoppiano\LaptopPiano\ui
+cd ../ui
 npm run build
 ```
