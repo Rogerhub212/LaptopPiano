@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// Guard for the 3D album (ui/src/components/cards/album3d).
+// Usage: node tools/check-album3d.mjs [--shots <dir>]
+// Starts its own vite server on a free port, drives ui/dev/album3d.html in a headless browser,
+// writes screenshots (default docs/qa/v050/album3d) and exits 1 when anything is off.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), UI = path.join(ROOT, 'ui');
+const SRC = path.join(UI, 'src/components/cards/album3d'), DESIGN = 'eb4f5c9';
+const at = process.argv.indexOf('--shots');
+const shots = path.resolve(at > 0 ? process.argv[at + 1] : path.join(ROOT, 'docs/qa/v050/album3d'));
+const LOCKED = [3, 8, 14, 20, 27, 31, 36];
+const SAMPLES = ['演奏者', '2026.12.21', '授予', 'Awarded to'];
+const t0 = Date.now();
+let failed = 0;
+const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`); };
+
+/** Finds playwright: project deps, $PLAYWRIGHT_MODULE, then the npx cache. */
+function loadPlaywright() {
+  const dirs = [process.env.PLAYWRIGHT_MODULE, path.join(UI, 'node_modules/playwright')];
+  for (const root of [path.join(process.env.LOCALAPPDATA || '', 'npm-cache', '_npx'), path.join(os.homedir(), '.npm', '_npx')]) {
+    if (fs.existsSync(root)) dirs.push(...fs.readdirSync(root).map((d) => path.join(root, d, 'node_modules', 'playwright')));
+  }
+  for (const d of dirs) if (d && fs.existsSync(path.join(d, 'package.json'))) { try { return createRequire(path.join(d, 'package.json'))(d); } catch {} }
+  console.error('playwright not found: set PLAYWRIGHT_MODULE=<path to node_modules/playwright>');
+  process.exit(2);
+}
+async function launch(chromium) {
+  const args = ['--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio', ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])];
+  for (const o of [{ channel: 'chrome' }, { channel: 'msedge' }, {}]) { try { return await chromium.launch({ headless: true, args, ...o }); } catch {} }
+  console.error('no Chromium browser could be started');
+  process.exit(2);
+}
+const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+
+// ---- source ----
+const files = fs.readdirSync(SRC).map((f) => [f, fs.readFileSync(path.join(SRC, f), 'utf8')]);
+const hits = files.flatMap(([f, s]) => [...SAMPLES, '集齐前 35 张'].filter((x) => s.includes(x)).map((x) => `${f}: ${x}`));
+check('no sample player or date in the source', !hits.length, hits.join('; '));
+for (const f of ['index.ts', 'Album3D.tsx', 'strings.ts', 'data.ts', 'emblems.ts']) {
+  const s = files.find(([n]) => n === f)[1];
+  check(`${f} does not import three statically`, !/^import (?!type).*from '(three|\.\/(model|album|cover))'/m.test(s));
+}
+const design = execFileSync('git', ['show', `${DESIGN}:docs/design/achievement-cards/album3d/model.js`], { cwd: ROOT, encoding: 'utf8' });
+const THANKS = new Function(`return ${/export const THANKS = (\{[\s\S]*?\n\});/.exec(design)[1]}`)();
+
+// ---- server and browser ----
+const uiRequire = createRequire(path.join(UI, 'package.json'));
+const viteEntry = path.join(path.dirname(uiRequire.resolve('vite/package.json')), 'dist/node/index.js');
+const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'album3d-vite-'));
+const { createServer } = await import(pathToFileURL(viteEntry).href);
+const [server, browser] = await Promise.all([
+  freePort().then(async (port) => (await createServer({
+    root: UI, configFile: path.join(UI, 'vite.config.ts'), logLevel: 'error', cacheDir,
+    server: { host: '127.0.0.1', port, strictPort: true, hmr: false, watch: null, open: false },
+    optimizeDeps: { entries: ['dev/album3d.html'], include: ['three', 'react', 'react-dom/client', 'react/jsx-dev-runtime'] },
+  })).listen()),
+  launch(loadPlaywright().chromium),
+]);
+const url = `http://127.0.0.1:${server.config.server.port}/dev/album3d.html?bench`;
+
+const problems = [];
+async function bench(problems) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(30000);
+  page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push('uncaught: ' + e.message));
+  await page.addInitScript(() => {
+    window.gls = []; window.drawn = [];
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...a) {
+      const c = get.call(this, type, ...a);
+      if (c && /webgl/.test(type) && !window.gls.includes(c)) window.gls.push(c);
+      return c;
+    };
+    window.live = () => window.gls.filter((g) => !g.isContextLost()).length;
+    const fill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (s, x, y) {
+      const w = this.measureText(s).width, l = this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x;
+      window.drawn.push({ s, fits: l >= 0 && l + w <= this.canvas.width + 1 });
+      return fill.call(this, s, x, y);
+    };
+  });
+  await page.goto(url);
+  await page.waitForFunction(() => window.labReady);
+  return page;
+}
+const shot = (page, name) => page.screenshot({ path: path.join(shots, `${name}.jpg`), type: 'jpeg', quality: 88 });
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const wantNotes = Array.from({ length: 36 }, (_, i) => [['on', 48 + i], ['off', 48 + i]]).flat();
+const bare = (notes) => notes.map(([k, m]) => [k, m]);
+
+/** Screenshots and fixed text, one page per language. */
+async function looks(locale) {
+  const page = await bench(problems), POSE = { closed: [22, 11, 0], open: [-10, -11, 1], back: [168, 4, 0] };
+  await page.evaluate((o) => lab.mount(o), { locale, locked: LOCKED });
+  check(`${locale}: thanks text is the design's`, eq(await page.evaluate((l) => lab.strings[l].thanks, locale), THANKS[locale]));
+  for (const [name, p] of Object.entries(POSE)) { await page.evaluate((p) => lab.album.pose(...p), p); await shot(page, `${name}-${locale}`); }
+  const drawn = await page.evaluate(() => window.drawn);
+  check(`${locale}: thanks lines are drawn on the back`, THANKS[locale].every((t) => drawn.some((d) => d.s === t)));
+  check(`${locale}: every drawn text fits its plate`, drawn.length > 5 && drawn.every((d) => d.fits), drawn.filter((d) => !d.fits).map((d) => d.s).join(' | '));
+  if (locale === 'en') check('en: nothing drawn in Chinese', !drawn.some((d) => /[\u4e00-\u9fff]/.test(d.s)));
+  check(`${locale}: no sample value on screen`, !drawn.some((d) => SAMPLES.some((s) => d.s.includes(s))) && !(await page.evaluate((s) => s.some((x) => document.body.innerText.includes(x)), SAMPLES)));
+  await page.evaluate(() => lab.dispose());
+
+  await page.evaluate((o) => lab.mount(o), { locale, locked: LOCKED });
+  await page.evaluate(() => lab.album.open());
+  await page.keyboard.down('Shift'); await page.keyboard.press('Z'); await page.keyboard.up('Shift');
+  const earned = await page.evaluate(() => document.querySelector('.alb-info span').textContent);
+  await page.keyboard.press('x'); // third key, not earned
+  const locked = await page.evaluate(() => document.querySelector('.alb-info span').textContent);
+  const S = await page.evaluate((l) => lab.strings[l], locale);
+  check(`${locale}: earned key shows its date`, earned === `002 / 036 · ${S.earned.replace('{date}', '2001.02.02')}`, earned);
+  check(`${locale}: key not earned shows how to get it and still sounds`, locked.startsWith(`003 / 036 · ${S.locked.split('{how}')[0]}`) && !locked.includes('2001') && (await page.evaluate(() => lab.log.notes.some((n) => n[1] === 50))), locked);
+  await page.waitForTimeout(500);
+  await shot(page, `locked-info-${locale}`);
+  const inside = await page.evaluate(() => [...document.querySelectorAll('.alb-info,.alb-btn,.alb-flip')].map((e) => e.getBoundingClientRect()).every((b, i, a) => b.left >= 0 && b.right <= innerWidth && (i === 0 || a[0].right <= b.left)));
+  check(`${locale}: caption and buttons do not overlap`, inside);
+  await page.evaluate(() => { window.drawn.length = 0; lab.dispose(); });
+
+  await page.evaluate((o) => lab.mount(o), { locale, dates: false });
+  const undated = await page.evaluate(() => window.drawn.map((d) => d.s));
+  await page.evaluate(() => lab.album.open()); await page.keyboard.press('z');
+  check(`${locale}: missing dates draw nothing`, !undated.some((s) => /\d{4}|undefined/.test(s)) && (await page.evaluate(() => document.querySelector('.alb-info span').textContent)) === '001 / 036');
+  await page.evaluate(() => lab.dispose());
+  await page.close();
+}
+
+/** Signature: none, a test drawing, a broken file. */
+async function signature() {
+  const said = [], page = await bench(said), sum = {};
+  for (const kind of ['none', 'test', 'broken']) {
+    await page.evaluate((k) => lab.mount({ sign: k === 'none' ? undefined : k === 'test' ? lab.testSign() : 'data:image/png;base64,AAAA' }), kind);
+    await page.evaluate(() => lab.album.pose(180, 0, 0));
+    sum[kind] = (await page.screenshot({ clip: { x: 640, y: 400, width: 500, height: 300 } })).toString('base64');
+    if (kind === 'test') await shot(page, 'back-sign-test');
+    await page.evaluate(() => lab.dispose());
+  }
+  check('signature: test image shows, none and broken look the same', sum.test !== sum.none && sum.broken === sum.none);
+  check('signature: a broken image only warns', said.length === 1 && said[0].includes('signature'), said.join(' | '));
+  await page.close();
+}
+
+/** Playing, keys kept from the page, held notes, Esc. */
+async function keys() {
+  const page = await bench(problems), { log } = { log: () => page.evaluate(() => lab.log) };
+  const clear = () => page.evaluate(() => { lab.log.notes.length = lab.log.outside.length = 0; });
+  await page.evaluate(() => lab.react({ locked: [3, 36] }));
+  await page.waitForSelector('.alb-btn');
+  await page.keyboard.press('z');
+  check('closed album does not sound', !(await log()).notes.length);
+  await page.click('.alb-btn'); await page.waitForTimeout(100); await clear();
+  const white = 'zxcvbnmasdfghjqwertyu', steps = [0, 2, 4, 5, 7, 9, 11];
+  for (let i = 0; i < 36; i++) {
+    const o = Math.floor(i / 12) * 7, n = steps.indexOf(i % 12), k = white[o + (n >= 0 ? n : steps.indexOf(i % 12 - 1))];
+    if (n >= 0) await page.keyboard.press(k); else { await page.keyboard.down('Shift'); await page.keyboard.press(k.toUpperCase()); await page.keyboard.up('Shift'); }
+  }
+  let L = await log();
+  check('keyboard: 36 keys press and release 48–83 in order', eq(bare(L.notes), wantNotes), `${L.notes.length} calls`);
+  for (const k of ['Space', 'Enter', 'ArrowLeft', '1', 'p']) await page.keyboard.press(k);
+  L = await log();
+  check('keyboard: nothing reaches another listener', !L.outside.length, L.outside.slice(0, 5).join(', '));
+  await page.keyboard.press('Control+z'); L = await log();
+  check('keyboard: Ctrl combinations are left alone', L.outside.some((s) => s === 'keydown z') && L.notes.length === 72);
+
+  // The reduced album is still, so every key can be clicked where it is drawn.
+  await page.evaluate(() => lab.unreact()); await page.waitForTimeout(50); await clear();
+  await page.evaluate(() => lab.mount({})); await page.evaluate(() => lab.album.open()); await page.waitForTimeout(200);
+  for (let i = 0; i < 36; i++) await page.mouse.click(...(await page.evaluate((i) => lab.album.keyAt(i), i)));
+  await page.waitForTimeout(600);
+  L = await log(); const ons = L.notes.filter((n) => n[0] === 'on').map((n) => n[1]), offs = L.notes.filter((n) => n[0] === 'off').map((n) => n[1]);
+  check('mouse: 36 keys sound once each and are released', eq(ons, wantNotes.filter((n) => n[0] === 'on').map((n) => n[1])) && eq([...offs].sort(), [...ons].sort()), `${ons.length} on, ${offs.length} off`);
+
+  for (const [how, act] of [['closing the lid', () => page.evaluate(() => lab.album.close())], ['window blur', () => page.evaluate(() => window.dispatchEvent(new Event('blur')))], ['dispose', () => page.evaluate(() => lab.dispose())]]) {
+    await page.evaluate(() => lab.album.open()); await page.waitForTimeout(60); await clear();
+    await page.keyboard.down('a'); await act(); L = await log();
+    check(`held key is released on ${how}`, eq(bare(L.notes), [['on', 60], ['off', 60]]), JSON.stringify(bare(L.notes)));
+    await page.keyboard.up('a');
+  }
+
+  const state = () => page.evaluate(() => [document.querySelector('.alb-btn')?.textContent, document.querySelector('.alb-flip')?.textContent, lab.log.closed]);
+  await page.evaluate(() => { lab.log.closed = 0; lab.react({}); }); await page.waitForSelector('.alb-btn');
+  await page.click('.alb-btn'); await page.click('.alb-flip'); await page.waitForTimeout(100);
+  const s0 = await state(); await page.keyboard.press('Escape'); const s1 = await state(); await page.keyboard.press('Escape'); const s2 = await state(); await page.keyboard.press('Escape'); await page.waitForTimeout(100); const s3 = await state();
+  check('Esc: back → front → lid closed → leaves', eq([s0, s1, s2, s3], [['合上', '看正面', 0], ['合上', '看背面', 0], ['打开', '看背面', 0], [null, null, 1]]), JSON.stringify([s0, s1, s2, s3]));
+
+  // Smallest window, longest text, with the exit button.
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await page.evaluate(() => lab.react({ locale: 'en', locked: [34] })); await page.waitForSelector('.alb-btn');
+  await page.click('.alb-btn'); await page.waitForTimeout(100); await page.keyboard.press('y'); await page.waitForTimeout(500);
+  const boxes = await page.evaluate(() => [...document.querySelectorAll('.alb-info,button')].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }));
+  const apart = boxes.every(([l, t, r, b], i) => l >= 0 && t >= 0 && r <= 1024 && b <= 640 && boxes.every((o, j) => i === j || r <= o[0] || o[2] <= l || b <= o[1] || o[3] <= t));
+  check('1024×640: longest caption and all three buttons fit', boxes.length === 4 && apart, JSON.stringify(boxes.map((b) => b.map(Math.round))));
+  await shot(page, 'small-window-en');
+  await page.close();
+}
+
+/** Animated opening and turning, entrance light. */
+async function motion() {
+  const page = await bench(problems);
+  await page.evaluate(() => lab.mount({ reduced: false }));
+  await page.keyboard.down('z'); await page.keyboard.up('z');
+  await page.evaluate(() => lab.album.open()); await page.waitForTimeout(700); await page.keyboard.press('z');
+  const mid = await page.evaluate(() => [lab.log.notes.length, lab.album.model.lid.rotation.x]);
+  await page.waitForTimeout(1500);
+  const lit = await page.evaluate(() => [lab.album.model.lid.rotation.x, Math.max(...lab.album.model.keys.map((k) => k.u.glow.value))]);
+  check('motion: lid swings, silent until open, then the keys light up', mid[0] === 0 && mid[1] < 0 && mid[1] > -1.7 && Math.abs(lit[0] + 98 * Math.PI / 180) < 1e-6 && lit[1] > .2, JSON.stringify([mid, lit]));
+  await page.evaluate(() => lab.album.flip()); await page.waitForTimeout(2300);
+  check('motion: turns over to the back while open', await page.evaluate(() => lab.album.isBack && lab.album.isOpen && document.querySelector('.alb-flip').textContent === lab.strings.zh.seeFront));
+  await shot(page, 'back-open-zh');
+  await page.evaluate(() => lab.dispose()); await page.close();
+}
+
+/** Provokes console messages on purpose, so they are not counted. Contexts, memory, closing while loading, lost context, scene lease, cover object. */
+async function resources() {
+  const page = await bench([]), cdp = await page.context().newCDPSession(page), live = () => page.evaluate(() => window.live());
+  const heap = async () => {
+    await page.evaluate(() => { window.gls.length = window.drawn.length = 0; });
+    await cdp.send('HeapProfiler.collectGarbage'); await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576;
+  };
+  const cycle = async () => {
+    const up = await page.evaluate(async () => { await lab.mount({}); lab.album.open(); await new Promise((ok) => setTimeout(ok, 60)); const n = window.live(), r = lab.album.renderer; lab.album.close(); lab.dispose(); return [n, window.live(), r.info.memory.geometries, r.info.memory.textures]; });
+    return up;
+  };
+  const rows = []; let base = 0;
+  for (let i = 0; i < 10; i++) { rows.push(await cycle()); if (i === 2) base = await heap(); }
+  const end = await heap();
+  check('10 rounds: one context while up, none after, GPU objects freed', rows.every((r) => eq(r, [1, 0, 0, 0])), JSON.stringify(rows.at(-1)));
+  check('10 rounds: memory does not grow', end - base < 3, `${base.toFixed(1)} → ${end.toFixed(1)} MB (after round 3 → 10)`);
+
+  for (const ms of [0, 60, 200]) {
+    await page.evaluate(() => lab.react({})); await page.waitForTimeout(ms); await page.evaluate(() => lab.unreact()); await page.waitForTimeout(1200);
+    check(`closing ${ms} ms into loading leaves nothing`, (await live()) === 0 && (await page.evaluate(() => !document.querySelector('.alb,canvas'))));
+  }
+  await page.evaluate(() => lab.react({})); await page.waitForSelector('.alb-btn'); await page.click('.alb-btn'); await page.waitForTimeout(60); await page.keyboard.down('a');
+  await page.evaluate(() => { lab.log.notes.length = 0; window.gls.at(-1).getExtension('WEBGL_lose_context').loseContext(); });
+  await page.waitForSelector('#fallback');
+  check('lost context: fallback shows, held note released, nothing left', (await live()) === 0 && eq(bare((await page.evaluate(() => lab.log)).notes), [['off', 60]]));
+  await page.keyboard.up('a'); await page.evaluate(() => { lab.log.closed = 0; }); await page.keyboard.press('Escape');
+  check('lost context: Esc still leaves', (await page.evaluate(() => lab.log.closed)) === 1); await page.waitForTimeout(50);
+
+  await page.evaluate(() => lab.react({})); await page.waitForSelector('.alb-btn');
+  await page.evaluate(() => { lab.acquireScene(() => {}).release(); }); await page.waitForSelector('#fallback');
+  check('another 3D scene takes over: album is gone', (await live()) === 0); await page.evaluate(() => lab.unreact()); await page.waitForTimeout(50);
+
+  check('cover object builds', await page.evaluate(() => lab.cover({}))); await shot(page, 'cover-object');
+  const left = await page.evaluate(() => [lab.dropCover(), window.live()]);
+  check('cover object frees everything', eq(left, [{ geometries: 0, textures: 0 }, 0]), JSON.stringify(left));
+
+  await page.evaluate(() => { HTMLCanvasElement.prototype.getContext = ((g) => function (t, ...a) { return /webgl/.test(t) ? null : g.call(this, t, ...a); })(HTMLCanvasElement.prototype.getContext); lab.react({}); });
+  await page.waitForSelector('#fallback'); check('no WebGL: fallback shows', true);
+  await page.close();
+}
+
+try {
+  fs.mkdirSync(shots, { recursive: true });
+  await Promise.all([looks('zh'), looks('en'), signature()]);
+  await keys();
+  await motion();
+  check('no console errors or warnings', !problems.length, [...new Set(problems)].slice(0, 5).join(' | '));
+  await resources();
+} catch (e) {
+  check('ran to the end', false, e.stack);
+} finally {
+  await browser.close();
+  await server.close();
+  fs.rmSync(cacheDir, { recursive: true, force: true });
+}
+console.log(`\n${failed ? failed + ' failed' : 'all passed'} in ${((Date.now() - t0) / 1000).toFixed(0)} s; screenshots in ${shots}`);
+process.exit(failed ? 1 : 0);
