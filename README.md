@@ -41,6 +41,7 @@ Most laptop piano apps feel like typing tests: flat sounds that cut off the inst
 - **Full-Band MIDI & Solo Piano Accompaniment** — Ships with a curated 25-instrument General MIDI + drum kit SoundFont (`assets/band.sf2`). Play the melody on a concert grand while strings, guitars, bass, and drums follow the original MIDI — or toggle **Solo Piano** in one click.
 - **Concert Hall Audio & Sustain Pedal** — Low-latency `cpal` + RustySynth engine with a custom stereo Schroeder hall reverb, warm soft-knee limiter, adjustable natural release tail, and real MIDI **CC 64 Sustain Pedal** (`Spacebar`) with visual left-edge `PED` guidance.
 - **100% Offline AI Audio-to-MIDI Transcription** — Drag and drop any `.mp3`, `.wav`, `.flac`, `.ogg`, or `.m4a` file. Powered locally by Spotify's **Basic Pitch** ONNX model (`tract-onnx`) with confidence filtering, harmonic overtone suppression, and automatic BPM estimation.
+- **36 Achievements & a Playable 3D Album** — Earn bronze, silver and gold cards and three prism badges you can turn in 3D. Collect all 36 to open a 3D piano album whose keys play.
 - **Bilingual Studio UI** — Native **English** & **简体中文** interface switchable with one click.
 
 ---
@@ -51,8 +52,8 @@ Grab the latest prebuilt installer from [**GitHub Releases**](https://github.com
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `LaptopPiano_0.4.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
-| **macOS (Universal)** | `LaptopPiano_0.4.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
+| **Windows (x64)** | `LaptopPiano_0.5.0_x64-setup.exe` | Standard NSIS installer, per-user install, no admin required |
+| **macOS (Universal)** | `LaptopPiano_0.5.0_universal.dmg` | Native Apple Silicon (M1–M4) & Intel; drag into Applications |
 
 > **macOS First Launch**: Builds are currently unsigned. If macOS Gatekeeper blocks the first launch, open **System Settings → Privacy & Security** and click **Open Anyway**.
 

@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- Achievement cards now arrive in a pop-up of their own once the result page is up, never while you are playing. Bronze and silver slide in at the corner, gold takes the centre of the screen, and prism has a full-screen show you can skip.
+- The three prism achievements (Heart Song, Thousand Run, Star Orbit) are 3D badges you can turn with the mouse, with a certificate on the back.
+- New achievement No. 036, Star Orbit: flawless full-speed runs on 10 different songs.
+- Collecting all 36 now gives you a 3D piano album. Open it from the collection: each card is a key, and the keys play.
+
+### Changed
+
+- The Complete card has no number of its own any more and needs all 36 cards, Star Orbit included. If you already have it, you keep it.
+
+### Fixed
+
+- A card earned while the records file could not be saved is written with the next save that works, so it is no longer lost when you restart the app.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
