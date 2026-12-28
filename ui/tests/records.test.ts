@@ -524,3 +524,40 @@ test('next: first_score is set by the first full run and never changes', () => {
   const second = applyRun(first.record, makeRun({ notes: makeRun().notes.map((n) => ({ ...n, hit: false, offset_ms: undefined })) }), plan, 4_000, 20);
   assert.equal(second.record.first_score, firstScore);
 });
+
+test('suggestionFor checks merged lit history rather than only lit_now', () => {
+  // First run lights segment 0 (100) and misses segment 1 (0).
+  const first = applyRun(
+    null,
+    makeRun({
+      notes: [
+        { time_ms: 0, hit: true, offset_ms: 0 },
+        { time_ms: 1_000, hit: true, offset_ms: 0 },
+        { time_ms: 2_000, hit: false },
+        { time_ms: 3_000, hit: false },
+      ],
+    }),
+    plan,
+    4_000,
+    10,
+  );
+  assert.deepEqual(first.record.segments.map((segment) => segment.lit), [true, false]);
+
+  // Second run: segment 0 scores 0 (already lit before), segment 1 scores 50 (still never lit).
+  const second = applyRun(
+    first.record,
+    makeRun({
+      notes: [
+        { time_ms: 0, hit: false },
+        { time_ms: 1_000, hit: false },
+        { time_ms: 2_000, hit: true, offset_ms: 0 },
+        { time_ms: 3_000, hit: false },
+      ],
+    }),
+    plan,
+    4_000,
+    20,
+  );
+  assert.deepEqual(second.outcome.segments.map((segment) => segment.score), [0, 50]);
+  assert.deepEqual(second.outcome.suggestion, { kind: 'slow_down', segment: 1, speed_pct: 80 });
+});

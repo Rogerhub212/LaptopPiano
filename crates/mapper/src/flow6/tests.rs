@@ -109,7 +109,7 @@ impl Metrics {
         self.pingpong as f64 / self.groups.max(1) as f64
     }
     fn k5(&self) -> Option<f64> {
-        (self.direction.1 > 0).then(|| self.direction.0 as f64 / self.direction.1 as f64)
+        (self.direction.1 > 0).then_some(self.direction.0 as f64 / self.direction.1 as f64)
     }
     fn k6_max(&self) -> f64 {
         *self.lane_counts.iter().max().unwrap() as f64 / self.notes.max(1) as f64

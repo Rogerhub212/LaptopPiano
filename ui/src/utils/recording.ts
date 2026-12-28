@@ -21,6 +21,7 @@ type OpenNote = {
 export class TakeRecorder {
   private readonly startPerfMs: number;
   private readonly openNotes = new Map<string, OpenNote>();
+  private readonly lastClosedNotes = new Map<string, TakeNote>();
   private readonly notes: TakeNote[] = [];
   private readonly pedals: TakePedal[] = [];
   private full = false;
@@ -44,8 +45,25 @@ export class TakeRecorder {
       return;
     }
     const key = this.key(pitch, channel);
-    if (this.openNotes.has(key)) {
-      this.noteOff(pitch, channel, perfMs);
+    const open = this.openNotes.get(key);
+    if (open) {
+      if (start_ms > open.start_ms) {
+        const closed: TakeNote = { ...open, end_ms: start_ms };
+        this.notes.push(closed);
+        this.lastClosedNotes.set(key, closed);
+      }
+      this.openNotes.delete(key);
+    } else {
+      const previous = this.lastClosedNotes.get(key);
+      if (previous && previous.end_ms > start_ms) {
+        if (start_ms > previous.start_ms) {
+          previous.end_ms = start_ms;
+        } else {
+          const idx = this.notes.lastIndexOf(previous);
+          if (idx >= 0) this.notes.splice(idx, 1);
+          this.lastClosedNotes.delete(key);
+        }
+      }
     }
     this.openNotes.set(key, { pitch, velocity, channel, program, start_ms });
   }
@@ -60,7 +78,9 @@ export class TakeRecorder {
     // note tail runs past duration_ms.
     const released = Math.min(MAX_TAKE_MS, this.time(perfMs));
     const end_ms = Math.min(MAX_TAKE_MS, Math.max(open.start_ms + MIN_NOTE_MS, released));
-    this.notes.push({ ...open, end_ms });
+    const closed: TakeNote = { ...open, end_ms };
+    this.notes.push(closed);
+    this.lastClosedNotes.set(key, closed);
     this.openNotes.delete(key);
   }
 

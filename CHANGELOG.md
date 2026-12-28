@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Rapidly re-pressed Freestyle notes on the same key and channel now end at or before the next press so exported `.mid` files no longer drop notes.
+- Post-run practice suggestions now count segments lit in earlier runs as lit, prioritizing segments that have never been lit yet.
+- Queued achievement cards now respect the next card's delay and recent Freestyle playing after the previous card exits.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

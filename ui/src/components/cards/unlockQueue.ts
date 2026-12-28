@@ -91,7 +91,7 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
 
   const nextStart = (): number | null => {
     if (active || busy || waiting.length === 0) return null;
-    return Math.max(idleSince + UNLOCK_DELAY_MS, ...waiting.map((item) => item.notBefore));
+    return Math.max(idleSince + UNLOCK_DELAY_MS, waiting[0].notBefore);
   };
 
   const open = (now: number) => {
@@ -200,7 +200,11 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
       else if (active.phase === 'settled') {
         active.phase = 'leaving';
         active.leavingAt = now;
-      } else open(now);
+      } else {
+        active = null;
+        const next = nextStart();
+        if (next !== null && now >= next) open(now);
+      }
       changed();
     },
 

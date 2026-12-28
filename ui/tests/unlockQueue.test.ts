@@ -176,3 +176,65 @@ test('the view says when a card is not on disk yet', () => {
   assert.equal(q.view?.unsaved, true);
   assert.equal(q.view?.tier, cardDef(gold)?.tier);
 });
+
+test('after exit, next card waits for its notBefore and latest touch without stalling wakeAt', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA], { source: 'result', now: T0 });
+  const tOpen = T0 + UNLOCK_DELAY_MS;
+  q.tick(tOpen);
+  assert.equal(q.view?.id, bronzeA);
+
+  // Enqueue a second card whose notBefore is later than bronzeA's exit time.
+  const tWork = tOpen + 500;
+  q.enqueue([gold], { source: 'work', now: tWork });
+  const tExitDone = tOpen + TIER_TIMING.bronze.autoLeave! + TIER_TIMING.bronze.leave;
+  assert.ok(tWork + UNLOCK_DELAY_MS < tExitDone);
+
+  // Touch freestyle while bronzeA is active; its wait extends past tExitDone.
+  const tTouch = tExitDone - 200;
+  q.touch(tTouch);
+  const tDueAfterTouch = tTouch + UNLOCK_DELAY_MS;
+
+  q.tick(tOpen + TIER_TIMING.bronze.settle);
+  q.tick(tOpen + TIER_TIMING.bronze.autoLeave!);
+  assert.equal(q.view?.phase, 'leaving');
+  q.tick(tExitDone);
+  assert.equal(q.view, null);
+  assert.equal(q.wakeAt, tDueAfterTouch);
+
+  q.tick(tDueAfterTouch - 1);
+  assert.equal(q.view, null);
+  q.tick(tDueAfterTouch);
+  assert.equal(q.view?.id, gold);
+
+  // Also verify notBefore alone delays the next card after a quick press-dismiss.
+  const q2 = createUnlockQueue();
+  q2.enqueue([gold], { source: 'result', now: T0 });
+  q2.tick(tOpen);
+  q2.shown(q2.view!.key, tOpen);
+  q2.press(tOpen + KEY_GUARD_MS, { key: true });
+  q2.press(tOpen + KEY_GUARD_MS, { key: true });
+  const leaveDone = q2.wakeAt!;
+  const laterEnqueue = leaveDone - 100;
+  q2.enqueue([goldB], { source: 'work', now: laterEnqueue });
+  q2.tick(leaveDone);
+  assert.equal(q2.view, null);
+  assert.equal(q2.wakeAt, laterEnqueue + UNLOCK_DELAY_MS);
+  q2.tick(q2.wakeAt!);
+  assert.equal(q2.view?.id, goldB);
+});
+
+test('earlier card is not blocked by a later card notBefore and opens immediately when due', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA], { source: 'result', now: T0 });
+  q.enqueue([gold], { source: 'work', now: T0 + 3_500 });
+  assert.equal(q.wakeAt, T0 + UNLOCK_DELAY_MS);
+  q.tick(T0 + UNLOCK_DELAY_MS);
+  assert.equal(q.view?.id, bronzeA);
+
+  q.tick(T0 + UNLOCK_DELAY_MS + TIER_TIMING.bronze.settle);
+  q.tick(T0 + UNLOCK_DELAY_MS + TIER_TIMING.bronze.autoLeave!);
+  const exitDone = q.wakeAt!;
+  q.tick(exitDone);
+  assert.equal(q.view?.id, gold);
+});
