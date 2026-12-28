@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_TAKE_MS } from '../src/types/freestyle.ts';
+import { parseTakeMidiForTest, takeToMidi } from '../src/utils/midiWrite.ts';
 import { TakeRecorder, takeTitle } from '../src/utils/recording.ts';
 
 test('records, closes repeated notes, clamps short notes and trims leading silence', () => {
@@ -150,4 +151,67 @@ test('notes pressed just before the 30-minute cap never end past it', () => {
   const take = recorder.finish(MAX_TAKE_MS + 5000, 120, 4);
   assert.ok(take);
   for (const note of take.notes) assert.ok(note.end_ms <= take.duration_ms, `${note.pitch} ends past duration`);
+});
+
+test('truncates rapid re-presses within 30ms so exported MIDI keeps all three notes', () => {
+  const held = new TakeRecorder(0);
+  held.noteOn(60, 90, 0, 0, 0);
+  held.noteOn(60, 95, 0, 0, 20);
+  held.noteOn(60, 100, 0, 0, 40);
+  held.noteOff(60, 0, 45);
+  const heldTake = held.finish(200, 120, 4);
+  assert.ok(heldTake);
+  assert.deepEqual(
+    heldTake.notes.map((note) => [note.start_ms, note.end_ms]),
+    [[0, 20], [20, 40], [40, 70]],
+  );
+  assert.equal(parseTakeMidiForTest(takeToMidi(heldTake)).notes.length, 3);
+
+  const tapped = new TakeRecorder(0);
+  tapped.noteOn(60, 90, 0, 0, 0);
+  tapped.noteOff(60, 0, 5);
+  tapped.noteOn(60, 95, 0, 0, 20);
+  tapped.noteOff(60, 0, 25);
+  tapped.noteOn(60, 100, 0, 0, 40);
+  tapped.noteOff(60, 0, 45);
+  const tappedTake = tapped.finish(200, 120, 4);
+  assert.ok(tappedTake);
+  assert.deepEqual(
+    tappedTake.notes.map((note) => [note.start_ms, note.end_ms]),
+    [[0, 20], [20, 40], [40, 70]],
+  );
+  assert.equal(parseTakeMidiForTest(takeToMidi(tappedTake)).notes.length, 3);
+});
+
+test('same-millisecond re-press leaves no zero-duration note and keeps the new note', () => {
+  const held = new TakeRecorder(0);
+  held.noteOn(60, 70, 0, 0, 100);
+  held.noteOn(60, 110, 0, 5, 100);
+  held.noteOff(60, 0, 200);
+  held.noteOn(62, 90, 0, 0, 300);
+  held.noteOff(62, 0, 400);
+  held.noteOn(64, 90, 0, 0, 500);
+  held.noteOff(64, 0, 600);
+  const heldTake = held.finish(700, 120, 4);
+  assert.ok(heldTake);
+  assert.equal(heldTake.notes.length, 3);
+  assert.ok(heldTake.notes.every((note) => note.end_ms > note.start_ms));
+  assert.equal(heldTake.notes[0].velocity, 110);
+  assert.equal(heldTake.notes[0].program, 5);
+
+  const released = new TakeRecorder(0);
+  released.noteOn(60, 70, 0, 0, 100);
+  released.noteOff(60, 0, 100);
+  released.noteOn(60, 110, 0, 5, 100);
+  released.noteOff(60, 0, 200);
+  released.noteOn(62, 90, 0, 0, 300);
+  released.noteOff(62, 0, 400);
+  released.noteOn(64, 90, 0, 0, 500);
+  released.noteOff(64, 0, 600);
+  const releasedTake = released.finish(700, 120, 4);
+  assert.ok(releasedTake);
+  assert.equal(releasedTake.notes.length, 3);
+  assert.ok(releasedTake.notes.every((note) => note.end_ms > note.start_ms));
+  assert.equal(releasedTake.notes[0].velocity, 110);
+  assert.equal(releasedTake.notes[0].program, 5);
 });

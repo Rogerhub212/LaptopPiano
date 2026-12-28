@@ -102,10 +102,14 @@ function weakestSegment(segments: readonly SegmentRunResult[]): SegmentRunResult
   return [...segments].sort((left, right) => (left.score as number) - (right.score as number) || left.index - right.index)[0];
 }
 
-function suggestionFor(result: readonly SegmentRunResult[], slow: boolean): Suggestion {
+function suggestionFor(
+  result: readonly SegmentRunResult[],
+  segments: readonly SegmentRecord[],
+  slow: boolean,
+): Suggestion {
   // PLAN §2.7：先挑覆盖、本局后仍未点亮、段分 < 85 的最低段；没有就挑覆盖且段分 < 85 的最低段。
   const weakCovered = result.filter((segment) => segment.covered && segment.score !== null && segment.score < 85);
-  const weakest = weakestSegment(weakCovered.filter((segment) => !segment.lit_now)) ?? weakestSegment(weakCovered);
+  const weakest = weakestSegment(weakCovered.filter((segment) => !segments[segment.index].lit)) ?? weakestSegment(weakCovered);
   if (weakest) {
     if (!slow && (weakest.score as number) < 75) return { kind: 'slow_down', segment: weakest.index, speed_pct: 80 };
     return { kind: 'practice_segment', segment: weakest.index };
@@ -256,7 +260,7 @@ export function applyRun(
     segments: segmentResults,
     timeline: timelineFor(plan, segmentResults, totalMs),
     milestones: makeMilestones(before, previousSegments, record, run, stars, bestBefore, newlyLit, countsAsPlay),
-    suggestion: suggestionFor(segmentResults, slow),
+    suggestion: suggestionFor(segmentResults, segments, slow),
   };
   return { record, outcome };
 }
