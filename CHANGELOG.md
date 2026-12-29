@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
 ### Fixed
 
 - Rapidly re-pressed Freestyle notes on the same key and channel now end at or before the next press so exported `.mid` files no longer drop notes.
