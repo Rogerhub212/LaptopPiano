@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-30
+
+### Changed
+
+- Bronze and silver achievement cards now wait in the corner until clicked (or confirmed with Enter / Space), showing their position in the batch and a "Show all" button when two or more remain.
+- Added an achievement overview modal to inspect all bronze and silver cards earned in a run at once before continuing to any gold or prism cards.
+- The result page now lists earned achievement cards immediately, keeping unrevealed gold and prism cards hidden as tier-only placeholders until their pop-up finishes.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

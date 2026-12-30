@@ -142,13 +142,20 @@ export interface CardStrings {
   close: string;
   /** Corner pop-up label above the card's name. */
   tierCard: { bronze: string; silver: string; gold: string; prism: string };
+  cornerCounter: (index: number, total: number) => string;
+  nextHint: string;
   collectHint: string;
+  showAll: string;
+  overviewTitle: (count: number, isRun: boolean) => string;
+  overviewCollect: string;
   /** The card is owned but could not be written to disk yet. */
   unsaved: string;
   /** Result page, after the pop-ups. */
   runGot: (names: string) => string;
+  moreTierCards: (tier: 'gold' | 'prism', count: number) => string;
   backfilled: (n: number) => string;
   gotCard: (names: string) => string;
+  unrevealedCard: (tier: 'gold' | 'prism') => string;
   recordsUnavailable: string;
   loadFailed: string;
   /** Fixed lines printed on the design's card backs, keyed by their zh text. */
@@ -731,11 +738,18 @@ export const STRINGS: Record<Locale, Strings> = {
       openComplete: '打开琴册',
       close: '关闭',
       tierCard: { bronze: '铜卡', silver: '银卡', gold: '金卡', prism: '幻彩卡' },
+      cornerCounter: (index, total) => `第 ${index} / ${total} 张`,
+      nextHint: '点一下看下一张',
       collectHint: '点一下收下',
+      showAll: '全部展开',
+      overviewTitle: (count, isRun) => (isRun ? `本局获得 ${count} 张成就卡` : `获得 ${count} 张成就卡`),
+      overviewCollect: '收下',
       unsaved: '这张卡暂时没存上，下次存记录时会自动补上。',
       runGot: (names) => `这一局得到：${names}`,
+      moreTierCards: (tier, count) => (tier === 'prism' ? `还有 ${count} 张彩色卡` : `还有 ${count} 张金卡`),
       backfilled: (n) => `补发了 ${n} 张成就卡`,
       gotCard: (names) => `得到成就卡：${names}`,
+      unrevealedCard: (tier) => (tier === 'prism' ? '获得 1 张彩色卡' : '获得 1 张金卡'),
       recordsUnavailable: '练习记录读不了，这次成就卡先不记，弹琴和作品不受影响。',
       loadFailed: '卡面没加载出来，稍后再打开试试。',
       backText: {},
@@ -1113,11 +1127,22 @@ export const STRINGS: Record<Locale, Strings> = {
       openComplete: 'Open piano album',
       close: 'Close',
       tierCard: { bronze: 'Bronze card', silver: 'Silver card', gold: 'Gold card', prism: 'Prism card' },
+      cornerCounter: (index, total) => `${index} / ${total}`,
+      nextHint: 'Click for next',
       collectHint: 'Click to collect',
+      showAll: 'Show all',
+      overviewTitle: (count, isRun) =>
+        isRun ? `Earned ${count} card${count === 1 ? '' : 's'} this run` : `Earned ${count} card${count === 1 ? '' : 's'}`,
+      overviewCollect: 'Collect',
       unsaved: "This card isn't saved yet. It will be saved the next time your records update.",
       runGot: (names) => `Earned this run: ${names}`,
+      moreTierCards: (tier, count) =>
+        tier === 'prism'
+          ? `${count} more Prism card${count === 1 ? '' : 's'}`
+          : `${count} more Gold card${count === 1 ? '' : 's'}`,
       backfilled: (n) => `${n} achievement card${n > 1 ? 's' : ''} added from your past play`,
       gotCard: (names) => `New card: ${names}`,
+      unrevealedCard: (tier) => (tier === 'prism' ? 'Earned 1 Prism card' : 'Earned 1 Gold card'),
       recordsUnavailable: "Your practice log can't be read, so cards aren't saved for now. Playing and takes still work.",
       loadFailed: "The cards didn't load. Try opening the album again later.",
       backText: {

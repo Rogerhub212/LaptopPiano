@@ -12,9 +12,11 @@ import { KeyboardMap, syncKeyboardMap } from './components/KeyboardMap';
 import { PedalFooter } from './components/PedalFooter';
 import { ResultCard, type ResultView } from './components/ResultCard';
 import { CardAlbum } from './components/cards/CardAlbum';
-import { cardDef, grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
+import { ResultCardsSummary } from './components/cards/ResultCardsSummary';
+import { grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
 import { createPendingAchievements } from './components/cards/pendingAchievements';
 import { UnlockPopup } from './components/cards/unlock/UnlockPopup';
+import { albumAchievementsWithoutPending } from './components/cards/unlockQueue';
 import { useUnlockQueue } from './components/cards/useUnlockQueue';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
@@ -176,13 +178,6 @@ function formatKeyLabel(k: string): string {
 const playAlbumKey = (midi: number, velocity: number) => backend.noteOn(midi, velocity, false, 0, 0, false);
 const releaseAlbumKey = (midi: number) => backend.noteOff(midi, false, 0, false);
 
-function cardNames(ids: string[], locale: Locale): string {
-  return ids
-    .map((id) => cardDef(id)?.name[locale])
-    .filter(Boolean)
-    .join(locale === 'zh' ? '、' : ', ');
-}
-
 function extOf(path: string): string {
   const idx = path.lastIndexOf('.');
   return idx >= 0 ? path.slice(idx).toLowerCase() : '';
@@ -308,7 +303,16 @@ export const App: React.FC = () => {
   const resultSeqRef = useRef(0);
   /** Granted cards whose save failed: they go out with every later meta save until one works. */
   const pendingCardsRef = useRef(createPendingAchievements());
-  const { queue: unlockQueue, view: unlockView } = useUnlockQueue();
+  const {
+    queue: unlockQueue,
+    view: unlockView,
+    overview: unlockOverview,
+    revision: unlockRevision,
+  } = useUnlockQueue();
+  const albumAchievements = useMemo(
+    () => albumAchievementsWithoutPending(achievements, unlockQueue),
+    [achievements, unlockQueue, unlockRevision],
+  );
   /** Every way out of the result page: its cards are owned already, only their show stops. */
   const closeResult = useCallback(() => {
     resultSeqRef.current += 1;
@@ -2937,12 +2941,14 @@ export const App: React.FC = () => {
           onPracticeFromCell={handlePracticeFromCell}
           onClose={closeResult}
           below={
-            resultCards.seq === resultSeqRef.current &&
-            resultCards.ids.length > 0 &&
-            !unlockQueue.has('result') ? (
-              <p className="result-gotcards">
-                {t.cards.runGot(cardNames(resultCards.ids, locale))}
-              </p>
+            resultCards.seq === resultSeqRef.current && resultCards.ids.length > 0 ? (
+              <ResultCardsSummary
+                locale={locale}
+                cardIds={resultCards.ids}
+                isPending={(id) => unlockQueue.isPending('result', id)}
+                achievements={achievements}
+                songs={Object.fromEntries(recordsRef.current)}
+              />
             ) : null
           }
         />
@@ -2951,7 +2957,7 @@ export const App: React.FC = () => {
       {albumOpen && (
         <CardAlbum
           locale={locale}
-          achievements={achievements}
+          achievements={albumAchievements}
           songs={Object.fromEntries(recordsRef.current)}
           onClose={() => setAlbumOpen(false)}
           noteOn={playAlbumKey}
@@ -2963,6 +2969,7 @@ export const App: React.FC = () => {
         locale={locale}
         queue={unlockQueue}
         view={unlockView}
+        overview={unlockOverview}
         achievements={achievements}
         songs={Object.fromEntries(recordsRef.current)}
         volume={audioSettings.master_volume}
