@@ -7,7 +7,7 @@ import { loadCardRuntime, prefersReducedMotion, type CardElement, type CardRunti
 import { CardView } from '../CardView';
 import { ALBUM_SIGNATURE, albumCardList, certView, unlockDate } from '../certView';
 import { acquireScene } from '../sceneLease';
-import { TIER_TIMING, type UnlockOverview, type UnlockQueue, type UnlockView } from '../unlockQueue';
+import { TIER_TIMING, type UnlockOverview, type UnlockPhase, type UnlockQueue, type UnlockView } from '../unlockQueue';
 import { clamp01, easeOut, smooth } from './ease';
 import type { UnlockScene, UnlockSubject } from './scene';
 import { playUnlockSound, type UnlockSound } from './sound';
@@ -465,6 +465,16 @@ function drawMotes(canvas: HTMLCanvasElement, t: number): void {
   pen.globalAlpha = 1;
 }
 
+export function unlockShowAriaLabel(
+  tier: 'gold' | 'prism',
+  phase: UnlockPhase,
+  cardName: string,
+  locale: Locale,
+): string {
+  const c = STRINGS[locale].cards;
+  return phase === 'show' ? c.unrevealedCard(tier) : c.gotCard(cardName);
+}
+
 /** 金: a line of light (the card's edge), it turns open, a soft light sweeps over. */
 const GoldShow: React.FC<ShowProps> = (props) => {
   const { view, def, queue, locale, runtime, reduced, volume } = props;
@@ -477,6 +487,7 @@ const GoldShow: React.FC<ShowProps> = (props) => {
   const restRef = useRef(false);
   const tap = useTap(queue);
   const end = TIER_TIMING.gold.settle / 1000;
+  const revealed = view.phase !== 'show';
   useUnlockSound(view, true, volume, reduced);
   useShowClock(view, true, ({ t, x }) => {
     const veil = veilRef.current;
@@ -523,15 +534,15 @@ const GoldShow: React.FC<ShowProps> = (props) => {
       data-phase={view.phase}
       role="dialog"
       aria-modal="true"
-      aria-label={STRINGS[locale].cards.gotCard(def.name[locale])}
+      aria-label={unlockShowAriaLabel('gold', view.phase, def.name[locale], locale)}
       {...tap}
     >
       <div ref={veilRef} className="unlock-veil" />
       <div ref={haloRef} className="unlock-halo" />
       <canvas ref={motesRef} className="unlock-motes" />
       <div ref={lineRef} className="unlock-line" />
-      <div ref={hostRef} className="unlock-card">
-        {!runtime && <CardText def={def} locale={locale} />}
+      <div ref={hostRef} className="unlock-card" aria-hidden={!revealed || undefined}>
+        {!runtime && revealed && <CardText def={def} locale={locale} />}
       </div>
       <Caption {...props} title={false} />
     </div>
@@ -546,12 +557,13 @@ const CardText: React.FC<{ def: CardDef; locale: Locale }> = ({ def, locale }) =
   </div>
 );
 
-const Caption: React.FC<ShowProps & { title: boolean }> = ({ view, def, locale, title }) => {
+const Caption: React.FC<ShowProps & { title: boolean; revealed?: boolean }> = ({ view, def, locale, title, revealed }) => {
   const c = STRINGS[locale].cards;
+  const showTitle = title && (revealed ?? view.phase !== 'show');
   return (
     <div className={`unlock-caption${view.phase === 'settled' ? ' on' : ''}`} aria-live="polite">
       {view.unsaved && <p className="unlock-unsaved">{c.unsaved}</p>}
-      {title && (
+      {showTitle && (
         <div>
           <h2>{def.name[locale]}</h2>
           <p>{def.how[locale]}</p>
@@ -573,6 +585,8 @@ const PrismShow: React.FC<ShowProps> = (props) => {
   const [stage, setStage] = useState<'loading' | 'scene' | 'flat'>('loading');
   const tap = useTap(queue);
   const cert = certView(def, achievements[def.id], songs, locale);
+  const revealed = view.phase !== 'show' || stage === 'flat';
+  const effectivePhase: UnlockPhase = stage === 'flat' && view.phase === 'show' ? 'settled' : view.phase;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -643,7 +657,7 @@ const PrismShow: React.FC<ShowProps> = (props) => {
       data-stage={stage}
       role="dialog"
       aria-modal="true"
-      aria-label={STRINGS[locale].cards.gotCard(def.name[locale])}
+      aria-label={unlockShowAriaLabel('prism', effectivePhase, def.name[locale], locale)}
       {...tap}
     >
       <div ref={veilRef} className="unlock-veil" />
@@ -665,7 +679,7 @@ const PrismShow: React.FC<ShowProps> = (props) => {
           )}
         </div>
       )}
-      <Caption {...props} title />
+      <Caption {...props} title revealed={revealed} />
     </div>
   );
 };

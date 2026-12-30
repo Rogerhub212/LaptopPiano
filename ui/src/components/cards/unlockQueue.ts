@@ -340,15 +340,12 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
       return true;
     },
 
-    /** Closes the overview modal and starts any remaining gold/prism cards immediately. */
+    /** Closes the overview modal and starts any due remaining cards. */
     closeOverview(now: number): void {
       if (!overview) return;
-      const src = overview.source;
       overview = null;
-      if (!busy && waiting.length > 0) {
-        const next = nextStart();
-        if (waiting[0].source === src || (next !== null && now >= next)) open(now);
-      }
+      const next = nextStart();
+      if (next !== null && now >= next) open(now);
       changed();
     },
 

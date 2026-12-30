@@ -387,3 +387,39 @@ test('consecutive runs do not leak seenCorner or overview cards across runs', ()
   assert.equal(q.expandAll(tRun2 + UNLOCK_DELAY_MS + 50), true);
   assert.deepEqual(q.overview?.ids, [silver, silverB]);
 });
+
+test('closeOverview respects notBefore and touch delays via nextStart even for same-source cards', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA, bronzeB], { source: 'result', now: T0 });
+  const tOpen = T0 + UNLOCK_DELAY_MS;
+  q.tick(tOpen);
+  assert.equal(q.expandAll(tOpen + 50), true);
+  assert.ok(q.overview);
+
+  // A new gold card from the same source arrives while the overview modal is open.
+  const tNewCard = tOpen + 200;
+  q.enqueue([gold], { source: 'result', now: tNewCard });
+  const tClose = tOpen + 500;
+  q.closeOverview(tClose);
+
+  assert.equal(q.overview, null);
+  assert.equal(q.view, null, 'new same-source card must still wait for its notBefore');
+  assert.equal(q.wakeAt, tNewCard + UNLOCK_DELAY_MS);
+  q.tick(tNewCard + UNLOCK_DELAY_MS - 1);
+  assert.equal(q.view, null);
+  q.tick(tNewCard + UNLOCK_DELAY_MS);
+  assert.equal(q.view?.id, gold);
+
+  // Freestyle touch during overview also delays the next card via nextStart().
+  const q2 = createUnlockQueue();
+  q2.enqueue([bronzeA, bronzeB, gold], { source: 'result', now: T0 });
+  q2.tick(tOpen);
+  assert.equal(q2.expandAll(tOpen + 50), true);
+  const tTouch = tOpen + 400;
+  q2.touch(tTouch);
+  q2.closeOverview(tOpen + 500);
+  assert.equal(q2.view, null);
+  assert.equal(q2.wakeAt, tTouch + UNLOCK_DELAY_MS);
+  q2.tick(tTouch + UNLOCK_DELAY_MS);
+  assert.equal(q2.view?.id, gold);
+});

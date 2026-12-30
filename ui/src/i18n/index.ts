@@ -155,6 +155,7 @@ export interface CardStrings {
   moreTierCards: (tier: 'gold' | 'prism', count: number) => string;
   backfilled: (n: number) => string;
   gotCard: (names: string) => string;
+  unrevealedCard: (tier: 'gold' | 'prism') => string;
   recordsUnavailable: string;
   loadFailed: string;
   /** Fixed lines printed on the design's card backs, keyed by their zh text. */
@@ -748,6 +749,7 @@ export const STRINGS: Record<Locale, Strings> = {
       moreTierCards: (tier, count) => (tier === 'prism' ? `还有 ${count} 张彩色卡` : `还有 ${count} 张金卡`),
       backfilled: (n) => `补发了 ${n} 张成就卡`,
       gotCard: (names) => `得到成就卡：${names}`,
+      unrevealedCard: (tier) => (tier === 'prism' ? '获得 1 张彩色卡' : '获得 1 张金卡'),
       recordsUnavailable: '练习记录读不了，这次成就卡先不记，弹琴和作品不受影响。',
       loadFailed: '卡面没加载出来，稍后再打开试试。',
       backText: {},
@@ -1140,6 +1142,7 @@ export const STRINGS: Record<Locale, Strings> = {
           : `${count} more Gold card${count === 1 ? '' : 's'}`,
       backfilled: (n) => `${n} achievement card${n > 1 ? 's' : ''} added from your past play`,
       gotCard: (names) => `New card: ${names}`,
+      unrevealedCard: (tier) => (tier === 'prism' ? 'Earned 1 Prism card' : 'Earned 1 Gold card'),
       recordsUnavailable: "Your practice log can't be read, so cards aren't saved for now. Playing and takes still work.",
       loadFailed: "The cards didn't load. Try opening the album again later.",
       backText: {
