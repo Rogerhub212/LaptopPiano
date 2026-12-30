@@ -10,8 +10,8 @@ import {
 import { CARD_DEFS } from '../src/utils/cards.ts';
 
 const ofTier = (tier: string) => CARD_DEFS.filter((d) => d.tier === tier).map((d) => d.id);
-const [bronzeA, bronzeB] = ofTier('bronze');
-const [silver] = ofTier('silver');
+const [bronzeA, bronzeB, bronzeC] = ofTier('bronze');
+const [silver, silverB] = ofTier('silver');
 const [gold, goldB] = ofTier('gold');
 const T0 = 10_000;
 
@@ -73,19 +73,22 @@ test('keys are ignored for 350 ms and while repeating; clicks are not', () => {
   assert.equal(q.press(next + 1300 + KEY_GUARD_MS, { key: true }), 'settled');
 });
 
-test('gold settles by itself and then waits; corner cards leave by themselves', () => {
+test('gold, bronze, and silver settle by themselves and wait until clicked or pressed', () => {
   const g = opened([gold]);
   g.q.tick(g.at + TIER_TIMING.gold.settle);
   assert.equal(g.q.view?.phase, 'settled');
   assert.equal(g.q.wakeAt, null);
 
-  const b = opened([bronzeA]);
-  b.q.tick(b.at + TIER_TIMING.bronze.settle);
-  assert.equal(b.q.view?.phase, 'settled');
-  b.q.tick(b.at + TIER_TIMING.bronze.autoLeave!);
-  assert.equal(b.q.view?.phase, 'leaving');
-  b.q.tick(b.q.wakeAt!);
-  assert.equal(b.q.view, null);
+  for (const id of [bronzeA, silver]) {
+    assert.equal(TIER_TIMING[cardDef(id)!.tier].autoLeave, null);
+    const c = opened([id]);
+    c.q.tick(c.at + TIER_TIMING[cardDef(id)!.tier].settle);
+    assert.equal(c.q.view?.phase, 'settled');
+    assert.equal(c.q.wakeAt, null);
+    c.q.tick(c.at + 60_000);
+    assert.equal(c.q.view?.id, id);
+    assert.equal(c.q.view?.phase, 'settled');
+  }
 });
 
 test('a prism show starts when its scene is ready, and can be left while loading', () => {
@@ -183,11 +186,13 @@ test('after exit, next card waits for its notBefore and latest touch without sta
   const tOpen = T0 + UNLOCK_DELAY_MS;
   q.tick(tOpen);
   assert.equal(q.view?.id, bronzeA);
+  q.shown(q.view!.key, tOpen);
 
   // Enqueue a second card whose notBefore is later than bronzeA's exit time.
   const tWork = tOpen + 500;
   q.enqueue([gold], { source: 'work', now: tWork });
-  const tExitDone = tOpen + TIER_TIMING.bronze.autoLeave! + TIER_TIMING.bronze.leave;
+  const tDismiss = tOpen + 3750;
+  const tExitDone = tDismiss + TIER_TIMING.bronze.leave;
   assert.ok(tWork + UNLOCK_DELAY_MS < tExitDone);
 
   // Touch freestyle while bronzeA is active; its wait extends past tExitDone.
@@ -196,7 +201,7 @@ test('after exit, next card waits for its notBefore and latest touch without sta
   const tDueAfterTouch = tTouch + UNLOCK_DELAY_MS;
 
   q.tick(tOpen + TIER_TIMING.bronze.settle);
-  q.tick(tOpen + TIER_TIMING.bronze.autoLeave!);
+  assert.equal(q.press(tDismiss, { key: true }), 'leaving');
   assert.equal(q.view?.phase, 'leaving');
   q.tick(tExitDone);
   assert.equal(q.view, null);
@@ -231,10 +236,154 @@ test('earlier card is not blocked by a later card notBefore and opens immediatel
   assert.equal(q.wakeAt, T0 + UNLOCK_DELAY_MS);
   q.tick(T0 + UNLOCK_DELAY_MS);
   assert.equal(q.view?.id, bronzeA);
+  q.shown(q.view!.key, T0 + UNLOCK_DELAY_MS);
 
   q.tick(T0 + UNLOCK_DELAY_MS + TIER_TIMING.bronze.settle);
-  q.tick(T0 + UNLOCK_DELAY_MS + TIER_TIMING.bronze.autoLeave!);
+  assert.equal(q.press(T0 + UNLOCK_DELAY_MS + 3_750, { key: true }), 'leaving');
   const exitDone = q.wakeAt!;
   q.tick(exitDone);
   assert.equal(q.view?.id, gold);
+});
+
+test('corner cards advance one by one with accurate counters and zero counters on gold/prism', () => {
+  const { q, at } = opened([bronzeA, silver, gold]);
+  let now = at;
+
+  assert.deepEqual(
+    [q.view?.id, q.view?.cornerIndex, q.view?.cornerTotal, q.view?.cornerRemaining],
+    [bronzeA, 1, 2, 2],
+  );
+  q.tick(now + TIER_TIMING.bronze.settle);
+  assert.equal(q.view?.phase, 'settled');
+  now += TIER_TIMING.bronze.settle;
+  assert.equal(q.press(now, { key: true }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  q.shown(q.view!.key, now);
+
+  assert.deepEqual(
+    [q.view?.id, q.view?.cornerIndex, q.view?.cornerTotal, q.view?.cornerRemaining],
+    [silver, 2, 2, 1],
+  );
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+
+  assert.deepEqual(
+    [q.view?.id, q.view?.cornerIndex, q.view?.cornerTotal, q.view?.cornerRemaining],
+    [gold, 0, 0, 0],
+  );
+});
+
+test('expandAll is unavailable for a single corner card, on the last corner card, or on gold/prism', () => {
+  const single = opened([bronzeA, gold]);
+  assert.equal(single.q.view?.cornerRemaining, 1);
+  assert.equal(single.q.expandAll(single.at + 100), false);
+  assert.equal(single.q.overview, null);
+
+  const pair = opened([bronzeA, bronzeB]);
+  assert.equal(pair.q.view?.cornerRemaining, 2);
+  assert.equal(pair.q.press(pair.at + 10, { key: false }), 'settled');
+  assert.equal(pair.q.press(pair.at + 20, { key: false }), 'leaving');
+  assert.equal(pair.q.expandAll(pair.at + 30), false, 'cannot expand while leaving');
+  pair.q.tick(pair.q.wakeAt!);
+  assert.equal(pair.q.view?.id, bronzeB);
+  assert.equal(pair.q.view?.cornerRemaining, 1);
+  assert.equal(pair.q.expandAll(pair.at + 1000), false, 'cannot expand on the last corner card');
+
+  const goldOnly = opened([gold, goldB]);
+  assert.equal(goldOnly.q.expandAll(goldOnly.at + 100), false);
+});
+
+test('expandAll gathers seen + remaining corner cards, preserves pending gold/prism, and continues to gold/prism', () => {
+  const { q, at } = opened([bronzeA, bronzeB, silver, gold, 'card_37']);
+  let now = at;
+
+  assert.equal(q.isPending('result', gold), true);
+  assert.equal(q.isPending('result', 'card_37'), true);
+
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.equal(q.view?.id, bronzeB);
+  assert.equal(q.view?.cornerIndex, 2);
+  assert.equal(q.view?.cornerTotal, 3);
+  assert.equal(q.view?.cornerRemaining, 2);
+
+  assert.equal(q.expandAll(now + 50), true);
+  assert.equal(q.view, null);
+  assert.equal(q.wakeAt, null);
+  assert.deepEqual(q.overview?.ids, [bronzeA, bronzeB, silver]);
+  assert.equal(q.overview?.unrevealedGold, 1);
+  assert.equal(q.overview?.unrevealedPrism, 1);
+  assert.equal(q.isPending('result', gold), true);
+  assert.equal(q.isPending('result', 'card_37'), true);
+
+  q.closeOverview(now + 500);
+  assert.equal(q.overview, null);
+  assert.equal(q.view?.id, gold);
+  assert.equal(q.isPending('result', bronzeA), false);
+  assert.equal(q.isPending('result', bronzeB), false);
+  assert.equal(q.isPending('result', silver), false);
+  assert.equal(q.isPending('result', gold), true, 'gold stays pending until its popup finishes');
+  assert.equal(q.isPending('result', 'card_37'), true);
+
+  assert.equal(q.press(now + 510, { key: false }), 'settled');
+  assert.equal(q.press(now + 520, { key: false }), 'leaving');
+  assert.equal(q.isPending('result', gold), true, 'still leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.equal(q.isPending('result', gold), false);
+  assert.equal(q.view?.id, 'card_37');
+  assert.equal(q.isPending('result', 'card_37'), true);
+});
+
+test('mid-queue cancel(result) clears result corner/overview state without dropping work cards', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA, bronzeB, bronzeC, gold], { source: 'result', now: T0 });
+  q.enqueue([silver], { source: 'work', now: T0 + 100 });
+  const tOpen = T0 + UNLOCK_DELAY_MS;
+  q.tick(tOpen);
+  assert.equal(q.view?.id, bronzeA);
+  assert.equal(q.press(tOpen + 10, { key: false }), 'settled');
+  assert.equal(q.press(tOpen + 20, { key: false }), 'leaving');
+  const t2 = q.wakeAt!;
+  q.tick(t2);
+  assert.equal(q.view?.id, bronzeB);
+
+  assert.equal(q.expandAll(t2 + 50), true);
+  assert.ok(q.overview);
+  q.cancel('result');
+  assert.equal(q.overview, null);
+  assert.equal(q.view, null);
+  assert.equal(q.has('result'), false);
+  assert.equal(q.has('work'), true);
+  q.tick(q.wakeAt!);
+  assert.equal(q.view?.id, silver);
+  assert.equal(q.view?.cornerIndex, 1);
+  assert.equal(q.view?.cornerTotal, 1);
+});
+
+test('consecutive runs do not leak seenCorner or overview cards across runs', () => {
+  const q = createUnlockQueue();
+  q.enqueue([bronzeA, bronzeB], { source: 'result', now: T0 });
+  let now = T0 + UNLOCK_DELAY_MS;
+  q.tick(now);
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.equal(q.view?.id, bronzeB);
+
+  q.cancel('result');
+  assert.equal(q.view, null);
+
+  const tRun2 = now + 2000;
+  q.enqueue([silver, silverB], { source: 'result', now: tRun2 });
+  q.tick(tRun2 + UNLOCK_DELAY_MS);
+  assert.deepEqual([q.view?.id, q.view?.cornerIndex, q.view?.cornerTotal], [silver, 1, 2]);
+  assert.equal(q.expandAll(tRun2 + UNLOCK_DELAY_MS + 50), true);
+  assert.deepEqual(q.overview?.ids, [silver, silverB]);
 });

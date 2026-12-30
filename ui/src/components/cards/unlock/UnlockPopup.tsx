@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { STRINGS, type Locale } from '../../../i18n';
 import type { CardDef } from '../../../types/cards';
 import type { AchievementEntry, SongRecord } from '../../../types/records';
@@ -7,7 +7,7 @@ import { loadCardRuntime, prefersReducedMotion, type CardElement, type CardRunti
 import { CardView } from '../CardView';
 import { ALBUM_SIGNATURE, albumCardList, certView, unlockDate } from '../certView';
 import { acquireScene } from '../sceneLease';
-import { TIER_TIMING, type UnlockQueue, type UnlockView } from '../unlockQueue';
+import { TIER_TIMING, type UnlockOverview, type UnlockQueue, type UnlockView } from '../unlockQueue';
 import { clamp01, easeOut, smooth } from './ease';
 import type { UnlockScene, UnlockSubject } from './scene';
 import { playUnlockSound, type UnlockSound } from './sound';
@@ -16,6 +16,7 @@ interface UnlockPopupProps {
   locale: Locale;
   queue: UnlockQueue;
   view: UnlockView | null;
+  overview?: UnlockOverview | null;
   achievements: Record<string, AchievementEntry>;
   songs: Record<string, SongRecord>;
   /** App master volume, 0..1. */
@@ -36,11 +37,14 @@ const LOAD_LIMIT_MS = 15000;
 const MOTES = 90;
 
 /** While a card is up, no key reaches the page; neither does the rest of a press that closed it. */
-function useUnlockKeys(queue: UnlockQueue): void {
+function useUnlockKeys(queue: UnlockQueue, overview: UnlockOverview | null): void {
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
   useEffect(() => {
     const held = new Set<string>();
     const onDown = (e: KeyboardEvent) => {
-      if (!queue.view) {
+      const ov = overviewRef.current ?? queue.overview;
+      if (!queue.view && !ov) {
         if (e.repeat && held.has(e.code)) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -52,11 +56,33 @@ function useUnlockKeys(queue: UnlockQueue): void {
       e.stopImmediatePropagation();
       // A key held since before the card opened keeps its keyup: the piano still has to release it.
       if (!e.repeat) held.add(e.code);
+      if (ov) {
+        if (PRESS_KEYS.includes(e.key)) {
+          e.preventDefault();
+          if (e.repeat) return;
+          if (e.key === 'Escape' || performance.now() - ov.openedAt >= 150) {
+            queue.closeOverview(performance.now());
+          }
+        } else if (e.key === 'Tab') {
+          e.preventDefault();
+        }
+        return;
+      }
       if (PRESS_KEYS.includes(e.key)) {
         e.preventDefault();
+        if (
+          (e.key === 'Enter' || e.key === ' ') &&
+          e.target instanceof HTMLElement &&
+          e.target.closest('.unlock-view-all')
+        ) {
+          if (!e.repeat) queue.expandAll(performance.now());
+          return;
+        }
         queue.press(performance.now(), { key: true, repeat: e.repeat });
       } else if (e.key === 'Tab') {
         e.preventDefault();
+        const showAllBtn = document.querySelector<HTMLButtonElement>('.unlock-view-all');
+        if (showAllBtn) showAllBtn.focus();
       }
     };
     const onUp = (e: KeyboardEvent) => {
@@ -198,6 +224,112 @@ function useCardFace(
   return { hostRef, cardRef };
 }
 
+/** Obstacle measurement and non-overlapping corner placement. */
+interface BoxRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface CornerLayout {
+  compact: boolean;
+  width: number | null;
+  cardW: number;
+  right: number;
+  bottom: number;
+  scale: number;
+}
+
+const OBSTACLE_SELECTOR =
+  '.result-card, .result-actions button, .result-close, .result-cards-summary';
+
+function measureObstacles(): BoxRect[] {
+  const out: BoxRect[] = [];
+  document.querySelectorAll(OBSTACLE_SELECTOR).forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      out.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    }
+  });
+  return out;
+}
+
+function rectsOverlap(a: BoxRect, b: BoxRect, pad = 0): boolean {
+  return !(
+    a.right + pad <= b.left ||
+    a.left - pad >= b.right ||
+    a.bottom + pad <= b.top ||
+    a.top - pad >= b.bottom
+  );
+}
+
+function computeCornerLayout(measuredW = 0, measuredH = 0): CornerLayout {
+  if (typeof window === 'undefined') {
+    return { compact: false, width: null, cardW: 104, right: 26, bottom: 150, scale: 1 };
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const obstacles = measureObstacles();
+  const estW = Math.max(336, measuredW || 336);
+  const estH = Math.max(195, measuredH || 195);
+  const defaultRect: BoxRect = {
+    left: vw - 26 - estW,
+    right: vw - 26,
+    top: vh - 150 - estH,
+    bottom: vh - 150,
+  };
+  const defaultFits =
+    defaultRect.left >= 12 &&
+    defaultRect.top >= 12 &&
+    !obstacles.some((o) => rectsOverlap(defaultRect, o, 12));
+  if (defaultFits) {
+    return { compact: false, width: null, cardW: 104, right: 26, bottom: 150, scale: 1 };
+  }
+
+  const right = 14;
+  const bottom = 16;
+  const obsRight = obstacles.length ? Math.max(...obstacles.map((r) => r.right)) : 0;
+  const availW = obsRight > 0 ? Math.max(120, vw - obsRight - 12 - right) : Math.max(180, vw - 28);
+  const availH = Math.max(120, vh - 16 - bottom);
+  let width: number;
+  let cardW: number;
+  if (availW >= 290) {
+    width = Math.min(310, availW);
+    cardW = 72;
+  } else if (availW >= 210) {
+    width = Math.min(240, availW);
+    cardW = 48;
+  } else {
+    width = 220;
+    cardW = 44;
+  }
+  const actualW = Math.max(width, measuredW > 0 && measuredW <= width + 24 ? measuredW : width);
+  const actualH = measuredH > 0 ? measuredH : 160;
+  const scaleW = actualW > availW ? availW / actualW : 1;
+  const scaleH = actualH > availH ? availH / actualH : 1;
+  const scale = Math.floor(Math.max(0.55, Math.min(1, scaleW, scaleH)) * 1000) / 1000;
+  return { compact: true, width, cardW, right, bottom, scale };
+}
+
+function useLayoutTick(): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick((v) => v + 1);
+    window.addEventListener('resize', bump);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(bump) : null;
+    const stack = document.querySelector('.result-stack');
+    const card = document.querySelector('.result-card');
+    if (observer && stack) observer.observe(stack);
+    if (observer && card) observer.observe(card);
+    return () => {
+      window.removeEventListener('resize', bump);
+      observer?.disconnect();
+    };
+  }, []);
+  return tick;
+}
+
 /** 铜 / 银: a small card slides into the corner, turns over and leaves by itself. */
 const CornerShow: React.FC<ShowProps> = (props) => {
   const { view, def, queue, locale, runtime, reduced, volume } = props;
@@ -205,31 +337,88 @@ const CornerShow: React.FC<ShowProps> = (props) => {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const { hostRef, cardRef } = useCardFace(runtime, props);
   const tap = useTap(queue);
+  const layoutTick = useLayoutTick();
+  const [layout, setLayout] = useState<CornerLayout>(() => computeCornerLayout());
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    const mw = el?.offsetWidth ?? 0;
+    const mh = el?.offsetHeight ?? 0;
+    const next = computeCornerLayout(mw, mh);
+    setLayout((prev) =>
+      prev.compact === next.compact &&
+      prev.width === next.width &&
+      prev.cardW === next.cardW &&
+      prev.right === next.right &&
+      prev.bottom === next.bottom &&
+      prev.scale === next.scale
+        ? prev
+        : next,
+    );
+  }, [layoutTick, view.key, view.cornerRemaining, locale]);
+
   useUnlockSound(view, true, volume, reduced);
   useShowClock(view, true, ({ t, x }) => {
     const box = boxRef.current;
     if (!box) return;
     const gone = smooth(0, 1, x ?? 0);
-    box.style.transform = reduced ? 'none' : `translateX(${(1 - easeOut(t / 0.55)) * 120 + gone * 120}%)`;
+    const sc = layoutRef.current.scale;
+    const scalePart = sc < 1 ? ` scale(${sc})` : '';
+    box.style.transform = reduced
+      ? scalePart.trim() || 'none'
+      : `translateX(${(1 - easeOut(t / 0.55)) * 120 + gone * 120}%)${scalePart}`;
     box.style.opacity = String(reduced ? 1 - gone : 1);
     cardRef.current?._set?.(0, reduced ? 0 : -180 * (1 - smooth(0.35, 1.35, t)), false);
     cardRef.current?.classList.toggle('swept', t > 1.35);
   });
+  const hint = view.cornerRemaining <= 1 ? c.collectHint : c.nextHint;
   return (
     <div
       ref={boxRef}
-      className={`unlock-corner ${view.tier}`}
+      className={`unlock-corner${layout.compact ? ' compact' : ''} ${view.tier}`}
       data-card={def.id}
       data-phase={view.phase}
+      style={{
+        right: layout.right,
+        bottom: layout.bottom,
+        width: layout.width ?? undefined,
+        transformOrigin: 'bottom right',
+      }}
       role="status"
       {...tap}
     >
-      <div ref={hostRef} className="unlock-corner-card" />
-      <div>
+      <span className="unlock-corner-counter" data-testid="card-counter">
+        {c.cornerCounter(view.cornerIndex, view.cornerTotal)}
+      </span>
+      <div
+        ref={hostRef}
+        className="unlock-corner-card"
+        style={{ width: layout.cardW, '--corner-card-w': `${layout.cardW}px` } as React.CSSProperties}
+      />
+      <div className="unlock-corner-body">
         <small>{c.tierCard[view.tier]}</small>
         <h3>{def.name[locale]}</h3>
         <p>{def.how[locale]}</p>
         {view.unsaved && <p className="unlock-unsaved">{c.unsaved}</p>}
+        <div className="unlock-corner-actions">
+          <p className={`unlock-corner-next${view.phase === 'settled' ? ' on' : ''}`}>{hint}</p>
+          {view.cornerRemaining >= 2 && (
+            <button
+              type="button"
+              className="unlock-view-all"
+              data-testid="show-all-btn"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                queue.expandAll(performance.now());
+              }}
+            >
+              {c.showAll}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -481,12 +670,146 @@ const PrismShow: React.FC<ShowProps> = (props) => {
   );
 };
 
+interface OverviewModalProps {
+  overview: UnlockOverview;
+  locale: Locale;
+  runtime: CardRuntime | null;
+  achievements: Record<string, AchievementEntry>;
+  songs: Record<string, SongRecord>;
+  onClose: () => void;
+}
+
+const OverviewModal: React.FC<OverviewModalProps> = ({
+  overview,
+  locale,
+  runtime,
+  achievements,
+  songs,
+  onClose,
+}) => {
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const collectBtnRef = useRef<HTMLButtonElement | null>(null);
+  const layoutTick = useLayoutTick();
+  void layoutTick;
+
+  const defs = useMemo(
+    () =>
+      overview.ids
+        .map((id) => cardDef(id))
+        .filter((d): d is CardDef => Boolean(d)),
+    [overview.ids],
+  );
+  const c = STRINGS[locale].cards;
+  const totalCount = defs.length + overview.unrevealedGold + overview.unrevealedPrism;
+  const title = c.overviewTitle(totalCount, overview.source === 'result');
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const cols = vw < 620 ? 1 : defs.length === 1 ? 1 : defs.length === 2 || defs.length === 4 ? 2 : 3;
+  const cardW = defs.length >= 7 ? 48 : defs.length >= 4 ? 54 : 62;
+
+  useEffect(() => {
+    collectBtnRef.current?.focus();
+  }, [overview.key]);
+
+  const handleBlankClick = (e: React.MouseEvent) => {
+    if (
+      e.target === backdropRef.current ||
+      e.target === panelRef.current ||
+      e.target === gridRef.current
+    ) {
+      onClose();
+    }
+  };
+
+  return (
+    <div
+      ref={backdropRef}
+      className="unlock-overview-backdrop"
+      data-testid="overview-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={handleBlankClick}
+    >
+      <div ref={panelRef} className="unlock-overview-panel" data-cols={cols}>
+        <h2 className="unlock-overview-title" data-testid="overview-title">
+          {title}
+        </h2>
+        <div
+          ref={gridRef}
+          className="unlock-overview-grid"
+          data-testid="overview-grid"
+          style={{ '--overview-cols': cols } as React.CSSProperties}
+        >
+          {defs.map((def) => (
+            <div
+              key={def.id}
+              className={`unlock-overview-item tier-${def.tier}`}
+              data-testid="overview-card"
+              data-card={def.id}
+              data-tier={def.tier}
+            >
+              <div className="unlock-overview-face" style={{ width: cardW }}>
+                {runtime ? (
+                  <CardView
+                    runtime={runtime}
+                    def={def}
+                    locale={locale}
+                    mode={{ kind: 'show' }}
+                    cert={certView(def, achievements[def.id], songs, locale)}
+                    width={cardW}
+                    label={def.name[locale]}
+                  />
+                ) : (
+                  <div className="unlock-overview-fallback" />
+                )}
+              </div>
+              <div className="unlock-overview-meta">
+                <small className={`unlock-overview-tier ${def.tier}`}>{c.tierCard[def.tier]}</small>
+                <strong className="unlock-overview-name">{def.name[locale]}</strong>
+                <p className="unlock-overview-how">{def.how[locale]}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+        {(overview.unrevealedGold > 0 || overview.unrevealedPrism > 0) && (
+          <div className="unlock-overview-more">
+            {overview.unrevealedGold > 0 && (
+              <span className="unlock-overview-mystery tier-gold" data-testid="overview-mystery-gold">
+                {c.moreTierCards('gold', overview.unrevealedGold)}
+              </span>
+            )}
+            {overview.unrevealedPrism > 0 && (
+              <span className="unlock-overview-mystery tier-prism" data-testid="overview-mystery-prism">
+                {c.moreTierCards('prism', overview.unrevealedPrism)}
+              </span>
+            )}
+          </div>
+        )}
+        {overview.unsaved && <p className="unlock-unsaved">{c.unsaved}</p>}
+        <button
+          ref={collectBtnRef}
+          type="button"
+          className="unlock-overview-collect"
+          data-testid="overview-collect-btn"
+          onClick={onClose}
+        >
+          {c.overviewCollect}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 /** Shows the queue's current card. Always mounted: it also owns the keyboard while a card is up. */
 export const UnlockPopup: React.FC<UnlockPopupProps> = (props) => {
-  const { locale, queue, view } = props;
+  const { locale, queue, view, overview, achievements, songs } = props;
   const [runtime, setRuntime] = useState<CardRuntime | null>(null);
   const key = view?.key ?? 0;
-  useUnlockKeys(queue);
+  const activeOverview = overview ?? queue.overview;
+  const overviewKey = activeOverview?.key ?? 0;
+  useUnlockKeys(queue, activeOverview);
 
   // The second frame starts after the first one, with the card in it, was painted.
   useEffect(() => {
@@ -506,12 +829,25 @@ export const UnlockPopup: React.FC<UnlockPopupProps> = (props) => {
     return () => {
       alive = false;
     };
-  }, [key, locale]);
+  }, [key, overviewKey, locale]);
 
   const leaving = view?.phase === 'leaving';
   useEffect(() => {
     if (leaving) return pulseAlbum;
   }, [key, leaving]);
+
+  if (activeOverview) {
+    return (
+      <OverviewModal
+        overview={activeOverview}
+        locale={locale}
+        runtime={runtime}
+        achievements={achievements}
+        songs={songs}
+        onClose={() => queue.closeOverview(performance.now())}
+      />
+    );
+  }
 
   const def = view ? cardDef(view.id) : undefined;
   if (!view || !def) return null;
