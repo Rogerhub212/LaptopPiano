@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cardDef } from '../src/components/cards/cardFlow.ts';
+import { albumStats, cardDef } from '../src/components/cards/cardFlow.ts';
+import { albumCardList } from '../src/components/cards/certView.ts';
 import {
+  albumAchievementsWithoutPending,
   createUnlockQueue,
   KEY_GUARD_MS,
   TIER_TIMING,
   UNLOCK_DELAY_MS,
 } from '../src/components/cards/unlockQueue.ts';
+import type { AchievementEntry } from '../src/types/records.ts';
 import { CARD_DEFS } from '../src/utils/cards.ts';
 
 const ofTier = (tier: string) => CARD_DEFS.filter((d) => d.tier === tier).map((d) => d.id);
@@ -422,4 +425,103 @@ test('closeOverview respects notBefore and touch delays via nextStart even for s
   assert.equal(q2.wakeAt, tTouch + UNLOCK_DELAY_MS);
   q2.tick(tTouch + UNLOCK_DELAY_MS);
   assert.equal(q2.view?.id, gold);
+});
+
+test('albumAchievementsWithoutPending hides queued/active gold and prism cards for both sources until collected', () => {
+  const q = createUnlockQueue();
+  q.setBusy(true, T0);
+  const sourceAchievements: Record<string, AchievementEntry> = {
+    [bronzeA]: { unlocked_at: 100 },
+    [silver]: { unlocked_at: 101 },
+    [gold]: { unlocked_at: 102, cert: { score: 95, stars: 3 } },
+    [goldB]: { unlocked_at: 103 },
+    card_36: { unlocked_at: 104 },
+    card_37: { unlocked_at: 105 },
+  };
+  const snapshot = structuredClone(sourceAchievements);
+
+  q.enqueue([gold, bronzeA], { source: 'result', now: T0 });
+  q.enqueue(['card_36', 'card_37', silver], { source: 'work', now: T0 + 10 });
+
+  const whileBusy = albumAchievementsWithoutPending(sourceAchievements, q);
+  assert.deepEqual(Object.keys(whileBusy).sort(), [bronzeA, goldB, silver].sort());
+  assert.deepEqual(sourceAchievements, snapshot, 'original achievements object is not mutated');
+
+  const stats = albumStats(Object.keys(whileBusy));
+  assert.equal(stats.owned, 3);
+  assert.equal(stats.complete, false);
+  assert.equal(stats.byTier.gold.owned, 1);
+  assert.equal(stats.byTier.prism.owned, 0);
+  const albumCards = albumCardList(whileBusy, 'zh');
+  assert.equal(albumCards.find((c) => c.displayNo === cardDef(gold)!.displayNo)?.owned, false);
+  assert.equal(albumCards.find((c) => c.displayNo === cardDef('card_37')!.displayNo)?.owned, false);
+
+  q.setBusy(false, T0 + 100);
+  let now = T0 + 100 + UNLOCK_DELAY_MS;
+  q.tick(now);
+  assert.equal(q.view?.id, bronzeA);
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.equal(q.view?.id, silver);
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+
+  assert.equal(q.view?.id, gold);
+  assert.equal(
+    albumAchievementsWithoutPending(sourceAchievements, q)[gold],
+    undefined,
+    'gold remains hidden while showing',
+  );
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  assert.equal(
+    albumAchievementsWithoutPending(sourceAchievements, q)[gold],
+    undefined,
+    'gold remains hidden while leaving',
+  );
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.ok(albumAchievementsWithoutPending(sourceAchievements, q)[gold], 'gold appears once collected');
+
+  assert.equal(q.view?.id, 'card_37');
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  now = q.wakeAt!;
+  q.tick(now);
+  assert.ok(albumAchievementsWithoutPending(sourceAchievements, q).card_37, 'prism appears once collected');
+
+  assert.equal(q.view?.id, 'card_36');
+  assert.equal(q.press(now + 10, { key: false }), 'settled');
+  assert.equal(q.press(now + 20, { key: false }), 'leaving');
+  q.tick(q.wakeAt!);
+  assert.equal(q.view, null);
+  assert.deepEqual(albumAchievementsWithoutPending(sourceAchievements, q), sourceAchievements);
+});
+
+test('albumAchievementsWithoutPending reveals cards on cancel and leaves bronze/silver untouched', () => {
+  const q = createUnlockQueue();
+  q.setBusy(true, T0);
+  const sourceAchievements: Record<string, AchievementEntry> = {
+    [bronzeA]: { unlocked_at: 100 },
+    [silver]: { unlocked_at: 101 },
+    [gold]: { unlocked_at: 102 },
+    card_37: { unlocked_at: 103 },
+  };
+  q.enqueue([bronzeA, gold], { source: 'result', now: T0 });
+  q.enqueue([silver, 'card_37'], { source: 'work', now: T0 + 10 });
+
+  const pending = albumAchievementsWithoutPending(sourceAchievements, q);
+  assert.deepEqual(Object.keys(pending).sort(), [bronzeA, silver].sort());
+
+  q.cancel('result');
+  const afterResultCancel = albumAchievementsWithoutPending(sourceAchievements, q);
+  assert.deepEqual(Object.keys(afterResultCancel).sort(), [bronzeA, gold, silver].sort());
+
+  q.cancel();
+  const afterCancelAll = albumAchievementsWithoutPending(sourceAchievements, q);
+  assert.deepEqual(Object.keys(afterCancelAll).sort(), [bronzeA, gold, silver, 'card_37'].sort());
 });

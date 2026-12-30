@@ -7,9 +7,11 @@ export function useUnlockQueue(): {
   queue: UnlockQueue;
   view: UnlockView | null;
   overview: UnlockOverview | null;
+  revision: number;
 } {
   const [view, setView] = useState<UnlockView | null>(null);
   const [overview, setOverview] = useState<UnlockOverview | null>(null);
+  const [revision, setRevision] = useState(0);
   const timerRef = useRef<number | null>(null);
   const queueRef = useRef<UnlockQueue | null>(null);
   if (!queueRef.current) {
@@ -18,6 +20,7 @@ export function useUnlockQueue(): {
       onChange: () => {
         setView(queue.view);
         setOverview(queue.overview);
+        setRevision((prev) => prev + 1);
         if (timerRef.current !== null) window.clearTimeout(timerRef.current);
         timerRef.current = null;
         const at = queue.wakeAt;
@@ -40,5 +43,5 @@ export function useUnlockQueue(): {
     },
     [],
   );
-  return { queue, view, overview };
+  return { queue, view, overview, revision };
 }

@@ -1,4 +1,5 @@
 import type { CardTier } from '../../types/cards.ts';
+import type { AchievementEntry } from '../../types/records.ts';
 import { cardDef, sortForPopup } from './cardFlow.ts';
 
 /** Wait after the result page appears (or after the player stops) before the first card. */
@@ -81,6 +82,12 @@ export interface UnlockQueueOptions {
 
 function isCornerTier(tier: CardTier): boolean {
   return tier === 'bronze' || tier === 'silver';
+}
+
+const UNLOCK_SOURCES: readonly UnlockSource[] = ['result', 'work'];
+
+function isRevealTier(tier: CardTier | undefined): boolean {
+  return tier === 'gold' || tier === 'prism';
 }
 
 /**
@@ -366,3 +373,24 @@ export function createUnlockQueue(options: UnlockQueueOptions = {}) {
 }
 
 export type UnlockQueue = ReturnType<typeof createUnlockQueue>;
+
+/**
+ * Returns a copy of `achievements` for the card album with pending gold/prism cards omitted,
+ * keeping bronze/silver cards visible and leaving the input object untouched.
+ */
+export function albumAchievementsWithoutPending(
+  achievements: Record<string, AchievementEntry>,
+  queue: Pick<UnlockQueue, 'isPending'>,
+): Record<string, AchievementEntry> {
+  let omitted = false;
+  const visible: Record<string, AchievementEntry> = {};
+  for (const [id, entry] of Object.entries(achievements)) {
+    const tier = cardDef(id)?.tier;
+    if (isRevealTier(tier) && UNLOCK_SOURCES.some((source) => queue.isPending(source, id))) {
+      omitted = true;
+    } else {
+      visible[id] = entry;
+    }
+  }
+  return omitted ? visible : achievements;
+}

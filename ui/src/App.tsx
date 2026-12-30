@@ -16,6 +16,7 @@ import { ResultCardsSummary } from './components/cards/ResultCardsSummary';
 import { grantCards, libraryOf, runFactsOf } from './components/cards/cardFlow';
 import { createPendingAchievements } from './components/cards/pendingAchievements';
 import { UnlockPopup } from './components/cards/unlock/UnlockPopup';
+import { albumAchievementsWithoutPending } from './components/cards/unlockQueue';
 import { useUnlockQueue } from './components/cards/useUnlockQueue';
 import { PianoDeck } from './components/PianoDeck';
 import { Sidebar } from './components/Sidebar';
@@ -302,7 +303,16 @@ export const App: React.FC = () => {
   const resultSeqRef = useRef(0);
   /** Granted cards whose save failed: they go out with every later meta save until one works. */
   const pendingCardsRef = useRef(createPendingAchievements());
-  const { queue: unlockQueue, view: unlockView, overview: unlockOverview } = useUnlockQueue();
+  const {
+    queue: unlockQueue,
+    view: unlockView,
+    overview: unlockOverview,
+    revision: unlockRevision,
+  } = useUnlockQueue();
+  const albumAchievements = useMemo(
+    () => albumAchievementsWithoutPending(achievements, unlockQueue),
+    [achievements, unlockQueue, unlockRevision],
+  );
   /** Every way out of the result page: its cards are owned already, only their show stops. */
   const closeResult = useCallback(() => {
     resultSeqRef.current += 1;
@@ -2947,7 +2957,7 @@ export const App: React.FC = () => {
       {albumOpen && (
         <CardAlbum
           locale={locale}
-          achievements={achievements}
+          achievements={albumAchievements}
           songs={Object.fromEntries(recordsRef.current)}
           onClose={() => setAlbumOpen(false)}
           noteOn={playAlbumKey}
